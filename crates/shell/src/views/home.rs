@@ -370,14 +370,7 @@ fn loudness(ui: &mut Ui, mut r: Rect, source: &str) {
     spot.tip = Some(format!("{name}{}{}", ardor_core::i18n::comma(), super::bar::percent(v)));
 }
 
-pub(super) fn transport_keys(
-    ui: &mut Ui,
-    keys: Rect,
-    playing: bool,
-    prev: Option<ardor_platform::media::Cmd>,
-    toggle: Option<ardor_platform::media::Cmd>,
-    next: Option<ardor_platform::media::Cmd>,
-) {
+pub(super) fn transport_keys(ui: &mut Ui, keys: Rect, playing: bool, prev: Option<ardor_platform::media::Cmd>, toggle: Option<ardor_platform::media::Cmd>, next: Option<ardor_platform::media::Cmd>) {
     let c = ui.c;
     let m = keys.center(128.0, 32.0);
     // They point along the song, so they stay in their order.
