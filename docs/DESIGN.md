@@ -167,6 +167,7 @@ The keys for the brightness never reach a program at all, and by the time Window
 `platform/indicator.rs` keeps that window transparent for as long as the pill does the talking. When it opens and the brightness changes at the
 same moment, it is closed and the pill speaks; otherwise it is about something else, such as flight mode, and can be seen 150 ms later. A
 brightness that changes by itself has no window, and nothing is said. The guard and `--restore` make the window visible again.
+The same window tells the volume when a button on a headset changes it, so it is kept transparent for that as well.
 
 ## Fingers
 
@@ -211,7 +212,8 @@ Pointing at the music brings its keys, 140 ms later, so that a pointer passing b
 until the pointer leaves, also when the next song has another title. Otherwise the keys and the neighbours would run away from the pointer.
 
 The words of a song (`core/lyrics.rs`) are off until somebody wants them. Then lrclib.net is asked once for each song, a little after it has begun,
-and what it says stays in memory. Only a recording of the same length is taken, or the words would come at the wrong time. A timer waits for the next
+and what it says stays in memory. Only a recording of the same length is taken, or the words would come at the wrong time. So nobody is asked
+while the player does not tell how long the song is, and the panel says why there are no words. A timer waits for the next
 line, and only while it can be seen. All lines share one width in the pill.
 
 ## Handing on the keyboard
@@ -277,6 +279,10 @@ goes, and a screenshot that nobody took flies back into the pill.
 
 Whoever asks Explorer for something waits for its answer. That is what the thread `taskbar` is for: the interface only ever leaves a
 request there and goes on, even if Explorer never answers. On the way out it waits two seconds, and leaves the rest to the guard.
+
+Programs that ask whether the taskbar hides itself hear that it does not (`answer_appbar`): it never comes back, and browsers would leave two
+lines of pixels free for it below a maximised window. Explorer puts its own taskbar in front now and then, for up to two seconds, and then
+it answers itself. What is maximised does not ask again on its own, so it has to work out its frame anew once we are back (`look_again`).
 
 The bar reserves its strip as an ordinary app bar, so maximised windows end above it. How high that is depends on the distance from the
 edge, which one can choose; the windows hear of a new one only when the slider is at rest. A bar that hides by itself reserves nothing.

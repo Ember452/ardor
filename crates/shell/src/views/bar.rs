@@ -19,6 +19,9 @@ use ardor_platform::tray::Pace;
 
 pub const H: f32 = 40.0;
 pub const PILL_H: f32 = 46.0;
+/// The space at both ends of the pill while it names the language of the keyboard, and the most a name can take.
+const KEYBOARD_PAD: f32 = 20.0;
+const KEYBOARD_NAME: f32 = 320.0;
 pub const SLOT: f32 = 42.0;
 /// The sprite of the mark, among those of the apps, and the picture for it among the chosen ones.
 pub const START: &str = "start:";
@@ -157,7 +160,14 @@ pub fn draw(ui: &mut Ui, i: Island) {
             _ => None,
         };
     }
+    let whole = ui.out.spots.len();
     island(&mut Flow::new(Some(ui), sh, st, ctx, i), st, ctx, i);
+    // The highlights inside are as round as the island around them. Those in the pill stay: some of its buttons have a shape of their own.
+    if i != Island::Pill {
+        for s in &mut ui.out.spots[whole..] {
+            s.glow = s.glow.map(|r| r * st.cfg.look.corners / 100.0);
+        }
+    }
 }
 
 /// The meters, which need no new picture while what they say stays the same.
@@ -1080,7 +1090,7 @@ fn apps(f: &mut Flow, st: &State, ctx: Ctx) {
             };
             ui.out.sprites.push(Sprite { key: key.clone(), r: icon, draw, badge, magnify: true });
             if alert {
-                ui.p.fill(cell(r, edge, 36.0, 34.0), 11.0, c.warn.alpha(0.22));
+                ui.p.fill(cell(r, edge, 36.0, 34.0), 11.0 * st.cfg.look.corners / 100.0, c.warn.alpha(0.22));
             }
             if let Some(p) = progress {
                 // The dot grows along a line below it, or next to it from the bottom up. It comes first, since each goes
@@ -1202,6 +1212,12 @@ const LYRIC: f32 = 300.0;
 pub fn singing(st: &State) -> bool {
     st.lyrics.as_ref().is_some_and(|l| !l.is_empty()) && st.music().is_some_and(|t| t.playing)
 }
+/// Whether the pill keeps room for the words: while they play, and while they are still being fetched. A song without
+/// lyrics goes back to its title.
+pub fn lyric_room(st: &State) -> bool {
+    let waiting = st.cfg.pill.lyrics && st.music().is_some_and(|t| t.playing && t.duration > 0.0) && st.lyrics.is_none();
+    singing(st) || waiting
+}
 fn sung(ui: &mut Ui, st: &State, t: &ardor_platform::media::Track, r: Rect) {
     let line = st.line().and_then(|i| Some(st.lyrics.as_ref()?.get(i)?.text.as_str())).filter(|l| !l.is_empty());
     let song = [t.title.as_str(), t.artist.as_str()];
@@ -1217,7 +1233,7 @@ fn sung(ui: &mut Ui, st: &State, t: &ardor_platform::media::Track, r: Rect) {
 }
 fn pill(f: &mut Flow, st: &State, ctx: Ctx) {
     let now = st.pill(ctx.monitor);
-    let wide = if matches!(now, Pill::Volume | Pill::Light | Pill::Keyboard | Pill::Hint) {
+    let wide = if matches!(now, Pill::Volume | Pill::Light | Pill::Hint) {
         let mut below = Flow { ui: None, sh: f.sh, c: f.c, x: 0.0, h: f.h, down: false };
         says(&mut below, st, ctx, st.pill_below(ctx.monitor), 0.0);
         below.x.ceil()
@@ -1227,6 +1243,7 @@ fn pill(f: &mut Flow, st: &State, ctx: Ctx) {
     says(f, st, ctx, now, wide);
 }
 /// What comes up only for a moment stays as `wide` as what was there, as far as it can, so that the neighbours keep their places.
+/// Only the language of the keyboard is as wide as its name.
 fn says(f: &mut Flow, st: &State, ctx: Ctx, what: Pill, wide: f32) {
     let c = f.c;
     match what {
@@ -1302,7 +1319,7 @@ fn says(f: &mut Flow, st: &State, ctx: Ctx, what: Pill, wide: f32) {
             let w = f.sh.measure(&t.title, 13.0, 600, None).0.max(f.sh.measure(&t.artist, 11.5, 400, None).0).ceil() + 2.0;
             let shown = w.clamp(60.0, 210.0);
             let Some(keys) = st.keys.filter(|k| k.monitor == ctx.monitor && st.cfg.pill.keys) else {
-                if singing(st) {
+                if lyric_room(st) {
                     f.add(LYRIC.min(ctx.w * 0.16), |ui, r| sung(ui, st, t, r));
                 } else {
                     f.add(shown, |ui, r| song(ui, st, t, r));
@@ -1469,7 +1486,12 @@ fn says(f: &mut Flow, st: &State, ctx: Ctx, what: Pill, wide: f32) {
         }
         Pill::Keyboard => {
             let Some(l) = st.keyboard.layout() else { return };
-            hint(f, g::KEYBOARD, &l.name, "", wide);
+            let w = f.wide(&l.name, 13.5, 600).min(KEYBOARD_NAME).ceil() + 1.0;
+            f.gap(KEYBOARD_PAD);
+            f.icon(g::KEYBOARD, 16.0, c.dim);
+            f.gap(10.0);
+            f.add(w, |ui, r| ui.text(&l.name, r, 13.5, 600, c.text));
+            f.gap(KEYBOARD_PAD);
         }
         Pill::Hint => {
             let Some(Hint { glyph, what, how, .. }) = &st.hint else { return };
@@ -1707,6 +1729,58 @@ mod tests {
     }
 
     #[test]
+    fn highlights_are_as_round_as_the_island() {
+        use super::*;
+        let easel = crate::ui::tests::Easel::new();
+        let mut st = State::new(Default::default(), plain());
+        st.cfg.bar.recycle_bin = true;
+        let ctx = crate::ui::tests::screen(1080.0);
+        let mut glows = |i, corners| {
+            st.cfg.look.corners = corners;
+            let out = easel.draw(&st, ctx, (400.0, H), |ui| draw(ui, i));
+            out.spots.iter().filter_map(|s| s.glow).collect::<Vec<_>>()
+        };
+        // The pill is one button, the others hold several.
+        for i in [Island::Pill, Island::Apps, Island::Status] {
+            let full = glows(i, 100.0);
+            assert!(!full.is_empty() && full.iter().all(|r| *r > 0.0), "{i:?} {full:?}");
+            assert_eq!(glows(i, 50.0), full.iter().map(|r| r * 0.5).collect::<Vec<_>>(), "{i:?}");
+            assert!(glows(i, 0.0).iter().all(|r| *r == 0.0), "{i:?}");
+        }
+    }
+
+    #[test]
+    fn the_music_pill_keeps_the_lyric_width_while_the_words_are_fetched() {
+        use super::*;
+        use ardor_core::lyrics::Line;
+        use ardor_platform::media::Track;
+        let mut st = State::new(Default::default(), plain());
+        st.cfg.pill.lyrics = true;
+        st.track = Some(Track {
+            app: "player".into(),
+            title: "Song".into(),
+            artist: "Artist".into(),
+            cover: None,
+            playing: true,
+            position: 0.0,
+            duration: 180.0,
+            at: std::time::Instant::now(),
+            can_next: true,
+            can_prev: true,
+            can_seek: true,
+            source: None,
+            sources: 1,
+        });
+        assert!(!singing(&st) && lyric_room(&st), "waiting for the lyrics keeps the lyric width");
+        st.lyrics = Some(vec![Line { at: 1.0, text: "la".into() }].into());
+        assert!(singing(&st) && lyric_room(&st));
+        st.lyrics = Some(Vec::new().into());
+        assert!(!singing(&st) && !lyric_room(&st), "a song without lyrics goes back to its title");
+        st.lyrics = None;
+        st.track.as_mut().unwrap().playing = false;
+        assert!(!singing(&st) && !lyric_room(&st), "a paused song goes back to its title");
+    }
+    #[test]
     fn the_pill_keeps_its_width_while_the_volume_is_turned() {
         use super::*;
         let gfx = ardor_compose::Gfx::fonts().unwrap();
@@ -1723,6 +1797,28 @@ mod tests {
             }
             st.volume_until = None;
         }
+    }
+    #[test]
+    fn the_pill_is_as_wide_as_the_name_of_the_language() {
+        use super::*;
+        use ardor_core::keyboard::Layout;
+        let sh = ardor_compose::Gfx::fonts().unwrap();
+        let mut st = State::new(Default::default(), plain());
+        // However much room there was before.
+        st.cfg.pill.words = "A name that takes a good deal more room".into();
+        st.cfg.pill.at_rest = AtRest::Words;
+        st.keyboard.layouts = ["Polish", "Chinese (Traditional)"].iter().enumerate().map(|(n, name)| Layout { id: n as isize + 1, name: name.to_string(), ..Default::default() }).collect();
+        st.keyboard_until = Some(std::time::Instant::now() + std::time::Duration::from_secs(60));
+        let mut at = |id| {
+            st.keyboard.id = id;
+            let text = sh.measure(&st.keyboard.layout().unwrap().name, 13.5, 600, None).0;
+            let wide = size(&st, &sh, crate::ui::tests::screen(1080.0), Island::Pill).0;
+            (wide, wide - text, crate::views::key(&st, &What::Island(Island::Pill), 0))
+        };
+        let (short, long) = (at(1), at(2));
+        assert!(long.0 > short.0 + 40.0, "{} {}", short.0, long.0);
+        assert!((long.1 - short.1).abs() <= 1.0, "the same space around both");
+        assert!(crate::views::change(&short.2, &long.2) == crate::views::Change::Page, "one name fades into the other");
     }
     #[test]
     fn the_island_of_the_desktops_stays_as_wide_whichever_is_shown() {

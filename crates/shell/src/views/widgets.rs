@@ -10,7 +10,7 @@ use ardor_core::usage::{seats, Plan, Window};
 use ardor_core::{rect, Rect};
 use ardor_platform::media::{Button, Cmd, Player};
 use ardor_platform::stats::{By, Gpu};
-use ardor_platform::wins::Win;
+use ardor_platform::wins::{place, Win};
 
 const PAD: f32 = 18.0;
 const TOP: usize = 6;
@@ -126,9 +126,9 @@ pub fn draw(ui: &mut Ui, w: &What) {
             ui.card(r);
             let peak = st.traffic.iter().flat_map(|t| [t.0, t.1]).fold(64.0 * 1024.0, f32::max);
             for (k, col) in [(0, c.accent), (1, c.good)] {
-                let mut h: Vec<f32> = st.traffic.iter().map(|t| if k == 0 { t.0 } else { t.1 } / peak).collect();
-                while h.len() < 60 {
-                    h.insert(0, 0.0);
+                let mut h = [0.0; 60];
+                for (slot, t) in h.iter_mut().rev().zip(st.traffic.iter().rev()) {
+                    *slot = if k == 0 { t.0 } else { t.1 } / peak;
                 }
                 ui.p.chart(r.inset(12.0, 16.0), &h, 2.0, col, k == 0);
             }
@@ -691,10 +691,16 @@ fn preview_player<'a>(st: &'a State, id: &str) -> Option<&'a Player> {
     (matches.next().is_none() && (p.can_prev || p.can_play_pause || p.can_next)).then_some(p)
 }
 
+/// Whether it is this window that plays. Windows only names the program, so of several it is the one with the song in its title.
+fn plays(st: &State, id: &str, w: &Win) -> bool {
+    st.owner.values().filter(|o| *o == id).count() < 2 || st.track.as_ref().is_some_and(|t| ardor_core::tasks::names(&w.title, &t.title))
+}
+
 /// All windows of one app, as live pictures.
 fn app_windows(ui: &mut Ui, id: &str) {
     let st = ui.st;
-    let list = st.windows_on(id, ui.ctx.monitor);
+    let mut list = st.windows_on(id, ui.ctx.monitor);
+    list.sort_by_key(|w| place(w.hwnd));
     let mut area = ui.p.area();
     let player = preview_player(st, id);
     if let Some(p) = player {
@@ -713,7 +719,7 @@ fn app_windows(ui: &mut Ui, id: &str) {
             ui.chosen(r, 15.0, 0.18);
         }
         ui.spot(r, &w.title, 15.0, Act::Window(w.hwnd)).role = Role::Radio(on);
-        preview(ui, w, r, true, player);
+        preview(ui, w, r, true, player.filter(|_| plays(st, id, w)));
     }
 }
 /// The name of a window and what it looks like now. `closes`: with a button for that.
@@ -978,5 +984,14 @@ mod tests {
             source: None,
         });
         assert!(shown(&st).is_empty());
+        // Of several windows only the one that plays has it, also when that one is not shown here.
+        st.owner.insert(2, "Player".into());
+        st.wins.push(Win { hwnd: 2, title: "(3) SONG - Videos".into(), ..st.wins[0].clone() });
+        assert_eq!(shown(&st), [1]);
+        st.away = vec![2];
+        assert_eq!(shown(&st), [1]);
+        st.track.as_mut().unwrap().title = " ".into();
+        st.away.clear();
+        assert_eq!(shown(&st), [1, 2], "nobody knows which one it is");
     }
 }

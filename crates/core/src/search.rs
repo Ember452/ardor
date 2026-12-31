@@ -257,6 +257,14 @@ pub fn as_url(q: &str) -> Option<String> {
         }
     }
     let host = q.split(['/', '?', '#']).next()?;
+    if let Some(rest) = host.strip_prefix('[') {
+        if rest.contains('%') {
+            return None;
+        }
+        let ip = if let Some(address) = rest.strip_suffix(']') { address.parse::<std::net::Ipv6Addr>().ok()? } else { *host.parse::<std::net::SocketAddrV6>().ok()?.ip() };
+        let near = ip.is_loopback() || ip.is_unique_local() || ip.is_unicast_link_local();
+        return Some(format!("{}://{q}", if near { "http" } else { "https" }));
+    }
     let (host, port) = host.split_once(':').unwrap_or((host, "443"));
     port.parse::<u16>().ok()?;
     // Things on this PC or in the house seldom have a certificate.
@@ -406,11 +414,12 @@ mod tests {
     fn urls_and_shortcuts() {
         assert_eq!(as_url("github.com/x").as_deref(), Some("https://github.com/x"));
         assert_eq!(as_url("notes.txt"), None);
-        for q in ["localhost", "LocalHost:3000/app", "127.0.0.1:8080", "192.168.1.1", "10.0.0.2/admin"] {
+        for q in ["localhost", "LocalHost:3000/app", "127.0.0.1:8080", "192.168.1.1", "10.0.0.2/admin", "[::1]:3000/app", "[fd00::1]/admin", "[fe80::1]"] {
             assert_eq!(as_url(q), Some(format!("http://{q}")), "{q}");
         }
         assert_eq!(as_url("1.1.1.1").as_deref(), Some("https://1.1.1.1"));
-        for q in ["1.2.3", "300.1.1.1", "192.168.1.1:x", "localhost.txt"] {
+        assert_eq!(as_url("[2001:db8::1]:8443").as_deref(), Some("https://[2001:db8::1]:8443"));
+        for q in ["[::1", "[::1]:99999", "[::1]x", "[::1]:+80", "[fe80::1%3]:80", "[]", "::1", "1.2.3", "300.1.1.1", "192.168.1.1:x", "localhost.txt"] {
             assert_eq!(as_url(q), None, "{q}");
         }
         assert_eq!(as_url("hello world.com"), None);

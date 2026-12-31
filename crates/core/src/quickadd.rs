@@ -248,12 +248,16 @@ fn day_number(say: Say, word: &str) -> Option<(u8, bool)> {
 fn valid(y: i32, m: u8, d: u8) -> Option<Date> {
     Some(Date::new(y, m, d)).filter(|x| d <= x.month_len())
 }
+fn iso_date(word: &str) -> Option<Date> {
+    if word.len() != 10 || word.as_bytes()[4] != b'-' || word.as_bytes()[7] != b'-' {
+        return None;
+    }
+    Date::parse(word)
+}
 /// `2027-01-05`, `1月5日`, `2027年1月5日`: a year if there is one, the month and the day.
 fn date_in_one(say: Say, word: &str) -> Option<(Option<i32>, u8, u8)> {
-    if word.len() == 10 {
-        if let Some(d) = Date::parse(word) {
-            return Some((Some(d.y), d.m, d.d));
-        }
+    if let Some(d) = iso_date(word) {
+        return Some((Some(d.y), d.m, d.d));
     }
     let (year, rest) = match word.split_once(['年', '년']) {
         Some((y, rest)) => (Some(y.parse().ok().filter(|_| y.len() == 4)?), rest),
@@ -502,7 +506,7 @@ fn total(say: Say, text: &str, today: Date) -> Option<Sum> {
     let low: Vec<String> = narrow(text).replace('+', " + ").split_whitespace().map(|t| bare(t).to_lowercase().replace('\u{307}', "")).collect();
     // Written like this it may also be over.
     let day = |at: usize| {
-        let one = Date::parse(low.get(at)?).or_else(|| pointed(&low[at], today));
+        let one = iso_date(low.get(at)?).or_else(|| pointed(&low[at], today));
         one.map(|d| (d, at + 1)).or_else(|| day_at(say, &low, at, today).and_then(|(d, n, _)| Some((d?, at + n))))
     };
     let (from, at) = day(0)?;
@@ -544,14 +548,15 @@ fn bare(word: &str) -> &str {
         end
     }
 }
-/// The wide letters and signs of a Chinese or Japanese keyboard as ordinary ones, and the digits and signs of an Arabic or
-/// Persian one.
+/// Read full-width characters, local digits and Arabic punctuation as their ASCII equivalents.
 pub(crate) fn narrow(text: &str) -> String {
     let one = |c: char| match c {
         '\u{ff01}'..='\u{ff5e}' => char::from_u32(c as u32 - 0xfee0).unwrap_or(c),
         '\u{3000}' => ' ',
         '\u{660}'..='\u{669}' | '\u{6f0}'..='\u{6f9}' => (b'0' + (c as u32 & 15) as u8) as char,
         '\u{66b}' => '.',
+        '०'..='९' => (b'0' + (c as u32 - '०' as u32) as u8) as char,
+        '০'..='৯' => (b'0' + (c as u32 - '০' as u32) as u8) as char,
         '،' => ',',
         '؛' => ';',
         c => c,
@@ -1221,7 +1226,7 @@ mod tests {
         for no in ["", "+", "today", "today +", "today -", "today + tomorrow", "today + 5 apples", "today + 99999999999", "sun + moon", "today - friday lunch"] {
             assert_eq!(sum(no), None, "{no}");
         }
-        for no in ["2 + 2", "1.2 - 1", "1.2.3 + 1", "24.13. + 1", "0.1. + 1", "30.2.2027 + 1"] {
+        for no in ["2 + 2", "100-10-20+5", "100-10-200+5", "2026-12-24-5+2", "1.2 - 1", "1.2.3 + 1", "24.13. + 1", "0.1. + 1", "30.2.2027 + 1"] {
             assert_eq!(sum(no), None, "{no}");
         }
     }
@@ -1290,6 +1295,9 @@ mod tests {
             assert_eq!(length(&some(), s).unwrap_or(0), v, "{s}");
         }
         for (s, v) in [
+            ("timer १5m", 900),
+            ("टाइमर १५ मिनट", 900),
+            ("টাইমার ১৫ মিনিট", 900),
             ("timer .5h", 1800),
             ("Timer 10 Minuten", 600),
             ("таймер 1 минуту", 60),

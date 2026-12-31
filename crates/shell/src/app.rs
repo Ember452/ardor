@@ -348,6 +348,8 @@ pub struct App {
     explorer: isize,
     rooms: taskbar::Rooms,
     visible: bool,
+    /// Whether a screen is built in, whose brightness Windows changes.
+    built_in: bool,
     /// How often the computer was measured since the numbers came into view.
     looks: u32,
     /// The player whose sound moves the bars.
@@ -420,9 +422,9 @@ fn written(path: &Path) -> Option<SystemTime> {
 fn power_source_changed(before: Option<power::Battery>, after: Option<power::Battery>) -> bool {
     before.map(|b| (b.plugged, b.saver)) != after.map(|b| (b.plugged, b.saver))
 }
-/// What a song is remembered by.
+/// What a song is remembered by. Some players tell its length only later, and then it is another question.
 fn song_key(t: &media::Track) -> String {
-    format!("{}\n{}", t.title, t.artist)
+    format!("{}\n{}\n{}", t.title, t.artist, t.duration > 0.0)
 }
 
 /// The names of the apps that share a program with others, for `tasks::match_window`.
@@ -532,6 +534,7 @@ impl App {
             explorer: taskbar::main_bar(),
             rooms: taskbar::Rooms::now(),
             visible: true,
+            built_in: power::has_panel(),
             looks: 0,
             listening: None,
             mixing: false,
@@ -852,7 +855,8 @@ impl App {
             self.after(Tick::Second, 1000);
         }
         let light = self.tells_brightness();
-        ardor_platform::indicator::replace(light, || self.link.post(Msg::Brightness));
+        let loud = keys::VOLUME.load(Relaxed) && self.visible && !self.game && !self.screens.is_empty();
+        ardor_platform::indicator::replace(light, loud, || self.link.post(Msg::Brightness));
         // When does what the pill shows run out?
         let now = Instant::now();
         let st = &self.st;
@@ -1044,6 +1048,7 @@ impl App {
             Tick::Apps => {
                 self.apps_at = None;
                 self.refresh_apps();
+                self.renew_icons();
                 if let Some(ms) = self.apps_again.pop() {
                     self.after(Tick::Apps, ms);
                 }
@@ -1141,7 +1146,10 @@ impl App {
                 self.reserve();
                 self.look_around();
             }
-            Tick::Display => self.rebuild(),
+            Tick::Display => {
+                self.built_in = power::has_panel();
+                self.rebuild();
+            }
             // Not while Explorer still has a screen to go.
             Tick::Rooms if !taskbar::calm(Duration::from_millis(100)) => self.after(Tick::Rooms, 100),
             Tick::Rooms => self.rooms.follow(),
@@ -1260,6 +1268,8 @@ impl App {
                 self.dirty |= topic::CLOCK;
                 if on {
                     self.after(Tick::Display, 1500);
+                    // One more look, once Windows has settled what a locked session left behind.
+                    self.after(Tick::Display, 5000);
                     self.after(Tick::Look, 0);
                     if self.st.cfg.alerts.any_agents() {
                         self.after(Tick::Agents, 0);
@@ -1697,7 +1707,7 @@ impl App {
             }
             Msg::Windows(wins::Change::Bubble(h)) => {
                 self.bubble.0 = h;
-                if self.bubble.1.window(Instant::now()) {
+                if self.bubble.1.window(Instant::now()) || ardor_platform::indicator::volume_end(h) {
                     self.instead_of_bubble();
                 }
             }
@@ -2091,6 +2101,15 @@ impl App {
             now.len() == self.screens.len() && now.iter().zip(&self.screens).all(|(a, b)| *a == b.m)
         };
         if same {
+            // What is on the screen has to be where we believe it is. A locked session can have Windows
+            // move or resize our windows behind our back, and then the bar looks one way and takes its
+            // clicks another, until everything is built again from what the screen says now.
+            if self.screens.iter().any(|s| s.drifted()) {
+                self.start_over();
+                // The screens may still be waking up.
+                self.after(Tick::Display, 2000);
+                return;
+            }
             if self.gfx.recover() {
                 for s in &mut self.screens {
                     s.recover_thumbs();
@@ -2145,7 +2164,7 @@ impl App {
     /// The words that go with what is playing, as far as they are known. Who skips through a list wants none of them, so
     /// nobody is asked before a song has played for a moment.
     fn lyrics(&mut self) {
-        let song = self.st.music().filter(|t| self.st.cfg.pill.lyrics && t.duration > 0.0);
+        let song = self.st.music().filter(|_| self.st.cfg.pill.lyrics);
         let found = song.and_then(|t| Some((self.songs.get(&song_key(t))?, t.duration)));
         let lines = found.and_then(|(all, length)| Some(lyrics::pick(all.as_ref()?, length).map_or_else(|| [].into(), |s| s.lines.clone())));
         let wish = song.filter(|t| found.is_none() && t.playing && !self.run.hands_off).map(song_key).unwrap_or_default();
@@ -2232,7 +2251,7 @@ impl App {
     }
     /// Whether the pill shows the brightness, and not Windows. That needs a bar that can be seen: on the lock screen there is none.
     fn tells_brightness(&self) -> bool {
-        self.st.cfg.pill.brightness && self.st.bright.is_some() && self.visible && !self.game && !self.run.trial && !self.screens.is_empty()
+        self.st.cfg.pill.brightness && self.st.bright.is_some() && self.built_in && self.visible && !self.game && !self.run.trial && !self.screens.is_empty()
     }
     /// Something other than the keys has changed the volume, and Windows is about to say so.
     fn instead_of_bubble(&mut self) {
@@ -2248,6 +2267,7 @@ impl App {
         let win_only = !self.run.trial && self.game && g.win_key;
         keys::WIN_ONLY.store(win_only, Relaxed);
         keys::WIN.store(on && g.win_key, Relaxed);
+        keys::FULLSCREEN.store(!self.run.trial && !self.covered.is_empty(), Relaxed);
         keys::THEIR_START.store(self.st.cfg.search.windows_start, Relaxed);
         let alt_tab = !self.run.trial && g.alt_tab;
         keys::ALT_TAB.store(alt_tab, Relaxed);
@@ -2260,7 +2280,10 @@ impl App {
         keys::NOTES.store(on && self.st.cfg.home.notifications, Relaxed);
         let locks = self.st.cfg.pill.changes;
         keys::LOCKS.store(on && locks, Relaxed);
-        if win_only || alt_tab || on && (g.win_key || g.media_keys || clips || locks) {
+        // A trial takes no keys, but it listens for those that change the language: Windows does not tell in time.
+        let status = &self.st.cfg.status;
+        let listens = self.run.trial && !self.run.hands_off && status.keyboard != Shows::Never && status.names_keyboard(&keyboard::ids());
+        if win_only || alt_tab || listens || on && (g.win_key || g.media_keys || clips || locks) {
             keys::start(self.link.post(Msg::Key));
         } else {
             keys::stop();
@@ -2313,6 +2336,15 @@ impl App {
         self.apps_at = None;
         self.apps_again = vec![10_000, 4000];
         self.later(Tick::Apps, ms);
+    }
+    /// Apps may have got other icons. Those on show stay until the new ones are there.
+    fn renew_icons(&self) {
+        let icons = self.st.icons.borrow();
+        for a in self.st.apps.iter().filter(|a| icons.get(&a.id).is_some_and(Option::is_some)) {
+            // A program known by its path may have no icon, and then its window has one.
+            let task = self.st.tasks.iter().find(|t| t.id == a.id && t.id.contains(":\\"));
+            self.to.loader.renew(a.id.clone(), task.and_then(|t| t.windows.first().copied()));
+        }
     }
     fn refresh_search(&mut self) {
         if self.panel() != Some(&What::Start) {
@@ -2530,6 +2562,9 @@ impl App {
             }
         }
         let moved = std::mem::replace(&mut self.covered, covered) != self.covered;
+        if moved {
+            keys::FULLSCREEN.store(!self.run.trial && !self.covered.is_empty(), Relaxed);
+        }
         if self.game || changed || moved {
             self.leave_to_game();
         }
@@ -3769,6 +3804,15 @@ fn active_levels(listening: bool, playing: bool, incoming: [f32; os::audio::BAND
 mod tests {
     use super::*;
 
+    #[test]
+    fn a_song_is_asked_for_once_its_length_is_known() {
+        let mut t = crate::state::tests::track("player", true);
+        let known = song_key(&t);
+        t.duration += 1.0;
+        assert_eq!(song_key(&t), known);
+        t.duration = 0.0;
+        assert_ne!(song_key(&t), known, "that there are no words for it counts only for now");
+    }
     #[test]
     fn a_bar_next_to_a_game_is_still_measured() {
         assert_eq!(measure_every(true, false, true, 30), Some(5000));

@@ -69,10 +69,10 @@ fn plain(title: &str) -> String {
         t
     }
 }
-/// Where to ask for a song; `None` for what is hardly one.
+/// Where to ask for a song; `None` for what is hardly one, or has no length to choose a recording by.
 pub fn address(title: &str, artist: &str, duration: f64) -> Option<String> {
     let artist = artist.trim().trim_end_matches(" - Topic").trim_end_matches("VEVO").trim();
-    if title.trim().is_empty() || artist.is_empty() || duration > 0.0 && !(40.0..1200.0).contains(&duration) {
+    if title.trim().is_empty() || artist.is_empty() || !(40.0..1200.0).contains(&duration) {
         return None;
     }
     // Video sites put the artist in front, and some channels leave out the spaces of the name. This goes before
@@ -131,6 +131,7 @@ mod tests {
         // Such channels are written without spaces.
         assert_eq!(address("A Band - Song", "ABandVEVO", 200.0).unwrap(), "https://lrclib.net/api/search?track_name=Song&artist_name=A%20Band");
         assert_eq!((address("Talk", "", 200.0), address("Talk", "Channel", 5000.0), address(" ", "x", 200.0)), (None, None, None));
+        assert_eq!(address("Song", "Band", 0.0), None, "nothing to choose a recording by");
     }
     #[test]
     fn takes_the_recording_of_the_same_length() {

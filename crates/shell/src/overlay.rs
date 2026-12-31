@@ -109,6 +109,7 @@ pub fn place_of(st: &State, sh: &Shared, ctx: Ctx, p: &Panel, apps: Option<Rect>
         What::Menu(_) => layout::at(st, ctx, p.from.x, p.from.y, s),
         // Magnified apps reach above the bar.
         What::Tip(_) => layout::above(st, ctx, p.from, s, if apps.is_some_and(|a| a.contains(p.from.cx(), p.from.cy())) { 19.0 } else { 9.0 }),
+        What::Home if st.cfg.bar.floating_panels && !st.cfg.bar.edge.upright() => layout::popover_middle(st, ctx, s),
         w if floats(st, w) => layout::popover(st, ctx, p.from, s),
         _ => layout::above(st, ctx, p.from, s, 10.0),
     }
@@ -117,6 +118,14 @@ pub fn place_of(st: &State, sh: &Shared, ctx: Ctx, p: &Panel, apps: Option<Rect>
 /// Start can open in the middle of the screen too.
 fn centred(st: &State, w: &What) -> bool {
     *w == What::Start && st.cfg.search.start_at == StartAt::Middle
+}
+/// A centred Start keeps its top edge fixed while its height changes.
+fn popover_anchor(st: &State, w: &What, grow: (f32, f32)) -> (f32, f32) {
+    if centred(st, w) {
+        (0.5, 0.0)
+    } else {
+        grow
+    }
 }
 pub fn in_the_middle(w: &What) -> bool {
     matches!(w, What::Settings(_) | What::Welcome(_) | What::Switcher)
@@ -746,7 +755,7 @@ impl Overlay {
             }
         }
         let popover = floating(&panel, false);
-        let grows = if popover.as_ref().is_some_and(|p| centred(st, &p.what)) { (0.5, 0.5) } else { grow };
+        let grows = popover.as_ref().map_or(grow, |p| popover_anchor(st, &p.what, grow));
         let slots = [
             (&mut self.pop, popover, grows),
             (&mut self.sheet, sheet, if at_bar { grow } else { (0.5, 0.5) }),
@@ -1401,6 +1410,21 @@ impl Overlay {
         win::visible(self.input, !gone);
     }
 
+    /// Whether one of the two windows is no longer where we put it. A session that is locked can have
+    /// Windows change the size of a window behind our back, and then what is drawn and what takes the
+    /// clicks are two different things, until somebody puts everything back in place.
+    pub fn drifted(&self) -> bool {
+        let at = |h| {
+            let (x, y, w, h) = win::rect_of(h);
+            (x, y, x + w, y + h)
+        };
+        let r = strip_rect(&self.m, self.edge, self.reach);
+        at(self.show) != (r.left, r.top, r.right, r.bottom) || {
+            let (x, y, w, h) = self.input_bounds;
+            at(self.input) != (self.m.x + x, self.m.y + y, self.m.x + x + w, self.m.y + y + h)
+        }
+    }
+
     fn span(&mut self, deep: i32) {
         if deep != self.reach {
             self.reach = deep;
@@ -1623,6 +1647,17 @@ mod tests {
         }
     }
     #[test]
+    fn a_floating_home_panel_lies_in_the_middle_of_the_screen() {
+        let sh = Gfx::fonts().unwrap();
+        let look = ardor_platform::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, language: "en", accent: None };
+        let mut st = State::new(Default::default(), look);
+        st.cfg.bar.floating_panels = true;
+        let ctx = Ctx { apps: 4, monitor: 0, w: 1920.0, h: 1080.0 };
+        let from = rect(200.0, 1040.0, 120.0, 40.0);
+        let r = place_of(&st, &sh, ctx, &Panel { what: What::Home, monitor: 0, from }, None);
+        assert!((r.x + r.w / 2.0 - ctx.w / 2.0).abs() <= 1.0, "{r:?}");
+    }
+    #[test]
     fn a_pill_never_lies_on_what_is_open_beside_an_upright_bar() {
         let sh = Gfx::fonts().unwrap();
         let look = ardor_platform::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, language: "en", accent: None };
@@ -1658,6 +1693,24 @@ mod tests {
                 assert_eq!(floats(&st, &What::Home), floating, "the others do not care");
             }
         }
+    }
+    #[test]
+    fn centered_start_resize_keeps_its_top_center_anchored() {
+        let look = ardor_platform::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, language: "en", accent: None };
+        let mut st = State::new(Default::default(), look);
+        let grow = (0.0, 1.0);
+        st.cfg.search.start_at = StartAt::Middle;
+        let anchor = popover_anchor(&st, &What::Start, grow);
+        assert_eq!(anchor, (0.5, 0.0));
+        assert_eq!(popover_anchor(&st, &What::Home, grow), grow, "other panels keep their anchor");
+
+        let (small, large) = (rect(100.0, 60.0, 640.0, 400.0), rect(20.0, 60.0, 800.0, 560.0));
+        let point = |r: Rect| (r.x + r.w * anchor.0, r.y + r.h * anchor.1);
+        assert_eq!(point(small), point(large), "resizing preserves the top-center anchor point");
+        assert_ne!(small.h, large.h);
+
+        st.cfg.search.start_at = StartAt::Button;
+        assert_eq!(popover_anchor(&st, &What::Start, grow), grow, "Start elsewhere keeps its anchor");
     }
     #[test]
     fn the_bar_leaves_only_when_nobody_needs_it() {

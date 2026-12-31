@@ -9,7 +9,9 @@ use windows::core::*;
 use windows::Win32::Foundation::*;
 use windows::Win32::Graphics::Gdi::DeleteObject;
 use windows::Win32::Storage::EnhancedStorage::*;
-use windows::Win32::Storage::FileSystem::{FindCloseChangeNotification, FindFirstChangeNotificationW, FindNextChangeNotification, FILE_NOTIFY_CHANGE_DIR_NAME, FILE_NOTIFY_CHANGE_FILE_NAME};
+use windows::Win32::Storage::FileSystem::{
+    FindCloseChangeNotification, FindFirstChangeNotificationW, FindNextChangeNotification, FILE_NOTIFY_CHANGE, FILE_NOTIFY_CHANGE_DIR_NAME, FILE_NOTIFY_CHANGE_FILE_NAME, FILE_NOTIFY_CHANGE_LAST_WRITE,
+};
 use windows::Win32::Storage::Packaging::Appx::{GetStagedPackageOrigin, PackageOrigin, PackageOrigin_Inbox};
 use windows::Win32::System::Com::*;
 use windows::Win32::System::Environment::ExpandEnvironmentStringsW;
@@ -82,9 +84,16 @@ fn shortcuts(dir: &Path) -> Vec<PathBuf> {
 fn desktops() -> impl Iterator<Item = PathBuf> {
     [&FOLDERID_Desktop, &FOLDERID_PublicDesktop].into_iter().filter_map(known_dir)
 }
+/// Without the shortcuts that go by the name of a known app. Windows takes some milliseconds to read one, and most
+/// programs have one in the Start menu too.
+fn unknown(files: Vec<PathBuf>, known: &[(App, bool)]) -> Vec<PathBuf> {
+    let names: std::collections::HashSet<String> = known.iter().map(|a| a.0.name.to_lowercase()).collect();
+    files.into_iter().filter(|f| !f.file_stem().is_some_and(|n| names.contains(&n.to_string_lossy().to_lowercase()))).collect()
+}
 /// Many games put a shortcut there and none into the Start menu.
-fn on_desktop() -> Vec<(App, bool)> {
-    let found = desktops().flat_map(|d| shortcuts(&d)).filter_map(|path| {
+fn on_desktop(known: &[(App, bool)]) -> Vec<(App, bool)> {
+    let files = unknown(desktops().flat_map(|d| shortcuts(&d)).collect(), known);
+    let found = files.into_iter().filter_map(|path| {
         let id = path.to_string_lossy().into_owned();
         let app = App { name: path.file_stem()?.to_string_lossy().into_owned(), ..Default::default() };
         if path.extension()?.eq_ignore_ascii_case("url") {
@@ -174,7 +183,7 @@ pub fn installed() -> Vec<App> {
         }
     };
     let mut v = read().unwrap_or_default();
-    v.extend(new_ones(&v, on_desktop()));
+    v.extend(new_ones(&v, on_desktop(&v)));
     let mut v = own_targets(v);
     // Manuals and web links next to programs only get in the way.
     v.retain(|a| {
@@ -369,8 +378,19 @@ fn bare(id: &str, px: i32, light: bool) -> Option<Pixels> {
         let stem = p.file_name()?.to_str()?.split('.').next()?.to_string();
         let dir = p.parent()?;
         let names: Vec<String> = std::fs::read_dir(dir).ok()?.flatten().filter_map(|f| f.file_name().into_string().ok()).collect();
-        let best = unplated(names.iter().map(String::as_str), &stem, px as u32, light)?;
-        image::load(&dir.join(best).to_string_lossy(), px as u32).ok()
+        // The light-specific art is preferred on a pale bar. When the app ships none, its default
+        // unplated picture may still be a dark or colourful mark (the Settings gear is grey), in
+        // which case it is better than the plate Windows hands back; only a white mark is refused.
+        let (best, themed) = match unplated(names.iter().map(String::as_str), &stem, px as u32, light) {
+            Some(f) => (f, true),
+            None if light => (unplated(names.iter().map(String::as_str), &stem, px as u32, false)?, false),
+            None => return None,
+        };
+        let pic = image::load(&dir.join(best).to_string_lossy(), px as u32).ok()?;
+        if light && !themed && !image::visible_on_light(&pic) {
+            return None;
+        }
+        Some(pic)
     })
 }
 
@@ -384,7 +404,15 @@ pub fn icon(id: &str, px: i32, light: bool) -> Option<Pixels> {
     }
     unsafe {
         let it = item(id).ok()?;
-        if let Some(p) = drawn(&it, px) {
+        let own = match drawn(&it, px, false) {
+            // Shortcuts to an address do this. Many games have one.
+            Err(e) if e.code() == E_NOINTERFACE => {
+                let id = id.to_string();
+                apart(move || drawn(&item(&id).ok()?, px, true).ok()?).flatten()
+            }
+            p => p.ok().flatten(),
+        };
+        if let Some(p) = own {
             return Some(image::trim(p));
         }
         let f: IShellItemImageFactory = it.cast().ok()?;
@@ -408,27 +436,63 @@ pub fn has_icon(path: &str) -> bool {
     };
     named().is_some() || any(PCWSTR(HSTRING::from(behind(path).0).as_ptr()))
 }
-/// The icon straight from the file it is in. The usual way leaves every icon it has touched in a
-/// list of the shell's, at 256×256 and for as long as the process lives: 48 MB for all apps here.
-fn drawn(it: &IShellItem, px: i32) -> Option<Pixels> {
+/// What the icon of an app is made from: the folder of its package, which is another one with each version, or the file it
+/// is in, which one there, and when that file was last written. Nothing while that file is missing, as during an update.
+pub fn icon_source(id: &str) -> Option<String> {
+    let it = item(id).ok()?;
+    if id.contains('!') && !id.contains('\\') {
+        return Some(prop(&it.cast().ok()?, &PACKAGE_PLACE));
+    }
+    let (mut path, mut index, mut flags) = ([0u16; 1024], 0, 0);
     unsafe {
         let x: IExtractIconW = it.BindToHandler(None, &BHID_SFUIObject).ok()?;
-        let (mut path, mut index, mut flags) = ([0u16; 1024], 0, 0);
         x.GetIconLocation(GIL_FORSHELL, &mut path, &mut index, &mut flags).ok()?;
+    }
+    let path = crate::util::text(&path);
+    // Asking for a file on the network could wake a computer that sleeps.
+    let local = path.get(1..3) == Some(":\\");
+    let written = if local { Some(std::fs::metadata(&path).ok()?.modified().ok()?) } else { None };
+    Some(format!("{path}|{index}|{written:?}"))
+}
+/// Some handlers refuse to work on a thread that shares its objects with others.
+fn apart<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> Option<T> {
+    let own = std::thread::spawn(move || unsafe {
+        let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+        let r = f();
+        CoUninitialize();
+        r
+    });
+    own.join().ok()
+}
+/// Is this place on a drive? It can come as an address, too.
+fn on_a_drive(place: &str) -> bool {
+    place.strip_prefix("file:///").unwrap_or(place).get(1..2) == Some(":")
+}
+/// The icon straight from the file it is in. The usual way leaves every icon it has touched in a
+/// list of the shell's, at 256×256 and for as long as the process lives: 48 MB for all apps here.
+/// With `near` only from a drive: a shortcut that was downloaded must not lead to a computer of somebody else.
+fn drawn(it: &IShellItem, px: i32, near: bool) -> Result<Option<Pixels>> {
+    unsafe {
+        let x: IExtractIconW = it.BindToHandler(None, &BHID_SFUIObject)?;
+        let (mut path, mut index, mut flags) = ([0u16; 1024], 0, 0);
+        x.GetIconLocation(GIL_FORSHELL, &mut path, &mut index, &mut flags)?;
+        if near && !on_a_drive(&crate::util::text(&path)) {
+            return Ok(None);
+        }
         if flags & GIL_NOTFILENAME == 0 {
-            return in_file(PCWSTR(path.as_ptr()), index, px);
+            return Ok(in_file(PCWSTR(path.as_ptr()), index, px));
         }
         let mut h = HICON::default();
         // Nothing comes back for a size the program does not have, and the usual way puts a frame around a small icon.
         for s in [px, 128, 64, 48, 32] {
-            x.Extract(PCWSTR(path.as_ptr()), index as u32, Some(&mut h), None, s as u32).ok()?;
+            x.Extract(PCWSTR(path.as_ptr()), index as u32, Some(&mut h), None, s as u32)?;
             if !h.is_invalid() {
                 break;
             }
         }
         let p = image::from_hicon(h);
         let _ = DestroyIcon(h);
-        p
+        Ok(p)
     }
 }
 fn in_file(path: impl Param<PCWSTR>, index: i32, px: i32) -> Option<Pixels> {
@@ -454,18 +518,15 @@ pub fn preview(path: &str, px: i32) -> Option<Pixels> {
 /// Tool take files in no other way.
 fn open_with(path: &str, part: &str) -> bool {
     let (path, part) = (path.to_string(), part.to_string());
-    // The handlers refuse to work on a thread that shares its objects with others.
-    let own = std::thread::spawn(move || unsafe {
-        let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+    let own = apart(move || {
         let done = invoke(&path, &part).is_ok();
         if done {
             // Leaving at once would take the request along.
             std::thread::sleep(std::time::Duration::from_secs(2));
         }
-        CoUninitialize();
         done
     });
-    own.join().unwrap_or(false)
+    own.unwrap_or(false)
 }
 fn invoke(path: &str, part: &str) -> Result<()> {
     unsafe {
@@ -784,17 +845,22 @@ enum Source {
     Desktop(HANDLE, PathBuf, Vec<PathBuf>),
     Reg(HKEY, HANDLE),
 }
+const NAMES: FILE_NOTIFY_CHANGE = FILE_NOTIFY_CHANGE(FILE_NOTIFY_CHANGE_FILE_NAME.0 | FILE_NOTIFY_CHANGE_DIR_NAME.0);
 impl Source {
-    fn dir(path: &Path, subtree: bool) -> Option<Source> {
-        Source::changes(path, subtree).map(Source::Dir)
+    fn dir(path: &Path) -> Option<Source> {
+        Source::changes(path, false, NAMES).map(Source::Dir)
+    }
+    /// The Start menu. A shortcut that gets another icon keeps its name and is only written.
+    fn menu(path: &Path) -> Option<Source> {
+        Source::changes(path, true, NAMES | FILE_NOTIFY_CHANGE_LAST_WRITE).map(Source::Dir)
     }
     fn desktop(path: PathBuf) -> Option<Source> {
-        let h = Source::changes(&path, false)?;
+        let h = Source::changes(&path, false, NAMES)?;
         let there = shortcuts(&path);
         Some(Source::Desktop(h, path, there))
     }
-    fn changes(path: &Path, subtree: bool) -> Option<HANDLE> {
-        let h = unsafe { FindFirstChangeNotificationW(&HSTRING::from(path.as_os_str()), subtree, FILE_NOTIFY_CHANGE_FILE_NAME | FILE_NOTIFY_CHANGE_DIR_NAME) }.ok()?;
+    fn changes(path: &Path, subtree: bool, what: FILE_NOTIFY_CHANGE) -> Option<HANDLE> {
+        let h = unsafe { FindFirstChangeNotificationW(&HSTRING::from(path.as_os_str()), subtree, what) }.ok()?;
         (!h.is_invalid()).then_some(h)
     }
     fn reg(root: HKEY, path: &str) -> Option<Source> {
@@ -874,17 +940,17 @@ fn wait_loop(mut sources: Vec<Source>, stop: Option<HANDLE>, post: Post<()>) {
     }
 }
 
-/// Reports whenever apps are installed, removed or pinned to the taskbar; sleeps in between.
+/// Reports whenever apps are installed, changed, removed or pinned to the taskbar; sleeps in between.
 pub fn watch(post: Post<()>) {
     crate::util::thread("apps-watch", move || {
         let mut sources = vec![];
         for id in [&FOLDERID_StartMenu, &FOLDERID_CommonStartMenu] {
             if let Some(dir) = known_dir(id) {
-                sources.extend(Source::dir(&dir, true));
+                sources.extend(Source::menu(&dir));
             }
         }
         for dir in steam_dirs() {
-            sources.extend(Source::dir(&dir, false));
+            sources.extend(Source::dir(&dir));
         }
         sources.extend(desktops().filter_map(Source::desktop));
         const PACKAGES: &str = r"Software\Classes\Local Settings\Software\Microsoft\Windows\CurrentVersion\AppModel\Repository\Packages";
@@ -947,6 +1013,13 @@ mod tests {
         ];
         let names: Vec<_> = new_ones(&known, found).into_iter().map(|a| a.0.name).collect();
         assert_eq!(names, ["Play the game", "Another profile", "A link"]);
+    }
+    #[test]
+    fn shortcuts_of_known_apps_are_not_read() {
+        let known = ["Mail", "Żagle 2.0"].map(|n| (App { name: n.into(), ..Default::default() }, false));
+        let files = ["mail.lnk", "Mail 2.lnk", "ŻAGLE 2.0.LNK", "Żagle.lnk", "MAIL.url", "Game.url"].map(|f| Path::new(r"C:\Users\a\Desktop").join(f));
+        let left = unknown(files.to_vec(), &known);
+        assert_eq!(left, [&files[1], &files[3], &files[5]].map(PathBuf::clone));
     }
     #[test]
     fn only_links_of_launchers_are_games() {
@@ -1027,6 +1100,45 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
     #[test]
+    fn icons_from_other_computers_are_left_alone() {
+        assert!(on_a_drive(r"C:\Games\x.exe") && on_a_drive("file:///D:/Games/x.ico"));
+        for p in [r"\\server\x.ico", "//server/x.ico", r"\\?\UNC\server\x.ico", "file://server/x.ico", "file:////server/x.ico", "file:///%5C%5Cserver/x.ico", "https://a.b/x.ico", ""] {
+            assert!(!on_a_drive(p), "{p}");
+        }
+    }
+    #[test]
+    fn a_shortcut_to_an_address_has_the_icon_it_names() {
+        let _ = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
+        let windows = std::env::var("SystemRoot").unwrap();
+        let (file, program) = (std::env::temp_dir().join(format!("ardor-address-{}.url", std::process::id())), format!(r"{windows}\explorer.exe"));
+        std::fs::write(&file, format!("[InternetShortcut]\r\nURL=com.epicgames.launcher://apps/x?action=launch\r\nIconIndex=0\r\nIconFile={program}\r\n")).unwrap();
+        let (is, should) = (icon(&file.to_string_lossy(), 64, false), icon(&program, 64, false));
+        std::fs::remove_file(&file).unwrap();
+        let (is, should) = (is.unwrap(), should.unwrap());
+        assert!((is.w, is.h) == (should.w, should.h) && is.bgra == should.bgra);
+    }
+    #[test]
+    fn another_icon_of_a_shortcut_shows_in_its_source() {
+        let file = std::env::temp_dir().join(format!("ardor-icon-{}.lnk", std::process::id()));
+        let id = file.to_string_lossy();
+        let source = |icon| unsafe {
+            let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+            let l: IShellLinkW = CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER).unwrap();
+            l.SetPath(w!(r"C:\Windows\System32\cmd.exe")).unwrap();
+            l.SetIconLocation(icon, 0).unwrap();
+            l.cast::<IPersistFile>().unwrap().Save(&HSTRING::from(file.as_os_str()), true).unwrap();
+            icon_source(&id)
+        };
+        let (explorer, notepad) = (w!(r"C:\Windows\explorer.exe"), w!(r"C:\Windows\notepad.exe"));
+        let first = source(explorer);
+        assert!(first.is_some());
+        assert_eq!(first, source(explorer), "written, but with the same icon");
+        assert_ne!(first, source(notepad));
+        assert_eq!(source(w!(r"C:\Windows\not there.exe")), None, "Windows would give a blank one");
+        std::fs::remove_file(&file).unwrap();
+        assert_eq!(icon_source(&id), None);
+    }
+    #[test]
     fn a_document_is_forgotten_but_not_deleted() {
         let dir = std::env::temp_dir().join(format!("ardor-recent-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
@@ -1054,7 +1166,7 @@ mod tests {
         assert_eq!(left, ["Other.lnk", "Plan.txt", "Plan.txt.bak"]);
     }
     #[test]
-    fn dir_watcher_hears_added_and_removed_shortcuts() {
+    fn dir_watcher_hears_added_changed_and_removed_shortcuts() {
         use std::sync::mpsc::channel;
         use std::time::Duration;
         use windows::Win32::System::Threading::SetEvent;
@@ -1067,7 +1179,7 @@ mod tests {
         let (ready_tx, ready_rx) = channel();
         let watch_dir = dir.clone();
         let handle = std::thread::spawn(move || {
-            let src = Source::dir(&watch_dir, true).unwrap();
+            let src = Source::menu(&watch_dir).unwrap();
             let _ = ready_tx.send(());
             wait_loop(
                 vec![src],
@@ -1081,6 +1193,9 @@ mod tests {
         let file = dir.join("demo.lnk");
         std::fs::write(&file, b"x").unwrap();
         assert!(rx.recv_timeout(Duration::from_secs(2)).is_ok(), "adding a shortcut notifies");
+        while rx.try_recv().is_ok() {}
+        std::fs::write(&file, b"xy").unwrap();
+        assert!(rx.recv_timeout(Duration::from_secs(2)).is_ok(), "changing a shortcut notifies");
         while rx.try_recv().is_ok() {}
         std::fs::remove_file(&file).unwrap();
         assert!(rx.recv_timeout(Duration::from_secs(2)).is_ok(), "removing a shortcut notifies");
