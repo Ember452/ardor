@@ -1,0 +1,17 @@
+Ardor
+=====
+
+Ardor is a modified version of Smooth (https://github.com/fursonek/smooth).
+
+Original code Copyright (c) 2026 Smooth contributors, licensed under the
+GNU General Public License, version 3 (GPL-3.0-only).
+
+The `motion`, `shapes` and `compose` crates remain available under
+MIT OR Apache-2.0; their original copyright and license files are kept
+unchanged in `crates/motion`, `crates/shapes` and `crates/compose`.
+
+Modifications and the Ardor name and icon: Copyright (c) 2026 Ardor contributors.
+
+This program is distributed in the hope that it will be useful, but WITHOUT
+ANY WARRANTY; without even the implied warranty of MERCHANTABILITY or FITNESS
+FOR A PARTICULAR PURPOSE. See the GNU General Public License for more details.
