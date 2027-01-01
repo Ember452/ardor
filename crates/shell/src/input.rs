@@ -154,7 +154,7 @@ impl App {
             Ev::Touch(h, t, x, y) => self.touch(h, t, x, y),
             // Somebody else may use it as well.
             Ev::Keyboard(h, at) if self.keyboard == Some(h) => self.make_room(h, at),
-            Ev::Key(k) => self.key_down(k),
+            Ev::Key(k, again) => self.key_down(k, again),
             Ev::Char(c) => self.typed(c),
             Ev::Ime(ime) => self.ime(ime),
             _ => {}
@@ -1480,7 +1480,7 @@ impl App {
 
     // The keyboard.
 
-    fn key_down(&mut self, k: u16) {
+    fn key_down(&mut self, k: u16, again: bool) {
         let k = VIRTUAL_KEY(k);
         self.key_used = false;
         if matches!(self.grab, Grab::Start { .. }) {
@@ -1504,6 +1504,7 @@ impl App {
         match k {
             VK_LEFT | VK_RIGHT | VK_UP | VK_DOWN if ctrl && !menu && self.move_tile(k) => return,
             VK_ESCAPE if menu => return self.leave_menu(),
+            _ if menu && !ctrl && self.menu_key(k, again) => return,
             VK_ESCAPE if self.st.start_folder.is_some() => {
                 if self.st.field == Some(Field::FolderName) {
                     self.st.drafts.remove(&Field::FolderName);
@@ -1693,6 +1694,21 @@ impl App {
         if let Some((p, _)) = best {
             self.focus_on(n, slot, p);
         }
+    }
+    /// Choose the entry of the menu that has this letter.
+    fn menu_key(&mut self, k: VIRTUAL_KEY, again: bool) -> bool {
+        if [VK_MENU, VK_LWIN, VK_RWIN].into_iter().any(win::held) {
+            return false;
+        }
+        let Some(Panel { what: What::Menu(m), monitor, from }) = self.shown.menu.clone() else { return false };
+        // Asked of the menu and not of its picture, which is still the one before when somebody types fast.
+        let Some(act) = self.screen(monitor).and_then(|s| crate::views::menu::chosen(&self.st, s.ctx, &m, k.0)) else { return false };
+        self.key_used = true;
+        // Win+X and a U that is held would shut down.
+        if !again {
+            self.act(act, At { monitor, slot: Slot::Menu, from, x: from.x, y: from.y });
+        }
+        true
     }
     /// To the next entry of the menu that begins with a letter.
     fn menu_letter(&mut self, l: char) {
