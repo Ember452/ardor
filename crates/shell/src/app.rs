@@ -2882,6 +2882,12 @@ impl App {
             _ => {}
         }
     }
+    /// Close any bar popover, while leaving the Settings window open next to the bar.
+    pub fn close_popover(&mut self, back: bool) {
+        if !keeps_open_on_bar(self.panel()) {
+            self.close(back);
+        }
+    }
     /// Close what is open. `back`: return the keyboard to whoever had it.
     pub fn close(&mut self, back: bool) {
         self.end_peek();
@@ -3176,12 +3182,12 @@ impl App {
     }
     /// A tray app can only take focus for its menu if the foreground app grants it. Until the menu is gone the bar stays
     /// below it.
-    pub fn begin_tray_menu(&mut self, input: isize, window: isize, pid: u32) {
+    pub fn begin_tray_menu(&mut self, input: isize, window: isize, pid: u32, grant_focus: bool) {
         if pid == 0 || self.run.hands_off {
             return;
         }
         let panel = self.tray_in_panel();
-        if panel && wins::foreground() != input {
+        if should_focus_tray_input(panel, grant_focus, wins::foreground() == input) {
             win::focus(input);
         }
         self.tray_menu = Some(TrayMenu { window, pid, input, focus: MenuFocus::Waiting });

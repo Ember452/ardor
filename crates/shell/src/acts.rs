@@ -7,7 +7,7 @@ use crate::surface::{Poke, STEP};
 use crate::views::topic;
 use crate::win;
 use ardor_core::agents::Maker;
-use ardor_core::config::{Island, Several, Tool, Tools};
+use ardor_core::config::{Edge, Island, Several, Tool, Tools};
 use ardor_core::edit::TextBox;
 use ardor_core::i18n::tr;
 use ardor_core::layout::Seat;
@@ -82,14 +82,14 @@ impl App {
         });
     }
     pub fn show_desktop(&mut self) {
-        self.close(false);
+        self.close_popover(false);
         if !taskbar::toggle_desktop() {
             self.say(tr("Show desktop"), tr("That did not work"));
         }
     }
     /// Does something with the virtual desktops, or says that Windows did not take it.
     fn at_desks(&mut self, done: impl FnOnce() -> bool) {
-        self.close(false);
+        self.close_popover(false);
         if !self.run.hands_off && !done() {
             self.say(tr("Virtual desktops"), tr("That did not work"));
         }
@@ -178,7 +178,7 @@ impl App {
             Act::Admin(id) => self.launch(id, true),
             Act::Jump(exe, args) => {
                 self.expect();
-                self.close(false);
+                self.close_popover(false);
                 util::thread("launch", move || {
                     util::run(&exe, &args, false);
                 });
@@ -291,7 +291,7 @@ impl App {
             Act::TaskView => self.at_desks(desks::task_view),
             Act::EmptyRecycleBin => {
                 self.expect();
-                self.close(false);
+                self.close_popover(false);
                 util::thread("empty bin", util::empty_recycle_bin);
             }
             Act::Hush(id, flash) => {
@@ -802,7 +802,7 @@ impl App {
         let away = front.is_some_and(|i| wins::minimized(w[i]));
         match front.filter(|_| !away) {
             Some(i) if w.len() == 1 => {
-                self.close(false);
+                self.close_popover(false);
                 self.poke(id, Poke::Dip);
                 wins::minimize(w[i]);
             }
@@ -853,7 +853,7 @@ impl App {
     fn call_back(&mut self, id: &str, i: &tray::Icon) {
         let front = wins::foreground();
         self.expect();
-        self.close(false);
+        self.close_popover(false);
         self.starts(id);
         let (x, y) = self.pointer();
         tray::click(i, tray::Click::Left, x, y, windows::Win32::Foundation::RECT { left: x, top: y, right: x + 1, bottom: y + 1 });
@@ -881,7 +881,7 @@ impl App {
     }
     fn launch(&mut self, id: String, admin: bool) {
         self.expect();
-        self.close(false);
+        self.close_popover(false);
         self.starts(&id);
         let profile = self.st.profile(&id).cloned();
         util::thread("launch", move || {
@@ -896,7 +896,7 @@ impl App {
     /// Files were dropped on an app: it opens them.
     pub fn open_files(&mut self, id: String, files: Vec<String>) {
         self.expect();
-        self.close(false);
+        self.close_popover(false);
         self.starts(&id);
         let exe = self.st.wins.iter().find(|w| self.st.owner.get(&w.hwnd) == Some(&id)).map(|w| w.exe.clone()).unwrap_or_default();
         let (link, name, profile) = (self.link.clone(), self.st.app_name(&id), self.st.profile(&id).cloned());
@@ -934,13 +934,7 @@ impl App {
     fn tray_icon(&mut self, i: usize, at: At, c: tray::Click) {
         // Keyboard users can have their pointer on an entirely different monitor.
         if let (Some(t), Some(screen)) = (self.st.tray.get(i).cloned(), self.screen(at.monitor)) {
-            let mut point = (at.x, at.y);
-            if screen.edge.upright() && matches!(at.slot, Slot::Bar(_)) {
-                // Programs open their menus at that point, above or below it. This way it is beside the bar.
-                let s = Seat { off: crate::layout::strip(&self.st), ..screen.seat(rect(at.x, at.y, 0.0, 0.0)) };
-                let r = screen.edge.place((screen.ctx.w, screen.ctx.h), s);
-                point = (r.x, r.y);
-            }
+            let point = tray_anchor(screen.edge, (screen.ctx.w, screen.ctx.h), crate::layout::strip(&self.st), (at.x, at.y), matches!(at.slot, Slot::Bar(_)));
             let (x, y, place) = screen.on_desktop(point, at.from);
             // Some programs open their menu with the left button too.
             if c == tray::Click::Right || self.shown.panel.is_none() {
@@ -1135,5 +1129,31 @@ impl App {
         self.st.todos.retain(|t| !(t.done && t.day < today));
         let old = self.st.now - 90 * 86400;
         self.st.own.retain(|e| e.start > old);
+    }
+}
+
+/// Place a bar tray click on the inner edge of the bar so native menus open clear of it instead of underneath it.
+fn tray_anchor(edge: Edge, screen: (f32, f32), strip: f32, at: (f32, f32), on_bar: bool) -> (f32, f32) {
+    if !on_bar {
+        return at;
+    }
+    let s = Seat { off: strip, ..edge.seat(screen, rect(at.0, at.1, 0.0, 0.0)) };
+    let r = edge.place(screen, s);
+    (r.x, r.y)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn bar_tray_clicks_anchor_on_inner_edge() {
+        let screen = (1920.0, 1080.0);
+        let strip = 42.0;
+        assert_eq!(tray_anchor(Edge::Top, screen, strip, (1600.0, 20.0), true), (1600.0, 42.0));
+        assert_eq!(tray_anchor(Edge::Bottom, screen, strip, (1600.0, 1060.0), true), (1600.0, 1038.0));
+        assert_eq!(tray_anchor(Edge::Left, screen, strip, (20.0, 600.0), true), (42.0, 600.0));
+        assert_eq!(tray_anchor(Edge::Right, screen, strip, (1900.0, 600.0), true), (1878.0, 600.0));
+        assert_eq!(tray_anchor(Edge::Top, screen, strip, (1600.0, 200.0), false), (1600.0, 200.0));
     }
 }
