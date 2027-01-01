@@ -1611,7 +1611,7 @@ impl App {
             What::Start if self.st.start_folder.is_some() => None,
             What::Start => Some(Field::Search),
             What::Switcher => Some(Field::Filter),
-            What::Clips => Some(if self.st.sort == ardor_core::stash::Sort::Emoji { Field::Emoji } else { Field::Clips }),
+            What::Clips => Some(Field::Clips),
             What::Settings(_) => Some(Field::Find),
             _ => None,
         }
@@ -1767,10 +1767,6 @@ impl App {
             Field::Town => self.later(Tick::Towns, 350),
             Field::Filter => self.filter_switcher(),
             Field::Clips => self.first_clip(),
-            Field::Emoji => {
-                self.st.emoji_at = 0;
-                self.dirty |= topic::LISTS | topic::ICONS | topic::VIEW;
-            }
             _ => {}
         }
     }
@@ -1818,7 +1814,7 @@ impl App {
             VK_ESCAPE if self.st.peek && self.panel() == Some(&What::Clips) => return self.peek(),
             VK_ESCAPE => {
                 match self.st.field {
-                    Some(f) if !self.st.draft(f).is_empty() && matches!(f, Field::Search | Field::Filter | Field::Clips | Field::Find | Field::Emoji) => {
+                    Some(f) if !self.st.draft(f).is_empty() && matches!(f, Field::Search | Field::Filter | Field::Clips | Field::Find) => {
                         self.st.drafts.insert(f, TextBox::default());
                         self.dirty |= topic::EDIT;
                         self.edited(f);

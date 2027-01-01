@@ -461,11 +461,6 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
         }
         "carried" => What::Carried(61),
         "quick" => What::Quick(Quick::Main),
-        "clips-emoji" => {
-            st.sort = ardor_core::stash::Sort::Emoji;
-            st.emoji_recent = ["😀", "❤️", "👍", "🎉", "🚀", "🐬", "🍩", "🌟"].map(String::from).to_vec();
-            What::Clips
-        }
         "quick-drives" => {
             let disk = |letter, label: &str, free: u64| os::stats::Disk { letter, label: label.into(), free: free << 30, total: 256 << 30, busy: 0.0, ..Default::default() };
             st.drives = vec![os::drives::Drive { number: 2, disks: vec![disk('E', "Holiday", 28)] }, os::drives::Drive { number: 3, disks: vec![disk('F', "Backup", 81), disk('G', "Photos", 40)] }];

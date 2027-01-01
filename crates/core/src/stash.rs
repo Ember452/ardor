@@ -75,10 +75,9 @@ pub enum Sort {
     Pictures,
     Texts,
     Files,
-    Emoji,
 }
 impl Sort {
-    pub const ALL: [Sort; 5] = [Sort::All, Sort::Pictures, Sort::Texts, Sort::Files, Sort::Emoji];
+    pub const ALL: [Sort; 4] = [Sort::All, Sort::Pictures, Sort::Texts, Sort::Files];
 }
 
 impl StashItem {
@@ -123,8 +122,6 @@ impl StashItem {
             Sort::Pictures => self.face().is_some(),
             Sort::Texts => matches!(self.kind, StashKind::Text(_) | StashKind::Code { .. }),
             Sort::Files => matches!(self.kind, StashKind::Files(_)),
-            // The emoji are not on the clipboard list; they have their own view.
-            Sort::Emoji => false,
         }
     }
     /// What a search looks through.
