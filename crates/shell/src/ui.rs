@@ -647,7 +647,7 @@ pub mod tests {
 
     /// Draws views out of sight, to see what they record.
     pub struct Easel {
-        gfx: Rc<ardor_compose::Gfx>,
+        pub gfx: Rc<ardor_compose::Gfx>,
         _queue: DispatcherQueueController,
     }
     impl Easel {
