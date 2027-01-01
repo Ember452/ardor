@@ -44,6 +44,8 @@ pub struct Net {
     pub online: bool,
     /// Name of the connection; the network's name on Wi-Fi.
     pub name: String,
+    /// Name of the active Wi-Fi network even when a virtual or TUN adapter carries the default route.
+    pub wifi_name: Option<String>,
     pub wireless: bool,
     /// 0–4.
     pub bars: u8,
@@ -292,7 +294,7 @@ fn apply_route_override(n: &mut Net, route: Option<(bool, String)>, fallback_wif
 }
 
 fn status(n: &mut Net) {
-    (n.online, n.name, n.wireless, n.bars) = (false, String::new(), false, 0);
+    (n.online, n.name, n.wifi_name, n.wireless, n.bars) = (false, String::new(), None, false, 0);
     if let Ok(p) = NetworkInformation::GetInternetConnectionProfile() {
         n.online = p.GetNetworkConnectivityLevel().is_ok_and(|l| l == NetworkConnectivityLevel::InternetAccess);
         n.wireless = p.IsWlanConnectionProfile().unwrap_or(false);
@@ -315,6 +317,11 @@ fn status(n: &mut Net) {
                 }
             }
         }
+    }
+    if n.wireless && !n.name.is_empty() {
+        n.wifi_name = Some(n.name.clone());
+    } else if fallback_wifi.is_some() {
+        n.wifi_name = fallback_wifi.clone();
     }
     apply_route_override(n, default_route_adapter(), fallback_wifi.as_deref());
 }

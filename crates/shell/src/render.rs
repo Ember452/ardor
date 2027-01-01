@@ -1076,6 +1076,7 @@ pub fn demo(dark: bool, wall: Option<&str>, accent: Option<Color>) -> State {
     st.net = os::net::Net {
         online: true,
         name: "Lighthouse".into(),
+        wifi_name: Some("Lighthouse".into()),
         wireless: true,
         bars: 3,
         wifi: Some(true),
