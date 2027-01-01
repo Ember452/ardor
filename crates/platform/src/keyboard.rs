@@ -182,6 +182,21 @@ pub fn start(post: Post<Now>) -> Sender<Ask> {
     crate::util::thread("keyboard", move || {
         let mut now = Now::default();
         let (mut window, mut looks) = (0, [].iter());
+        let read = |window: isize, new: &mut Now| {
+            let (part, thread) = typed_into(hwnd(window));
+            // Nothing for a window that is gone, so nobody is asked about it either.
+            if let Some(k) = layout(thread) {
+                let mut all = ids();
+                if !all.contains(&k) {
+                    all.push(k);
+                }
+                if !new.layouts.iter().map(|l| l.id).eq(all.iter().copied()) {
+                    new.layouts = list(&all);
+                }
+                let mode = if writes_two_ways(k) { mode(part) } else { None };
+                (new.window, new.id, new.sign) = (window, k, mode.and_then(|(on, bits)| sign(k, on, bits)));
+            }
+        };
         loop {
             let ask = match looks.next() {
                 Some(ms) => rx.recv_timeout(Duration::from_millis(*ms)),
@@ -199,23 +214,14 @@ pub fn start(post: Post<Now>) -> Sender<Ask> {
                     (window, looks) = (h, if h == now.window { CHANGED } else { ARRIVED }.iter());
                     if let Some(id) = to {
                         new.refused = !choose(h, id);
+                    } else {
+                        new.refused = false;
+                        read(window, &mut new);
                     }
                 }
                 Err(RecvTimeoutError::Timeout) => {
                     new.refused = false;
-                    let (part, thread) = typed_into(hwnd(window));
-                    // Nothing for a window that is gone, so nobody is asked about it either.
-                    if let Some(k) = layout(thread) {
-                        let mut all = ids();
-                        if !all.contains(&k) {
-                            all.push(k);
-                        }
-                        if !new.layouts.iter().map(|l| l.id).eq(all.iter().copied()) {
-                            new.layouts = list(&all);
-                        }
-                        let mode = if writes_two_ways(k) { mode(part) } else { None };
-                        (new.window, new.id, new.sign) = (window, k, mode.and_then(|(on, bits)| sign(k, on, bits)));
-                    }
+                    read(window, &mut new);
                 }
             }
             if new != now {
