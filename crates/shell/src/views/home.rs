@@ -47,6 +47,8 @@ fn weeks(st: &State) -> usize {
 /// What there is room for.
 struct Parts {
     media: bool,
+    /// How many of the other players are listed under the music.
+    others: usize,
     timer: bool,
     /// How tall the list under the tabs is.
     list: Option<f32>,
@@ -56,7 +58,7 @@ impl Parts {
     fn height(&self, st: &State, weeks: usize) -> f32 {
         let mut y = PAD + 50.0 + 12.0;
         if self.media {
-            y += 116.0 + 10.0;
+            y += 116.0 + others_height(self.others) + 10.0;
         }
         if self.timer {
             y += 52.0 + 10.0;
@@ -71,11 +73,27 @@ impl Parts {
         y
     }
 }
+/// The other players, under the music.
+fn others_height(n: usize) -> f32 {
+    n as f32 * (super::players::ROW + super::players::GAP)
+}
+fn others(ui: &mut Ui, a: &mut Rect, n: usize) {
+    for p in super::players::others(ui.st).into_iter().take(n) {
+        a.cut_top(super::players::GAP);
+        super::players::row(ui, a.cut_top(super::players::ROW), p);
+    }
+}
 /// The field for a new event is at the very end. To keep it in reach on a low screen the day shows fewer events and the
 /// list gets shorter. What is above the calendar leaves only for the whole month, and is back when that is closed.
 fn parts(st: &State, ctx: Ctx) -> Parts {
     let (h, room) = (&st.cfg.home, crate::layout::room(st, ctx));
-    let mut p = Parts { media: h.media && st.track.is_some(), timer: h.timer, list: tab(st).map(|_| SHORT), events: 1 };
+    let media = h.media && st.track.is_some();
+    let others = if media { super::players::others(st).len() } else { 0 };
+    let mut p = Parts { media, others, timer: h.timer, list: tab(st).map(|_| SHORT), events: 1 };
+    let tallest = if h.calendar && st.month { 6 } else { weeks(st) };
+    while p.others > 0 && p.height(st, tallest) > room {
+        p.others -= 1;
+    }
     if h.calendar && st.month {
         // As for the longest month, so that nothing comes and goes from one to the next.
         let leaving: [fn(&mut Parts); 3] = [|p| p.list = None, |p| p.timer = false, |p| p.media = false];
@@ -109,11 +127,12 @@ pub fn size(st: &State, ctx: Ctx) -> (f32, f32) {
 }
 
 pub fn player_size(st: &State) -> (f32, f32) {
-    (W, PAD * 2.0 + 116.0 + if tab(st) == Some(Tab::Lyrics) { 10.0 + LIST } else { 0.0 })
+    (W, PAD * 2.0 + 116.0 + others_height(super::players::others(st).len()) + if tab(st) == Some(Tab::Lyrics) { 10.0 + LIST } else { 0.0 })
 }
 pub fn draw_player(ui: &mut Ui) {
     let mut a = ui.p.area().inset(PAD, PAD);
     media(ui, a.cut_top(116.0));
+    others(ui, &mut a, usize::MAX);
     a.cut_top(10.0);
     if tab(ui.st) == Some(Tab::Lyrics) {
         match rows(ui.st, Tab::Lyrics) {
@@ -138,6 +157,12 @@ pub fn draw(ui: &mut Ui) {
     a.cut_top(12.0);
     let set = head.cut_right(36.0);
     ui.icon_button(set.center(34.0, 34.0), g::SETTINGS, tr("Settings"), Act::Open(What::Settings(st.settings_page)));
+    let focus = head.cut_right(36.0).center(34.0, 34.0);
+    if st.focus_active() {
+        ui.p.fill(focus, 12.0, c.accent.alpha(0.18));
+    }
+    let toggle = ui.icon_button(focus, g::FOCUS, tr("Focus mode"), Act::ToggleFocusMode);
+    toggle.role = Role::Toggle(st.focus_active());
     if let Some(r) = st.update.newer() {
         let b = head.cut_right(36.0).center(30.0, 30.0);
         ui.chosen(b, 15.0, 0.18);
@@ -158,6 +183,7 @@ pub fn draw(ui: &mut Ui) {
 
     if parts.media {
         media(ui, a.cut_top(116.0));
+        others(ui, &mut a, parts.others);
         a.cut_top(10.0);
     }
     if parts.timer {
@@ -187,37 +213,32 @@ pub fn draw(ui: &mut Ui) {
             ui.field(list.cut_bottom(36.0), Field::Todo, tr("Add a to-do"), Some(g::ADD), 13.0);
             list.cut_bottom(6.0);
         }
-        let rows = rows(st, on);
-        // Keep actions outside the scrolling body, even with a long clipboard history.
-        if rows > 0 && matches!(on, Tab::Stash | Tab::Notes) {
-            let footer = list.cut_bottom(28.0);
-            list.cut_bottom(6.0);
-            let clear = tr("Clear everything");
-            if on == Tab::Stash {
+        if on == Tab::Notes {
+            draw_notes_list(ui, list);
+        } else {
+            let rows = rows(st, on);
+            // Keep actions outside the scrolling body, even with a long clipboard history.
+            if rows > 0 && matches!(on, Tab::Stash) {
+                let footer = list.cut_bottom(28.0);
+                list.cut_bottom(6.0);
                 let can_clear = st.stash.items.iter().any(|i| !i.pinned);
                 let buttons = footer.columns(if can_clear { 2 } else { 1 }, 8.0);
                 ui.button(buttons[0], None, tr("Show everything"), Kind::Quiet, Act::Open(What::Clips));
                 if can_clear {
-                    ui.button(buttons[1], Some(g::DELETE), clear, Kind::Normal, Act::StashClear);
+                    ui.button(buttons[1], Some(g::DELETE), tr("Clear everything"), Kind::Normal, Act::StashClear);
+                }
+            }
+            if rows == 0 {
+                match on {
+                    Tab::Stash => ui.empty(list, g::STASH, tr("Nothing here yet"), tr("What you copy waits here for you")),
+                    Tab::Todo => ui.empty(list, g::TODO, tr("All done"), tr("Write down what you must not forget")),
+                    Tab::Lyrics => no_words(ui, list),
+                    Tab::Notes => {}
                 }
             } else {
-                ui.button(footer.center(206.0, footer.h), Some(g::DELETE), clear, Kind::Normal, Act::NotesClear);
+                let extra = if on == Tab::Stash { 34.0 } else { 0.0 };
+                ui.out.body = Some((list, rows as f32 * row_height(on) + extra));
             }
-        }
-        if rows == 0 {
-            match on {
-                Tab::Stash => ui.empty(list, g::STASH, tr("Nothing here yet"), tr("What you copy waits here for you")),
-                Tab::Todo => ui.empty(list, g::TODO, tr("All done"), tr("Write down what you must not forget")),
-                Tab::Notes if st.notes_denied => {
-                    ui.empty(rect(list.x, list.y, list.w, list.h - 40.0), g::BELL, tr("Windows is not sharing notifications"), tr("Allow access in Windows settings"));
-                    let b = rect(list.cx() - 80.0, list.bottom() - 44.0, 160.0, 32.0);
-                    ui.button(b, None, tr("Open settings"), Kind::Normal, Act::Url("ms-settings:privacy-notifications".into()));
-                }
-                Tab::Notes => ui.empty(list, g::BELL, tr("No notifications"), tr("Enjoy the quiet")),
-                Tab::Lyrics => no_words(ui, list),
-            }
-        } else {
-            ui.out.body = Some((list, rows as f32 * row_height(on)));
         }
     }
     if st.cfg.home.calendar {
@@ -444,6 +465,64 @@ fn timer(ui: &mut Ui, r: Rect) {
     ui.edit(a, Field::Timer, tr("Timer: 1h 30…"), 13.0);
 }
 
+pub(super) const NOTE_ROW: f32 = 62.0;
+
+pub(super) fn draw_notes_list(ui: &mut Ui, mut list: Rect) {
+    let st = ui.st;
+    let rows = st.note_rows().len();
+    if rows > 0 {
+        ui.button(list.cut_bottom(28.0).center(206.0, 28.0), Some(g::DELETE), tr("Clear everything"), Kind::Normal, Act::NotesClear);
+        list.cut_bottom(6.0);
+        ui.out.body = Some((list, rows as f32 * NOTE_ROW));
+    } else if st.notes_denied {
+        ui.empty(rect(list.x, list.y, list.w, list.h - 40.0), g::BELL, tr("Windows is not sharing notifications"), tr("Allow access in Windows settings"));
+        let b = rect(list.cx() - 80.0, list.bottom() - 44.0, 160.0, 32.0);
+        ui.button(b, None, tr("Open settings"), Kind::Normal, Act::Url("ms-settings:privacy-notifications".into()));
+    } else {
+        ui.empty(list, g::BELL, tr("No notifications"), tr("Enjoy the quiet"));
+    }
+}
+
+pub(super) fn draw_notes_body(ui: &mut Ui) {
+    let (st, c) = (ui.st, ui.c);
+    let mut a = ui.p.area();
+    let h = NOTE_ROW;
+    let rows = st.note_rows();
+    if let Some(first) = rows.iter().position(|r| r.open) {
+        let n = rows.iter().filter(|r| r.open).count();
+        ui.plate(rect(a.x, a.y + first as f32 * h + 1.0, a.w, n as f32 * h - 2.0), 12.0, c.card);
+    }
+    for row in rows {
+        let n = &st.notes[row.i];
+        let mut r = a.cut_top(h);
+        let hit = rect(r.x, r.y + 1.0, r.w, h - 2.0);
+        ui.spot(hit, &pair(n.whole_sender(), format!("{}. {}", n.title, n.body)), 12.0, Act::NoteOpen(n.id)).alt = super::note::about(st, n, false).unwrap_or(Act::None);
+        r.cut_left(8.0);
+        ui.sender(n, r.cut_left(34.0).center(32.0, 32.0));
+        r.cut_left(10.0);
+        let close = r.cut_right(30.0).center(28.0, 28.0);
+        if row.open || row.behind.is_empty() {
+            ui.icon_button(close, g::CLOSE, tr("Dismiss"), Act::NoteDismiss(n.id));
+        } else {
+            ui.icon_button(close, g::CLOSE, tr("Dismiss all"), Act::NotesDismiss(std::iter::once(n.id).chain(row.behind.iter().copied()).collect()));
+        }
+        ui.right(&ago(st, n.at), rect(r.right() - 60.0, r.y + 8.0, 56.0, 16.0), 11.5, 400, c.faint);
+        ui.headline(&n.title, n.source.as_deref(), rect(r.x, r.y + 6.0, r.w - 64.0, 20.0), 13.0);
+        let body = if n.body.is_empty() { n.app.clone() } else { n.body.replace('\n', " ") };
+        let mut words = rect(r.x, r.y + 25.0, r.w, 32.0);
+        if let Some(from) = row.group {
+            let b = words.cut_right(60.0);
+            let b = rect(b.x + 4.0, b.y + 3.0, 54.0, 24.0);
+            let label = if row.open { tr("Only the newest") } else { tr("Show all of them") };
+            ui.plate(b, 12.0, c.card);
+            ui.p.icon(if row.open { g::UP } else { g::DOWN }, rect(b.right() - 24.0, b.y, 20.0, b.h), 10.0, c.dim);
+            ui.right(&format!("+{}", row.behind.len()), rect(b.x, b.y, b.w - 26.0, b.h), 11.5, 600, c.dim);
+            ui.spot(b, label, 12.0, Act::Unfold(from)).detail = n.app.clone();
+        }
+        ui.p.text(&body, words, ardor_compose::TextStyle { size: 12.0, weight: 400, align: Align::Left, color: c.dim, wrap: true });
+    }
+}
+
 fn rows(st: &State, t: Tab) -> usize {
     match t {
         Tab::Stash => st.stash.items.len(),
@@ -456,7 +535,7 @@ fn row_height(t: Tab) -> f32 {
     match t {
         Tab::Stash => 46.0,
         Tab::Todo => 36.0,
-        Tab::Notes => 62.0,
+        Tab::Notes => NOTE_ROW,
         Tab::Lyrics => 34.0,
     }
 }
@@ -538,42 +617,7 @@ pub fn body(ui: &mut Ui) {
                 ui.text(words, r.inset(12.0, 0.0), size, weight, color);
             }
         }
-        Tab::Notes => {
-            let rows = st.note_rows();
-            if let Some(first) = rows.iter().position(|r| r.open) {
-                let n = rows.iter().filter(|r| r.open).count();
-                ui.plate(rect(a.x, a.y + first as f32 * h + 1.0, a.w, n as f32 * h - 2.0), 12.0, c.card);
-            }
-            for row in rows {
-                let n = &st.notes[row.i];
-                let mut r = a.cut_top(h);
-                let hit = rect(r.x, r.y + 1.0, r.w, h - 2.0);
-                ui.spot(hit, &pair(n.whole_sender(), format!("{}. {}", n.title, n.body)), 12.0, Act::NoteOpen(n.id)).alt = super::note::about(st, n, false).unwrap_or(Act::None);
-                r.cut_left(8.0);
-                ui.sender(n, r.cut_left(34.0).center(32.0, 32.0));
-                r.cut_left(10.0);
-                let close = r.cut_right(30.0).center(28.0, 28.0);
-                if row.open || row.behind.is_empty() {
-                    ui.icon_button(close, g::CLOSE, tr("Dismiss"), Act::NoteDismiss(n.id));
-                } else {
-                    ui.icon_button(close, g::CLOSE, tr("Dismiss all"), Act::NotesDismiss(std::iter::once(n.id).chain(row.behind.iter().copied()).collect()));
-                }
-                ui.right(&ago(st, n.at), rect(r.right() - 60.0, r.y + 8.0, 56.0, 16.0), 11.5, 400, c.faint);
-                ui.headline(&n.title, n.source.as_deref(), rect(r.x, r.y + 6.0, r.w - 64.0, 20.0), 13.0);
-                let body = if n.body.is_empty() { n.app.clone() } else { n.body.replace('\n', " ") };
-                let mut words = rect(r.x, r.y + 25.0, r.w, 32.0);
-                if let Some(from) = row.group {
-                    let b = words.cut_right(60.0);
-                    let b = rect(b.x + 4.0, b.y + 3.0, 54.0, 24.0);
-                    let label = if row.open { tr("Only the newest") } else { tr("Show all of them") };
-                    ui.plate(b, 12.0, c.card);
-                    ui.p.icon(if row.open { g::UP } else { g::DOWN }, rect(b.right() - 24.0, b.y, 20.0, b.h), 10.0, c.dim);
-                    ui.right(&format!("+{}", row.behind.len()), rect(b.x, b.y, b.w - 26.0, b.h), 11.5, 600, c.dim);
-                    ui.spot(b, label, 12.0, Act::Unfold(from)).detail = n.app.clone();
-                }
-                ui.p.text(&body, words, ardor_compose::TextStyle { size: 12.0, weight: 400, align: Align::Left, color: c.dim, wrap: true });
-            }
-        }
+        Tab::Notes => draw_notes_body(ui),
     }
 }
 

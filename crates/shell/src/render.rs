@@ -7,6 +7,7 @@ use crate::{layout, views};
 use ardor_compose::painter::Shared;
 use ardor_compose::{Bitmap, Gfx, Painter};
 use ardor_core::agents::{Agent, Maker, Phase};
+use ardor_core::aids::{Aid, Switch};
 use ardor_core::bluetooth::DeviceKind;
 use ardor_core::color::{rgb, Color, Contrast};
 use ardor_core::config::{Agents, AppsAs, AtRest, Backing, Config, Edge, Engine, Island, Layout, Several, Showing, StartButton, StartSize};
@@ -147,13 +148,30 @@ fn over(st: &State) -> Toast {
 /// Some of the apps on the bar in a folder.
 fn folder(st: &mut State) {
     let apps = [1, 2, 3, 4].map(|i| st.taskbar_pins[i].clone()).to_vec();
-    st.cfg.bar.folders = vec![ardor_core::start::Folder { id: 1, name: tr("Apps").into(), apps }];
+    st.cfg.bar.folders = vec![ardor_core::start::Folder { id: 1, name: tr("Apps").into(), apps, windows: false }];
 }
 fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
     let page = |s: &str| Page::ALL.into_iter().find(|p| format!("{p:?}").to_lowercase() == s);
     let island = |s: &str| Island::ALL.iter().copied().find(|i| format!("{i:?}").to_lowercase() == s);
+    if let Some(("search", q)) = name.split_once(':') {
+        st.drafts.insert(Field::Search, TextBox::new(q));
+        st.field = Some(Field::Search);
+        st.results = crate::search::results(st, q);
+        st.selected = 0;
+        return Some(vec![What::Start]);
+    }
     Some(vec![match name {
         "bar" => return Some(vec![]),
+        "bar-focus" => {
+            st.toggle_focus_mode();
+            st.cfg.focus.hidden_islands = vec![Island::Wallpaper, Island::Github, Island::Cpu, Island::Memory, Island::Ai, Island::Disk];
+            st.cfg.focus.selected_apps_only = true;
+            st.cfg.focus.apps = st.tasks.iter().take(3).map(|task| task.id.clone()).collect();
+            st.code = None;
+            st.timer = Some(Timer { total: 1500, ends: Instant::now() + std::time::Duration::from_secs(1112), paused: None, focus: true });
+            return Some(vec![]);
+        }
+        "settings-focus" => What::Settings(Page::Focus),
         "bar-stacked" => {
             st.tasks[0].windows.push(2);
             return Some(vec![]);
@@ -238,6 +256,29 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
                 What::Home
             }
         }
+        "players" | "home-players" | "pill-stack" | "pill-stack-three" => {
+            (st.code, st.timer) = (None, None);
+            let front = st.track.clone().unwrap();
+            let paint = |b: [u8; 3]| Arc::new(ardor_platform::image::Pixels { w: 64, h: 64, bgra: (0..64 * 64).flat_map(|i| [b[0], b[1], (b[2] as i32 - i / 64) as u8, 255]).collect() });
+            let rest = [("Harbour lights, a very long film about boats", "Slow Television", true, paint([70, 90, 220])), ("Morning news", "", name.ends_with("three"), paint([90, 190, 90]))];
+            let player = |key, app: &str, playing| os::media::Player { key, app: app.into(), playing, can_play_pause: true, can_prev: key != 2, can_next: true };
+            let mut songs = vec![os::media::Song { player: player(1, &front.app, true), title: front.title, artist: front.artist, cover: front.cover, front: true }];
+            for (i, (title, artist, on, cover)) in rest.into_iter().enumerate() {
+                songs.push(os::media::Song { player: player(i as u64 + 2, "MSEdge", on), title: title.into(), artist: artist.into(), cover: Some(cover), front: false });
+            }
+            st.songs = songs
+                .into_iter()
+                .map(|song| {
+                    let cover = song.cover.clone().map(|p| (p.clone(), Bitmap::new(p.w, p.h, p.bgra.clone()), ardor_core::color::accent(&p.rgba())));
+                    Playing { song, cover }
+                })
+                .collect();
+            match name {
+                "players" => What::Players,
+                "home-players" => What::Home,
+                _ => What::Island(Island::Pill),
+            }
+        }
         "calendar" => What::Calendar,
         "month" => {
             st.month = true;
@@ -261,7 +302,24 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
             }
             What::Home
         }
-        "start" => What::Start,
+        "start-used" => {
+            let day = st.today();
+            for (i, a) in st.apps.iter().enumerate() {
+                st.screen.add(day, &a.id, 60 * (st.apps.len() - i) as i64);
+            }
+            st.cfg.search.most_used = true;
+            What::Start
+        }
+        "start" | "start-recent" => {
+            if name == "start-recent" {
+                st.cfg.search.recent_first = true;
+                for a in st.apps.iter().take(5) {
+                    st.screen.remember(&a.id);
+                }
+            }
+            st.apps.sort_by_cached_key(|a| ardor_core::search::plain(&a.name));
+            What::Start
+        }
         "start-small" => {
             st.cfg.search.start_size = StartSize::Small;
             What::Start
@@ -278,6 +336,28 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
                 st.apps[i].folder = "Accessories".into();
             }
             st.open_folders.insert("Accessories".into());
+            What::Start
+        }
+        "start-grid-folders" | "start-grid-folder" => {
+            (st.cfg.search.apps_as, st.cfg.search.folders, st.cfg.search.recent) = (AppsAs::Grid, true, false);
+            for i in [2, 3, 4] {
+                st.apps[i].folder = "Accessories".into();
+            }
+            if name == "start-grid-folder" {
+                st.apps_folder = Some("Accessories".into());
+            }
+            What::Start
+        }
+        "start-pinned-windows-folder" => {
+            (st.cfg.search.apps_as, st.cfg.search.folders, st.cfg.search.recent) = (AppsAs::Grid, true, false);
+            for i in [2, 3, 4] {
+                st.apps[i].folder = "Accessories".into();
+                st.apps[i].folder_path = std::env::temp_dir().to_string_lossy().into_owned();
+            }
+            let ids: Vec<String> = [2, 3, 4].iter().map(|&i| st.apps[i].id.clone()).collect();
+            let mut pins = st.start_pins();
+            pins.set_windows_folder("Accessories", &ids, true);
+            st.cfg.bar.start_pins = Some(pins);
             What::Start
         }
         "start-folders" | "start-folder" | "start-rename" => {
@@ -368,6 +448,10 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
             What::Switcher
         }
         "windows" => What::Windows("Notes".into()),
+        "windows-snapped" => {
+            st.snaps = vec![os::wins::Snap { work: rect(0.0, 0.0, 1920.0, 1032.0), windows: vec![(61, rect(0.0, 0.0, 960.0, 1032.0)), (41, rect(960.0, 0.0, 960.0, 1032.0))] }];
+            What::Windows("Notes".into())
+        }
         "media-preview" | "media-paused" => {
             let id = "MSEdge";
             st.players.push(os::media::Player { key: 1, app: id.into(), playing: name == "media-preview", can_play_pause: true, can_prev: true, can_next: true });
@@ -377,8 +461,13 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
         }
         "carried" => What::Carried(61),
         "quick" => What::Quick(Quick::Main),
+        "clips-emoji" => {
+            st.sort = ardor_core::stash::Sort::Emoji;
+            st.emoji_recent = ["😀", "❤️", "👍", "🎉", "🚀", "🐬", "🍩", "🌟"].map(String::from).to_vec();
+            What::Clips
+        }
         "quick-drives" => {
-            let disk = |letter, label: &str, free: u64| os::stats::Disk { letter, label: label.into(), free: free << 30, total: 256 << 30, busy: 0.0 };
+            let disk = |letter, label: &str, free: u64| os::stats::Disk { letter, label: label.into(), free: free << 30, total: 256 << 30, busy: 0.0, ..Default::default() };
             st.drives = vec![os::drives::Drive { number: 2, disks: vec![disk('E', "Holiday", 28)] }, os::drives::Drive { number: 3, disks: vec![disk('F', "Backup", 81), disk('G', "Photos", 40)] }];
             st.ejecting = vec![3];
             What::Quick(Quick::Main)
@@ -449,8 +538,9 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
             st.net.asked = [(1, false, false), (2, true, false), (3, true, true)].map(|(n, connect, failed)| os::net::Asked { device: n, connect, failed }).into();
             What::Quick(Quick::Bluetooth)
         }
-        "mixer" | "mixer-empty" => {
+        "mixer" | "mixer-empty" | "mixer-outputs" => {
             st.mixer = true;
+            st.outputs = (name == "mixer-outputs").then(|| (r"C:\Windows\explorer.exe".into(), Some("b".into())));
             if name == "mixer-empty" {
                 st.sound.sessions.clear();
             }
@@ -464,6 +554,7 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
             st.net.vpns.clear();
             What::Quick(Quick::Vpn)
         }
+        "accessibility" => What::Quick(Quick::Aids),
         "sound" => What::Quick(Quick::Sound),
         "player-lyrics" => {
             sing(st);
@@ -481,6 +572,7 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
             What::Weather
         }
         "menu" => What::Menu(Menu::App("Notes".into())),
+        "menu-sticky" => What::Menu(Menu::Stickies),
         "menu-pinned" => {
             let pinned = ["Desktop", "Downloads", "Harbour plans"].map(|l| ardor_core::jumps::Jump { label: l.into(), exe: "explorer.exe".into(), args: String::new() });
             st.jumps = vec![ardor_core::jumps::Group { title: tr("Pinned").into(), jumps: pinned.to_vec() }];
@@ -510,7 +602,15 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
         "menu-system" => What::Menu(Menu::System),
         "menu-letters" => What::Menu(Menu::Letters),
         "menu-start" => What::Menu(Menu::StartApp("Notes".into())),
+        "menu-apps-folder" => {
+            for i in [2, 3, 4] {
+                st.apps[i].folder = "Accessories".into();
+                st.apps[i].folder_path = std::env::temp_dir().to_string_lossy().into_owned();
+            }
+            What::Menu(Menu::AppsFolder("Accessories".into()))
+        }
         "menu-language" => What::Menu(Menu::Language),
+        "menu-alert-sound" => What::Menu(Menu::AlertSound),
         "menu-calendar" => What::Menu(Menu::Calendar),
         "menu-calendars" => What::Menu(Menu::SecondCalendar),
         "menu-fonts" => What::Menu(Menu::Fonts),
@@ -546,7 +646,7 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
         "tip" => What::Tip("Visual Studio Code".into()),
         "tip-volume" => {
             let id = st.tasks.get(1)?.id.clone();
-            st.louder = Some((id.clone(), 0.4, std::time::Instant::now() + std::time::Duration::from_secs(60)));
+            st.louder = Some(crate::state::Louder { app: id.clone(), exe: id.clone(), volume: 0.4, muted: false, until: std::time::Instant::now() + std::time::Duration::from_secs(60) });
             What::Tip(st.loudness(&id)?)
         }
         "tip-status" => What::Tip(views::bar::status(st).join(" · ")),
@@ -625,7 +725,7 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
                     "keyboard" => st.keyboard_until = Some(soon),
                     "caps" => st.hint = Some(Hint { glyph: g::KEYBOARD, what: "Caps Lock".into(), how: tr("On"), until: soon }),
                     "output" => st.hint = Some(Hint { glyph: g::HEADPHONES, what: "Headphones (WH-900)".into(), how: "", until: soon }),
-                    "light" => st.light = Some((0.7, soon)),
+                    "light" => st.light = Some(crate::state::Light { level: 0.7, monitor: None, until: soon }),
                     "greeting" | "date" | "weather" | "words" | "dot" => {
                         quiet(st);
                         st.cfg.pill.words = "Back at two".into();
@@ -838,7 +938,11 @@ fn agent(title: &str, phase: Phase) -> Agent {
     Agent { id: title.into(), title: title.into(), project: "Notes".into(), run: String::new(), phase, by: Maker::T3, within: vec![] }
 }
 
-fn glass(p: &mut Painter, st: &State, r: Rect, radius: f32) {
+fn glass(p: &mut Painter, st: &State, edge: Edge, r: Rect, radius: f32) {
+    glass_on(p, st, edge, r, radius, &[]);
+}
+/// With cards of these colours looking out from below it.
+fn glass_on(p: &mut Painter, st: &State, edge: Edge, r: Rect, radius: f32, cards: &[Color]) {
     let shadow = if st.pal.edge.is_some() { 0.0 } else { st.cfg.look.shadows / 100.0 } * if st.pal.dark { 0.018 } else { 0.007 };
     for i in (1..=14).rev().filter(|_| shadow > 0.0) {
         let g = i as f32 * 1.6;
@@ -846,6 +950,14 @@ fn glass(p: &mut Painter, st: &State, r: Rect, radius: f32) {
     }
     if st.solid_glass() {
         p.fill(r, radius, st.pal.solid);
+    }
+    let up = edge == Edge::Bottom;
+    for (i, c) in cards.iter().enumerate().rev() {
+        let (inset, step) = (views::players::INSET * (i + 1) as f32, views::players::STEP * (i + 1) as f32);
+        let card = rect(r.x + inset, if up { r.y - step } else { r.y + step }, r.w - 2.0 * inset, r.h);
+        let (near, far) = (c.mix(Color::BLACK, 0.6), *c);
+        p.fill_gradient(card, radius, &if up { [(0.0, far), (0.3, near)] } else { [(0.7, near), (1.0, far)] }, false);
+        p.stroke(card, radius, 1.0, Color::WHITE.alpha(0.16));
     }
     p.fill_gradient(r, radius, &[(0.0, st.pal.tint.0), (1.0, st.pal.tint.1)], false);
     p.stroke(r, radius, if st.pal.edge.is_some() { 2.0 } else { 1.0 }, st.pal.rim.0);
@@ -924,7 +1036,7 @@ fn source(st: &State, sh: &Shared, mut ctx: Ctx, w: &What) -> Rect {
     if owner != Island::Apps {
         return r;
     }
-    let (edge, screen) = (st.cfg.bar.edge, (ctx.w, ctx.h));
+    let (edge, screen) = (st.edge_on(ctx.monitor), (ctx.w, ctx.h));
     let s = edge.seat(screen, r);
     let n = if *w == What::Start { 0.0 } else { 2.0 };
     edge.place(screen, Seat { at: s.at + 5.0 + n * views::bar::SLOT, len: views::bar::SLOT, ..s })
@@ -932,7 +1044,7 @@ fn source(st: &State, sh: &Shared, mut ctx: Ctx, w: &What) -> Rect {
 fn paint(gfx: &Rc<Gfx>, st: &State, list: &[What], open: Option<&What>, screen: (f32, f32), scale: f32, scroll: f32) -> Result<(u32, u32, Vec<u8>)> {
     let sh = &gfx.shared;
     let mut ctx = Ctx { apps: 10, monitor: 1, w: screen.0, h: screen.1 };
-    let edge = st.cfg.bar.edge;
+    let edge = st.edge_on(ctx.monitor);
     let (mut all, mut beside) = (vec![], None);
     let (w, h) = match list.first() {
         None => {
@@ -948,6 +1060,7 @@ fn paint(gfx: &Rc<Gfx>, st: &State, list: &[What], open: Option<&What>, screen: 
         }
     };
     let (pw, ph) = ((w * scale) as u32, (h * scale) as u32);
+    let cards = |w: &What| if *w == What::Island(Island::Pill) && !edge.upright() { views::players::cards(st, ctx.monitor) } else { vec![] };
     let px = gfx.offscreen(pw, ph, scale, |p| {
         p.ground(st.ground());
         match st.desktops.get(&ctx.monitor) {
@@ -972,19 +1085,19 @@ fn paint(gfx: &Rc<Gfx>, st: &State, list: &[What], open: Option<&What>, screen: 
                 for (i, r) in &all {
                     let (r, what) = (r.offset(cut.0 + sunk.0, cut.1 + sunk.1), What::Island(*i));
                     if !whole || edge.turn((r.w, r.h)).1 > views::bar::PILL_H {
-                        glass(p, st, r, views::radius(st, &what, (r.w, r.h)));
+                        glass_on(p, st, edge, r, views::radius(st, &what, (r.w, r.h)), &cards(&what));
                     }
                     view(p, st, ctx, &what, r, 0.0);
                 }
                 if let Some((r, what)) = &beside {
                     let r = r.offset(cut.0, cut.1);
-                    glass(p, st, r, views::radius(st, what, (r.w, r.h)));
+                    glass(p, st, edge, r, views::radius(st, what, (r.w, r.h)));
                     view(p, st, ctx, what, r, scroll);
                 }
             }
             Some(x) => {
                 let r = rect(40.0, 40.0, w - 80.0, h - 80.0);
-                glass(p, st, r, views::radius(st, x, (r.w, r.h)));
+                glass_on(p, st, edge, r, views::radius(st, x, (r.w, r.h)), &cards(x));
                 view(p, st, ctx, x, r, scroll);
                 if let Some(f) = st.start_folder().filter(|_| *x == What::Start) {
                     let sheet = What::StartFolder(f.id);
@@ -992,7 +1105,7 @@ fn paint(gfx: &Rc<Gfx>, st: &State, list: &[What], open: Option<&What>, screen: 
                     let folder = r.center(w, h);
                     let radius = views::radius(st, &sheet, (w, h));
                     p.fill(folder, radius, st.pal.tint.0.alpha(1.0));
-                    glass(p, st, folder, radius);
+                    glass(p, st, edge, folder, radius);
                     view(p, st, ctx, &sheet, folder, scroll);
                 }
             }
@@ -1005,7 +1118,7 @@ fn paint(gfx: &Rc<Gfx>, st: &State, list: &[What], open: Option<&What>, screen: 
 pub fn demo(dark: bool, wall: Option<&str>, accent: Option<Color>) -> State {
     let mut cfg = Config::default();
     cfg.general.name = "Ada".into();
-    cfg.bar.order = vec![Island::Wallpaper, Island::Github, Island::Cpu, Island::Memory, Island::Status, Island::Pill, Island::Apps, Island::Ai, Island::Disk];
+    cfg.bar.order = vec![Island::Wallpaper, Island::Github, Island::Cpu, Island::Memory, Island::Status, Island::Pill, Island::Apps, Island::Ai, Island::Disk, Island::StickyNotes];
     cfg.bar.right = vec![Island::ShowDesktop];
     cfg.weather.town = Some(Town { name: "Kraków".into(), region: "Małopolskie, Polska".into(), lat: 50.0, lon: 20.0 });
     cfg.feeds.github = "ada".into();
@@ -1076,6 +1189,9 @@ pub fn demo(dark: bool, wall: Option<&str>, accent: Option<Color>) -> State {
         }
     }
     st.left_out = vec![("MSEdge".into(), Aside::ClickThrough), ("Notes".into(), Aside::Asked)];
+    for (id, text, shown) in [(1, "Groceries\nMilk, eggs", true), (2, "Call the harbour office before ten", false), (3, "", true)] {
+        crate::sticky::lock(&st.stickies).0.push(ardor_core::sticky::Sticky { id, text: text.into(), shown, ..Default::default() });
+    }
     st.active = 21;
     st.opened = st.wins.iter().map(|w| w.hwnd).collect();
     st.attention.insert(61);
@@ -1123,6 +1239,9 @@ pub fn demo(dark: bool, wall: Option<&str>, accent: Option<Color>) -> State {
     };
     let wifi = |s: &str, signal, secure, known, connected| os::net::Wifi { ssid: s.into(), signal, secure, known, connected, profile: String::new() };
     let bt = |n: u128, name: &str, kind, connected, battery| os::net::Bluetooth { name: name.into(), connected, battery, kind, container: n, audio: n < 4 };
+    // The filters are not ours to switch here, and one has not worked.
+    let aid = |aid| Switch { aid, on: aid == Aid::Magnifier, ours: aid != Aid::ColourFilters, busy: false, failed: aid == Aid::StickyKeys };
+    st.aids.found(Aid::ALL.map(aid).into());
     let vpn = |name: &str, connected| os::vpn::Vpn { name: name.into(), connected };
     st.net = os::net::Net {
         online: true,
@@ -1166,7 +1285,7 @@ pub fn demo(dark: bool, wall: Option<&str>, accent: Option<Color>) -> State {
     st.night = Some(true);
     st.plans = vec![os::power::Plan { id: 1, name: "Balanced".into(), active: true }, os::power::Plan { id: 2, name: "High performance".into(), active: false }];
     const GB: u64 = 1 << 30;
-    let disk = |letter, label: &str, free, total, busy| os::stats::Disk { letter, label: label.into(), free: free * GB, total: total * GB, busy };
+    let disk = |letter, label: &str, free, total, busy| os::stats::Disk { letter, label: label.into(), free: free * GB, total: total * GB, busy, read: 1.8e6, write: 4.2e5, remote: false };
     let gpu = |id, name: &str, load, used, total, celsius| os::stats::Gpu { id, name: name.into(), load, used, total, celsius, screens: vec![] };
     st.stats = os::stats::Stats {
         cpu: 0.41,

@@ -2,9 +2,10 @@
 use crate::ui::Badge;
 use ardor_compose::Bitmap;
 use ardor_core::agents::{Agent, Maker, Phase};
+use ardor_core::aids::{Aid, Aids};
 use ardor_core::calendars::{self, Day};
 use ardor_core::color::{Color, Contrast, Palette};
-use ardor_core::config::{Agents, Animations, AppsOn, AtRest, Border, Calendar, Config, Corner, DateShows, Glass, Hide, Island, Previews, Profile, Saving, Several, Tool, TrayDrop};
+use ardor_core::config::{Agents, Animations, AppsOn, AtRest, Border, Calendar, Config, Corner, DateShows, Edge, Glass, Hide, Island, Previews, Profile, Saving, Several, Tool, TrayDrop};
 use ardor_core::date::{countdown, minutes, Date};
 use ardor_core::edit::TextBox;
 use ardor_core::feeds::{Town, Weather};
@@ -53,6 +54,8 @@ pub enum What {
     Quick(Quick),
     Widget(Island),
     Weather,
+    /// Everything that plays, one by one.
+    Players,
     /// The windows of one app.
     Windows(String),
     /// One of them, taken from there by the pointer.
@@ -76,6 +79,8 @@ pub enum Quick {
     Vpn,
     Sound,
     Power,
+    /// Magnifier, Narrator and the like.
+    Aids,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -83,8 +88,12 @@ pub enum Menu {
     App(String),
     /// An app with an icon for each window, and this one.
     One(String, isize),
+    /// The screens whose bar can have an app instead of this one.
+    PinTo(String),
     StartApp(String),
     StartFolder(u32),
+    /// A folder of all apps in the grid, by its name.
+    AppsFolder(String),
     BarFolder(u32),
     /// The letters all apps begin with.
     Letters,
@@ -100,6 +109,8 @@ pub enum Menu {
     /// The calendars to choose from, for the months and as the second one.
     Calendar,
     SecondCalendar,
+    /// The notification sounds to choose from.
+    AlertSound,
     /// The typefaces to choose from.
     Fonts,
     /// The screens to change the settings for.
@@ -130,6 +141,8 @@ pub enum Menu {
     Tray(Option<u32>, String),
     /// The virtual desktops.
     Desktops,
+    /// The sticky notes there are.
+    Stickies,
     /// One from the list of those that take the most, and the question before it is ended. The list may look different by then.
     Program(os::stats::Process),
     End(os::stats::Process),
@@ -145,6 +158,7 @@ pub enum Page {
     /// Their icons on the bar, their windows and the switching between them.
     Apps,
     Home,
+    Focus,
     Quick,
     Search,
     Alerts,
@@ -155,8 +169,23 @@ pub enum Page {
     About,
 }
 impl Page {
-    pub const ALL: [Page; 14] =
-        [Page::General, Page::Look, Page::Bar, Page::Islands, Page::Apps, Page::Home, Page::Quick, Page::Search, Page::Alerts, Page::Keys, Page::Ai, Page::Feeds, Page::Privacy, Page::About];
+    pub const ALL: [Page; 15] = [
+        Page::General,
+        Page::Look,
+        Page::Bar,
+        Page::Islands,
+        Page::Apps,
+        Page::Home,
+        Page::Focus,
+        Page::Quick,
+        Page::Search,
+        Page::Alerts,
+        Page::Keys,
+        Page::Ai,
+        Page::Feeds,
+        Page::Privacy,
+        Page::About,
+    ];
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -192,12 +221,15 @@ pub enum Field {
     Clips,
     /// The search in the settings.
     Find,
+    /// The search among emoji.
+    Emoji,
 }
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Slide {
     Volume,
     Brightness(isize),
+    Light,
     App(String),
     Seek,
     Tint,
@@ -208,6 +240,7 @@ pub enum Slide {
     Recent,
     Distance,
     Size,
+    AlertVolume,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -248,6 +281,12 @@ impl Act {
     }
 }
 
+/// One of the players, with its cover ready to be drawn and the colour of that.
+pub struct Playing {
+    pub song: os::media::Song,
+    pub cover: Option<(Arc<Pixels>, Rc<Bitmap>, Option<Color>)>,
+}
+
 /// What happens when something is clicked.
 #[derive(Clone)]
 pub enum Act {
@@ -270,8 +309,11 @@ pub enum Act {
     /// A file, to be opened by the app whose menu it was in.
     Document(String, String),
     NewWindow(String),
-    Pin(String),
-    Unpin(String),
+    /// On the bar of that screen, and the same for the next.
+    Pin(String, isize),
+    Unpin(String, isize),
+    /// Off the bar of the first screen and onto that of the second.
+    MovePin(String, isize, isize),
     StartPin(String, bool),
     StartTile(Tile),
     EditFolder(u32),
@@ -282,6 +324,10 @@ pub enum Act {
     TakePins,
     /// Open or close a folder in the list of all apps.
     AppFolder(String),
+    /// Back from a folder of all apps, in the grid.
+    AppFolderBack,
+    /// Pin a folder of all apps in Start under its name, or take it back.
+    AppsFolderPin(String, bool),
     /// Go to a letter in all apps.
     Letter(char),
     MoveOut(u32, String),
@@ -313,11 +359,18 @@ pub enum Act {
     /// Let go of the drive with that number, so that it can be pulled out.
     Eject(u32),
     CloseWindow(isize),
+    /// Bring back the snap group of this window, with this one in front.
+    Snap(isize),
+    /// A sticky note: make one, show or put away the one with that number.
+    Sticky(crate::sticky::Ask),
+    /// One of several players: follow it, and show it large.
+    Song(u64),
     /// Put it away without closing it, from its preview.
     MinimizeWindow(isize),
     Media(os::media::Cmd),
     Timer(i64),
     Focus,
+    ToggleFocusMode,
     TimerPause,
     TimerStop,
     Stopwatch,
@@ -339,6 +392,10 @@ pub enum Act {
     /// Look at what is selected in the list with all the room there is, or go back to the list.
     Peek,
     Sort(Sort),
+    /// Pick an emoji group in the clipboard panel.
+    EmojiGroup(usize),
+    /// Put this emoji where the user was writing.
+    Emoji(String),
     /// Draw on a picture.
     Edit(String),
     TodoDone(usize),
@@ -363,12 +420,15 @@ pub enum Act {
     Session(Session),
     Wifi(bool),
     RefreshWifi,
+    RefreshLimits,
     Bluetooth(bool),
     Airplane(bool),
     Hotspot(bool),
     /// Connect a VPN, or let it go.
     Vpn(String, bool),
     Night(bool),
+    /// Magnifier and the like: switch it on or off.
+    Aid(Aid, bool),
     /// Windows and the apps, not our own theme.
     AllDark(bool),
     /// Connect a paired device, or let it go.
@@ -386,8 +446,16 @@ pub enum Act {
     Mixer,
     Mute,
     MuteApp(String, bool),
+    /// Show the outputs for a program, or no longer.
+    Outputs(String),
+    /// Let a program play through that output, or without one through the same as the others.
+    PlayThrough(String, String),
     /// Mute all microphones, or none.
     Quiet(bool),
+    /// Choose and preview a notification sound.
+    AlertSound(ardor_core::config::AlertSound),
+    /// Preview a sample notification and sound in the pill.
+    TestAlert,
     /// Type with this layout.
     Keyboard(isize),
     Mode(os::power::Mode),
@@ -579,6 +647,25 @@ pub struct Hint {
     pub until: Instant,
 }
 
+/// The app whose volume the pill shows, if it is not that of everything.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Louder {
+    pub app: String,
+    pub exe: String,
+    pub volume: f32,
+    pub muted: bool,
+    /// Until then it is said; an app can be louder while nothing else shows a level.
+    pub until: Instant,
+}
+
+/// The brightness shown in the pill, which screen it belongs to (`None` = laptop panel), and until when.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Light {
+    pub level: f32,
+    pub monitor: Option<isize>,
+    pub until: Instant,
+}
+
 /// How long paused music stays in the pill, where one can go on with it.
 const SILENCE: Duration = Duration::from_secs(300);
 
@@ -619,6 +706,16 @@ impl TrayDrag {
         let off = self.pinned && matches!(self.to, TrayDrop::Among(_));
         bar.drop_tray(&self.key, if off { &TrayDrop::Out } else { &self.to });
     }
+}
+
+/// An app taken from the bar of one screen, while the pointer is on another. The settings change when it is let go.
+pub struct AppDrag {
+    pub id: String,
+    pub from: isize,
+    /// The screen whose bar it is over.
+    pub to: Option<isize>,
+    /// The order of the apps before.
+    pub order: Vec<String>,
 }
 
 pub struct State {
@@ -671,6 +768,8 @@ pub struct State {
     pub tasks: Vec<Task>,
     /// What the app whose menu is open offers in it.
     pub jumps: Vec<Group>,
+    /// The snap groups, looked for whenever the windows change.
+    pub snaps: Vec<os::wins::Snap>,
     /// It runs without a window, but with an icon in the notification area.
     pub in_tray: bool,
     pub has_tray_menu: bool,
@@ -685,10 +784,13 @@ pub struct State {
     /// Since when it has been silent.
     pub silent: Option<Instant>,
     pub players: Vec<os::media::Player>,
+    pub songs: Vec<Playing>,
     pub cover: Option<(Arc<Pixels>, Rc<Bitmap>, Option<Color>)>,
     pub levels: [f32; os::audio::BANDS],
     pub sound: os::audio::Sound,
     pub mixer: bool,
+    /// The program whose outputs are shown, and the one that was chosen for it: empty if none was, `None` before it is known.
+    pub outputs: Option<(String, Option<String>)>,
     pub net: os::net::Net,
     pub battery: Option<os::power::Battery>,
     /// Not 0 while Windows saves energy, see `Ev::Saver`.
@@ -710,6 +812,8 @@ pub struct State {
     pub keyboard_until: Option<Instant>,
 
     pub stats: os::stats::Stats,
+    pub memory_alert: ardor_core::alert::Alert,
+    pub started: Instant,
     pub cpu: VecDeque<f32>,
     /// The load of the graphics card that is shown.
     pub gpu: ardor_core::gpu::Past,
@@ -730,7 +834,7 @@ pub struct State {
     pub shot: Option<Shot>,
     pub volume_until: Option<Instant>,
     /// The app whose volume was just changed over its button, how loud it is, and until when its bubble says so.
-    pub louder: Option<(String, f32, Instant)>,
+    pub louder: Option<Louder>,
     /// A new song, or one that was stopped or went on, is shown until then.
     pub song_until: Option<Instant>,
     /// Until then the pill of an upright bar lies down for what has begun, see `pill_news`.
@@ -739,14 +843,22 @@ pub struct State {
     pub no_place: Cell<Option<isize>>,
     /// The words of the song that plays. None of them can be known, too; `None` means nobody has said yet.
     pub lyrics: Option<Arc<[Line]>>,
-    /// The brightness, 0–1, after its keys were pressed, and until when the pill shows it.
-    pub light: Option<(f32, Instant)>,
+    /// The brightness shown in the pill, and until when.
+    pub light: Option<Light>,
     pub hint: Option<Hint>,
     pub keys: Option<Keys>,
+    /// The screen whose tray island the pointer is near, so the hidden-tray arc can show.
+    pub tray_near: Option<isize>,
+    /// How much of the tray arc shows, from 0 to 1.
+    pub tray_arc: f32,
     /// How bright the panel is in percent, if Windows tells.
     pub bright: Option<u8>,
     pub tray: Vec<os::tray::Icon>,
+    /// The tray icon the pointer is on in a panel, and the one the keyboard is on.
+    pub tray_pointed: Option<String>,
+    pub tray_focused: Option<String>,
     pub tray_drag: Option<TrayDrag>,
+    pub app_drag: Option<AppDrag>,
 
     pub weather: Option<Weather>,
     /// The day whose hours the weather shows.
@@ -756,19 +868,27 @@ pub struct State {
     pub own: Vec<OwnEvent>,
     pub todos: Vec<Todo>,
     pub stash: Stash,
+    /// They live on a thread of their own.
+    pub stickies: crate::sticky::Shared,
     pub screen: ScreenTime,
     pub habits: Habits,
     pub accounts: Vec<Plan>,
     pub found: crate::jobs::Found,
+    /// A manual limits refresh is waiting for its answer.
+    pub limits_busy: bool,
     pub github: Vec<(Date, u8, u32)>,
     pub update: Update,
     /// A small picture of the desktop of each screen.
     pub desktops: std::collections::HashMap<isize, Rc<Bitmap>>,
     /// The virtual desktops, known while the bar has something to do with them.
     pub desks: os::desks::Desks,
+    /// Magnifier and the like, as they were when quick settings opened or when one was switched here.
+    pub aids: Aids,
     pub wallpapers: Vec<String>,
     pub recent: Vec<(String, String)>,
     pub timer: Option<Timer>,
+    /// A manual choice takes precedence over a running focus timer.
+    focus_mode: Option<bool>,
 
     // The interface itself.
     pub tab: Tab,
@@ -780,6 +900,8 @@ pub struct State {
     pub start_folder: Option<u32>,
     /// The folders that are open in the list of all apps.
     pub open_folders: std::collections::BTreeSet<String>,
+    /// The folder of all apps that the grid is inside, by its name.
+    pub apps_folder: Option<String>,
     pub pin_drag: Option<ardor_core::start::Drag>,
     /// The button of the bar that an icon is held over, and whether letting go makes the two a folder.
     pub group_onto: Option<(String, bool)>,
@@ -792,6 +914,12 @@ pub struct State {
     pub selected: usize,
     /// What is selected in that list has all the room.
     pub peek: bool,
+    /// Which emoji is selected in the emoji tab.
+    pub emoji_at: usize,
+    /// Which emoji group is selected, or `usize::MAX` for all of them.
+    pub emoji_group: usize,
+    /// Emoji used last, newest first.
+    pub emoji_recent: Vec<String>,
     /// Whether Windows can read words in pictures; asked when it first matters.
     pub reads: Option<bool>,
     pub screen_day: i64,
@@ -906,6 +1034,9 @@ impl State {
             agents: None,
             tasks: vec![],
             jumps: vec![],
+            stickies: Default::default(),
+            songs: vec![],
+            snaps: vec![],
             in_tray: false,
             has_tray_menu: false,
             order: vec![],
@@ -920,6 +1051,7 @@ impl State {
             levels: Default::default(),
             sound: Default::default(),
             mixer: false,
+            outputs: None,
             net: Default::default(),
             battery: None,
             saver: 0,
@@ -935,6 +1067,8 @@ impl State {
             keyboard: Default::default(),
             keyboard_until: None,
             stats: Default::default(),
+            memory_alert: ardor_core::alert::Alert::new(),
+            started: Instant::now(),
             cpu: Default::default(),
             gpu: Default::default(),
             traffic: Default::default(),
@@ -956,9 +1090,14 @@ impl State {
             light: None,
             hint: None,
             keys: None,
+            tray_near: None,
+            tray_arc: 0.0,
             bright: None,
             tray: vec![],
+            tray_pointed: None,
+            tray_focused: None,
             tray_drag: None,
+            app_drag: None,
             weather: None,
             forecast: 0,
             towns: vec![],
@@ -970,13 +1109,16 @@ impl State {
             habits: Default::default(),
             accounts: vec![],
             found: Default::default(),
+            limits_busy: false,
             github: vec![],
             update: Update::default(),
             desktops: Default::default(),
             desks: Default::default(),
+            aids: Default::default(),
             wallpapers: vec![],
             recent: vec![],
             timer: None,
+            focus_mode: None,
             tab: Tab::Stash,
             day: Date::of(now),
             month: false,
@@ -985,6 +1127,7 @@ impl State {
             results: vec![],
             start_folder: None,
             open_folders: Default::default(),
+            apps_folder: None,
             pin_drag: None,
             group_onto: None,
             naming: None,
@@ -992,6 +1135,9 @@ impl State {
             sort: Sort::All,
             selected: 0,
             peek: false,
+            emoji_at: 0,
+            emoji_group: usize::MAX,
+            emoji_recent: vec![],
             reads: None,
             screen_day: 0,
             wifi_ask: None,
@@ -1229,8 +1375,8 @@ impl State {
     }
     /// How loud an app is, for a moment after that was changed over its button.
     pub fn loudness(&self, id: &str) -> Option<String> {
-        let (_, v, _) = self.louder.as_ref().filter(|l| l.0 == id && l.2 > Instant::now())?;
-        Some(format!("{} · {}", self.app_name(id), crate::views::bar::percent(*v)))
+        let v = self.louder.as_ref().filter(|l| l.app == id && l.until > Instant::now())?.volume;
+        Some(format!("{} · {}", self.app_name(id), crate::views::bar::percent(v)))
     }
     /// What a bubble that is there already says from now on. An app that shows its windows has none with its name.
     pub fn bubble(&self, act: &Act, tip: Option<&String>, monitor: isize) -> Option<String> {
@@ -1265,6 +1411,39 @@ impl State {
     }
     pub fn pins(&self) -> &[String] {
         self.cfg.bar.pins.as_deref().unwrap_or(&self.taskbar_pins)
+    }
+    /// Under which name a bar has pins of its own. The others share those of the main one.
+    pub fn pins_of(&self, monitor: isize) -> Option<&str> {
+        (monitor != self.main && self.own_only(monitor)).then(|| self.key(monitor))
+    }
+    /// What is pinned on the bar of a screen.
+    pub fn pins_on(&self, monitor: isize) -> &[String] {
+        match self.pins_of(monitor) {
+            Some(k) => self.cfg.bar.screen_pins.get(k).map_or(&[], |v| v),
+            None => self.pins(),
+        }
+    }
+    /// The pins of a bar once an app has gone from one to another.
+    pub fn pins_moved(&self, monitor: isize, id: &str, from: isize, to: isize) -> Vec<String> {
+        let mut pins = self.pins_on(monitor).to_vec();
+        if monitor == from {
+            pins.retain(|p| p != id);
+        } else if monitor == to {
+            if !pins.iter().any(|p| p == id) {
+                pins.push(id.to_owned());
+            }
+            pins.sort_by_key(|p| self.order.iter().position(|o| o == p).unwrap_or(usize::MAX));
+        }
+        pins
+    }
+    /// The screens an app can be pinned to, if their bars have pins of their own.
+    pub fn pin_screens(&self) -> Vec<&Display> {
+        let own = self.bars.iter().any(|m| self.pins_of(*m).is_some());
+        self.choice().iter().filter(|d| own && self.bars.contains(&d.monitor)).collect()
+    }
+    /// What is pinned on any of the bars there are.
+    pub fn all_pins(&self) -> Vec<String> {
+        ardor_core::tasks::together(std::iter::once(self.pins()).chain(self.bars.iter().map(|m| self.pins_on(*m))))
     }
     pub fn bar_folder(&self, id: u32) -> Option<&Folder> {
         self.cfg.bar.folders.iter().find(|f| f.id == id)
@@ -1321,18 +1500,62 @@ impl State {
     fn key(&self, monitor: isize) -> &str {
         self.choice().iter().find(|d| d.monitor == monitor).map_or("", |d| &d.key)
     }
+    pub fn edge_on(&self, monitor: isize) -> Edge {
+        self.cfg.bar.edge_on(self.key(monitor))
+    }
+    pub fn floats_on(&self, monitor: isize) -> bool {
+        self.cfg.bar.floats_on(self.key(monitor))
+    }
+    pub fn has_horizontal_bar(&self) -> bool {
+        if self.bars.is_empty() {
+            !self.cfg.bar.edge.upright()
+        } else {
+            self.bars.iter().any(|&m| !self.edge_on(m).upright())
+        }
+    }
     pub fn hide_on(&self, monitor: isize) -> Hide {
         self.cfg.bar.hide_on(self.key(monitor))
     }
     /// The islands of a screen, from left to right.
     pub fn islands_on(&self, monitor: isize) -> impl Iterator<Item = Island> + '_ {
         let key = self.key(monitor);
-        self.cfg.bar.islands().filter(move |i| self.cfg.bar.is_on(*i, key))
+        let hide_mem = self.cfg.bar.memory_alert && !self.memory_alert.visible();
+        self.cfg.bar.islands().filter(move |i| self.cfg.bar.is_on(*i, key) && (*i != Island::Memory || !hide_mem))
+    }
+    pub fn focus_timer_running(&self) -> bool {
+        self.timer.as_ref().is_some_and(|t| t.focus && t.paused.is_none())
+    }
+    fn focus_from_timer(&self) -> bool {
+        self.cfg.focus.with_timer && self.focus_timer_running()
+    }
+    pub fn focus_active(&self) -> bool {
+        self.focus_mode == Some(true) || self.focus_mode.is_none() && self.focus_from_timer()
+    }
+    pub fn toggle_focus_mode(&mut self) {
+        let next = !self.focus_active();
+        self.focus_mode = (next != self.focus_from_timer()).then_some(next);
+    }
+    pub fn reset_timer_focus_choice(&mut self) {
+        if self.focus_mode == Some(false) {
+            self.focus_mode = None;
+        }
+    }
+    pub fn reduced_motion(&self) -> bool {
+        !self.look.animations || self.focus_active() && self.cfg.focus.reduced_motion
+    }
+    pub fn shows_island(&self, i: Island) -> bool {
+        !self.focus_active() || self.cfg.focus.shows_island(i)
     }
     /// The app buttons of one screen. A folder is one of them, whatever the windows of its apps do.
     pub fn tasks_on(&self, monitor: isize) -> Vec<Task> {
         let all = self.apps_on(monitor);
         let all = if self.cfg.bar.several == Several::Apart { ardor_core::tasks::apart(all, &self.opened) } else { all };
+        let all = if self.focus_active() {
+            let shows = |id: &str| self.cfg.focus.shows_app(id) || folders::of_key(id).is_some_and(|f| self.bar_folder(f).is_some_and(|f| f.apps.iter().any(|a| self.cfg.focus.shows_app(a))));
+            all.into_iter().filter(|t| shows(&t.id)).collect::<Vec<_>>()
+        } else {
+            all
+        };
         folders::gather(all, &self.cfg.bar.folders)
     }
     /// The programs behind the windows of an app, or behind one of them: each window can have its own.
@@ -1380,6 +1603,14 @@ impl State {
         all.dedup();
         all
     }
+    /// What a pinned tray icon says next to it, if that was asked for. The name of its program alone is nothing new, and an
+    /// upright bar has no room.
+    pub fn tray_words(&self, i: usize, monitor: isize) -> Option<(String, String)> {
+        let t = self.tray.get(i).filter(|t| !self.edge_on(monitor).upright() && self.cfg.bar.has_tray_words(&t.pin_key))?;
+        let tip = t.tip.trim().to_lowercase();
+        let new = !tip.is_empty() && !self.apps.iter().any(|a| a.name.to_lowercase() == tip);
+        new.then(|| ardor_core::config::tray_words(&t.tip))
+    }
     /// All tray icons somebody wants to see, in their order for the panels.
     pub fn tray_icons(&self) -> Vec<usize> {
         let bar = &self.cfg.bar;
@@ -1395,10 +1626,16 @@ impl State {
     }
     /// The apps of one screen.
     pub fn apps_on(&self, monitor: isize) -> Vec<Task> {
+        // As it would be if the one on the pointer were let go now.
+        let pins = match &self.app_drag {
+            Some(AppDrag { id, from, to: Some(to), .. }) => self.pins_moved(monitor, id, *from, *to),
+            _ => self.pins_on(monitor).to_vec(),
+        };
         if !self.own_only(monitor) {
-            return self.tasks.clone();
+            let others = self.bars.iter().any(|m| self.pins_of(*m).is_some());
+            return if others { ardor_core::tasks::all_but(&self.tasks, &pins) } else { self.tasks.clone() };
         }
-        ardor_core::tasks::only(&self.tasks, monitor == self.main, |h| self.wins.iter().any(|w| w.hwnd == h && self.belongs(w, monitor)))
+        ardor_core::tasks::only(&self.tasks, &pins, |h| self.wins.iter().any(|w| w.hwnd == h && self.belongs(w, monitor)))
     }
     /// The windows an app button of that screen stands for, front to back. If they are all elsewhere, those.
     /// Whether somebody who points at this app gets to see its windows.
@@ -1418,6 +1655,15 @@ impl State {
         } else {
             own
         }
+    }
+    /// The snap groups an app button of that screen is in, each with its window there.
+    pub fn snaps_on(&self, id: &str, monitor: isize) -> Vec<(&os::wins::Snap, isize)> {
+        let own = self.windows_on(id, monitor);
+        self.snaps
+            .iter()
+            .filter(|s| s.windows.iter().all(|(h, _)| self.wins.iter().any(|w| w.hwnd == *h)))
+            .filter_map(|s| Some((s, s.windows.iter().find(|(h, _)| own.iter().any(|w| w.hwnd == *h))?.0)))
+            .collect()
     }
     /// What may be the program of a player, by the names it goes by, and the folder of its package.
     fn programs_of(&self, source: &str) -> (Vec<(&str, &str)>, &str) {
@@ -1470,7 +1716,7 @@ impl State {
     fn busy_telling(&self, now: Instant) -> bool {
         self.toast.as_ref().is_some_and(|t| t.until > now)
             || self.cfg.alerts.card == Corner::Off
-                && [self.volume_until, self.keyboard_until, self.light.map(|l| l.1), self.hint.as_ref().map(|h| h.until), self.shot.map(|s| s.until), self.code.as_ref().map(|c| c.until)]
+                && [self.volume_until, self.keyboard_until, self.light.map(|l| l.until), self.hint.as_ref().map(|h| h.until), self.shot.map(|s| s.until), self.code.as_ref().map(|c| c.until)]
                     .into_iter()
                     .flatten()
                     .any(|until| until > now)
@@ -1536,18 +1782,22 @@ impl State {
         let now = Instant::now();
         if self.volume_until.is_some_and(|t| t > now) {
             Some(Pill::Volume)
-        } else if self.light.is_some_and(|l| l.1 > now) {
+        } else if self.light.is_some_and(|l| l.until > now) {
             Some(Pill::Light)
         } else {
             None
         }
+    }
+    /// Several things play at once.
+    pub fn stacked(&self) -> bool {
+        self.songs.iter().filter(|p| p.song.player.playing).count() > 1
     }
     /// What the pill of that screen shows.
     pub fn pill(&self, monitor: isize) -> Pill {
         let now = Instant::now();
         if self.volume_until.is_some_and(|t| t > now) {
             Pill::Volume
-        } else if self.light.is_some_and(|l| l.1 > now) {
+        } else if self.light.is_some_and(|l| l.until > now) {
             Pill::Light
         } else if self.keyboard_until.is_some_and(|t| t > now) && self.keyboard.layout().is_some() {
             Pill::Keyboard
@@ -1579,6 +1829,8 @@ impl State {
     pub fn pill_rest(&self) -> Pill {
         if self.timer.is_some() {
             Pill::Timer
+        } else if self.focus_active() {
+            Pill::Idle
         } else if self.music().is_some_and(|t| t.playing || self.keys.is_some_and(|k| k.hold)) {
             Pill::Media
         } else if let Some((start, title)) = self.next_event() {
@@ -1629,7 +1881,7 @@ impl State {
         let (what, now) = (self.pill(monitor), Instant::now());
         let news = [self.told_until, self.song_until.filter(|_| what == Pill::Media)].into_iter().flatten().any(|t| t > now);
         let more = what != self.pill_rest() || news || self.keys.is_some_and(|k| k.monitor == monitor);
-        self.cfg.bar.edge.upright() && what != Pill::Idle && more && self.no_place.get() != Some(monitor)
+        self.edge_on(monitor).upright() && what != Pill::Idle && more && self.no_place.get() != Some(monitor)
     }
     /// Whether the pill stays off the bar, as it has nothing to say.
     pub fn pill_away(&self, monitor: isize) -> bool {
@@ -1855,6 +2107,7 @@ pub mod tests {
             st.owner.insert(hwnd, id.into());
         }
         let task = |id: &str, windows: &[isize], pinned| Task { id: id.into(), windows: windows.to_vec(), pinned };
+        st.taskbar_pins = vec!["pin".into()];
         st.tasks = vec![task("pin", &[], true), task("a", &[10, 11], false), task("b", &[12], false)];
         let shown = |st: &State, m| st.tasks_on(m).iter().map(|t| format!("{}{}", t.id, t.windows.len())).collect::<Vec<_>>().join(" ");
         let windows = |st: &State, id, m| st.windows_on(id, m).iter().map(|w| w.hwnd).collect::<Vec<_>>();
@@ -1879,6 +2132,40 @@ pub mod tests {
         assert_eq!(st.tasks_on(1).iter().filter_map(|t| st.one(t)).map(|w| w.hwnd).collect::<Vec<_>>(), [11, 10, 12, 13]);
     }
     #[test]
+    fn focus_mode_follows_the_timer_without_overwriting_bar_preferences() {
+        let mut st = State::new(Config::default(), os::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, language: "en", accent: None });
+        st.cfg.focus.with_timer = true;
+        st.cfg.focus.selected_apps_only = true;
+        st.cfg.focus.apps.push("Notes".into());
+        st.cfg.focus.hidden_islands.push(Island::Memory);
+        for id in ["Notes", "Mail"] {
+            st.tasks.push(Task { id: id.into(), windows: vec![], pinned: true });
+        }
+        st.timer = Some(Timer { total: 60, ends: Instant::now() + Duration::from_secs(60), paused: None, focus: true });
+        assert!(st.focus_active());
+        assert!(st.reduced_motion());
+        assert!(!st.shows_island(Island::Memory));
+        assert_eq!(st.tasks_on(1)[0].id, "Notes");
+        assert_eq!(st.tasks_on(1).len(), 1);
+        assert!(matches!(st.pill(1), Pill::Timer));
+        st.toggle_focus_mode();
+        assert!(!st.focus_active(), "manual off overrides the current timer");
+        st.reset_timer_focus_choice();
+        assert!(st.focus_active());
+        st.timer.as_mut().unwrap().paused = Some(Duration::from_secs(30));
+        assert!(!st.focus_active());
+        assert_eq!(st.tasks_on(1).len(), 2);
+        st.toggle_focus_mode();
+        st.timer = None;
+        assert!(st.focus_active());
+        assert_eq!(st.tasks_on(1).len(), 1);
+        st.toggle_focus_mode();
+        assert!(!st.reduced_motion());
+        assert!(st.shows_island(Island::Memory));
+        assert_eq!(st.tasks_on(1).len(), 2);
+    }
+
+    #[test]
     fn a_folder_is_one_button_that_tells_what_its_apps_do() {
         let mut st = State::new(Config::default(), os::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, language: "en", accent: None });
         (st.main, st.bars) = (1, vec![1]);
@@ -1888,7 +2175,7 @@ pub mod tests {
         }
         let task = |id: &str, windows: &[isize]| Task { id: id.into(), windows: windows.to_vec(), pinned: true };
         st.tasks = vec![task("a", &[10]), task("b", &[]), task("c", &[11, 12])];
-        st.cfg.bar.folders = vec![Folder { id: 4, name: "Work".into(), apps: vec!["c".into(), "b".into()] }];
+        st.cfg.bar.folders = vec![Folder { id: 4, name: "Work".into(), apps: vec!["c".into(), "b".into()], windows: false }];
         let shown = |st: &State| st.tasks_on(1).iter().map(|t| format!("{}{}", t.id, t.windows.len())).collect::<Vec<_>>().join(" ");
         assert_eq!(shown(&st), "a1 folder:42");
         assert_eq!(st.in_folder(4, 1), [task("c", &[11, 12]), task("b", &[])]);
@@ -1923,10 +2210,10 @@ pub mod tests {
         st.cfg.bar.on_screen("tv", |s| (s.hide, s.without) = (Some(Hide::Always), vec![Island::Status]));
         st.only = Some("tv".into());
         assert_eq!((st.hide_on(1), st.hide_on(2), st.only().map(|d| d.monitor)), (Hide::Never, Hide::Always, Some(2)));
-        assert_eq!((st.islands_on(1).count(), st.islands_on(2).count()), (7, 6));
+        assert_eq!((st.islands_on(1).count(), st.islands_on(2).count()), (8, 7));
         // Alone, a screen without a clock would be the only one there is.
         st.displays.remove(0);
-        assert_eq!((st.hide_on(2), st.islands_on(2).count(), st.only()), (Hide::Never, 7, None));
+        assert_eq!((st.hide_on(2), st.islands_on(2).count(), st.only()), (Hide::Never, 8, None));
     }
     #[test]
     fn the_calendar_turns_by_what_it_shows() {
@@ -2021,14 +2308,14 @@ pub mod tests {
     fn the_volume_of_an_app_is_said_at_its_button_and_not_in_the_pill() {
         let mut st = State::new(Config::default(), os::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, language: "en", accent: None });
         let rest = st.pill(1);
-        st.louder = Some(("player".into(), 0.4, Instant::now() + Duration::from_secs(60)));
+        st.louder = Some(Louder { app: "player".into(), exe: "player.exe".into(), volume: 0.4, muted: false, until: Instant::now() + Duration::from_secs(60) });
         assert_eq!((st.loudness("player").as_deref(), st.loudness("other")), (Some("player · 40%"), None));
         // The pill would push the button away from under the pointer.
         assert_eq!(st.pill(1), rest);
         // It takes the place of the name, which comes back only where the app does not show its windows instead.
         let (act, name) = (Act::App("player".into()), "player".to_string());
         assert_eq!(st.bubble(&act, Some(&name), 1).as_deref(), Some("player · 40%"));
-        st.louder = Some(("player".into(), 0.4, Instant::now()));
+        st.louder = Some(Louder { app: "player".into(), exe: "player.exe".into(), volume: 0.4, muted: false, until: Instant::now() });
         assert_eq!(st.bubble(&act, Some(&name), 1), Some(name.clone()));
         st.wins.push(os::wins::Win { hwnd: 1, title: "x".into(), aumid: "player".into(), exe: String::new(), pid: 1, minimized: false, monitor: 1, topmost: false });
         st.owner.insert(1, "player".into());
@@ -2265,7 +2552,7 @@ pub mod tests {
         st.volume_until = Some(soon);
         assert_eq!((st.pill(1), st.level()), (Pill::Volume, Some(Pill::Volume)));
         st.volume_until = None;
-        st.light = Some((0.62, soon));
+        st.light = Some(Light { level: 0.62, monitor: None, until: soon });
         assert_eq!((st.pill(1), st.level()), (Pill::Light, Some(Pill::Light)));
     }
     #[test]
@@ -2282,5 +2569,53 @@ pub mod tests {
         st.now = d.at(23 * 60 + 30);
         st.own = vec![own("Birthday", d.add(1).at(0))];
         assert_eq!(st.next_event(), None);
+    }
+
+    #[test]
+    fn memory_alert_gates_memory_island_without_overriding_off_screens() {
+        let mut st = State::new(Config::default(), os::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, language: "en", accent: None });
+        let has_mem = |st: &State| st.islands_on(0).any(|i| i == Island::Memory);
+        assert!(has_mem(&st));
+        st.cfg.bar.memory_alert = true;
+        assert!(!has_mem(&st));
+        st.memory_alert.update(0, Some(0.90), false, ardor_core::alert::Rule::MEMORY);
+        st.memory_alert.update(10_000, Some(0.90), false, ardor_core::alert::Rule::MEMORY);
+        assert!(has_mem(&st));
+        st.cfg.bar.put(Island::Memory, None);
+        assert!(!has_mem(&st));
+    }
+
+    #[test]
+    fn a_second_screen_has_pins_of_its_own() {
+        let mut st = State::new(Config::default(), os::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, language: "en", accent: None });
+        (st.main, st.bars) = (1, vec![1, 2]);
+        st.displays = [(1, "desk"), (2, "tv")].map(|(monitor, key)| Display { monitor, key: key.into(), name: key.into() }).to_vec();
+        st.cfg.bar.set_pins(None, vec!["a".into(), "b".into()]);
+        st.cfg.bar.set_pins(Some("tv"), vec!["b".into(), "c".into()]);
+        let shown = |st: &mut State| {
+            let pins = st.all_pins();
+            st.tasks = ardor_core::tasks::arrange(&mut st.order, &pins, &[], &[]);
+            [1, 2].map(|m| st.tasks_on(m).iter().map(|t| t.id.as_str()).collect::<String>())
+        };
+        assert_eq!(shown(&mut st), ["ab", "ab"], "with every app on every bar they are all the same");
+        assert!(st.pin_screens().is_empty());
+        for on in [AppsOn::Own, AppsOn::MainAndOwn] {
+            st.cfg.bar.apps_on = on;
+            assert_eq!(shown(&mut st), ["ab", "bc"]);
+            assert_eq!((st.pins_of(1), st.pins_of(2)), (None, Some("tv")));
+            assert_eq!(st.pin_screens().iter().map(|d| d.monitor).collect::<Vec<_>>(), [1, 2]);
+            assert_eq!([1, 2].map(|m| st.pins_moved(m, "b", 1, 2).concat()), ["a", "bc"], "it was there already");
+            // On its way from one to the other it is shown where it would be.
+            st.app_drag = Some(AppDrag { id: "a".into(), from: 1, to: None, order: vec![] });
+            assert_eq!(shown(&mut st), ["ab", "bc"]);
+            st.app_drag.as_mut().unwrap().to = Some(2);
+            assert_eq!(shown(&mut st), ["b", "abc"]);
+            st.app_drag = Some(AppDrag { id: "c".into(), from: 2, to: Some(1), order: vec![] });
+            assert_eq!(shown(&mut st), ["abc", "b"]);
+            st.app_drag = None;
+        }
+        // Without the main one, the other takes its place. What it had comes back with the screen.
+        (st.main, st.bars) = (2, vec![2]);
+        assert_eq!(shown(&mut st)[1], "ab");
     }
 }

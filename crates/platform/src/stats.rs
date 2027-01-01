@@ -13,8 +13,10 @@ use windows::core::*;
 use windows::Win32::Foundation::*;
 use windows::Win32::NetworkManagement::IpHelper::*;
 use windows::Win32::NetworkManagement::Ndis::IfOperStatusNotPresent;
+use windows::Win32::NetworkManagement::WNet::WNetGetConnectionW;
 use windows::Win32::Storage::FileSystem::*;
 use windows::Win32::System::Ioctl::*;
+use windows::Win32::System::Performance::*;
 use windows::Win32::System::SystemInformation::*;
 use windows::Win32::System::Threading::*;
 use windows::Win32::System::IO::DeviceIoControl;
@@ -27,6 +29,11 @@ pub struct Disk {
     pub total: u64,
     /// How much of the time the drive it is on was at work, 0–1.
     pub busy: f32,
+    /// Read and write speed, bytes per second.
+    pub read: f64,
+    pub write: f64,
+    /// A mapped network drive rather than one built into this PC.
+    pub remote: bool,
 }
 impl Disk {
     /// As Explorer calls it.
@@ -57,6 +64,7 @@ pub struct Stats {
 pub struct Ask {
     pub disks: bool,
     pub disk_activity: bool,
+    pub disk_speed: bool,
     /// Which network adapter; empty for the one that leads to the internet.
     pub adapter: String,
     pub gpu: bool,
@@ -76,6 +84,14 @@ pub struct Sampler {
     net_at: Option<Instant>,
     /// Idle time and clock of each drive, by its number.
     drives: HashMap<u32, (i64, i64)>,
+    /// Performance counters for the read and write speed of each disk.
+    speed: Option<PdhQuery>,
+    speed_key: Vec<(char, String)>,
+    /// When a query could not be made, so that it is not tried on every look.
+    speed_failed: Option<Instant>,
+    /// Where mapped drives point, as last looked up, and when.
+    unc: HashMap<char, String>,
+    unc_at: Option<Instant>,
     /// How long each process worked, and its path, for `top()`.
     per_process: HashMap<Instance, (u64, String)>,
     answer: Vec<u64>,
@@ -85,6 +101,76 @@ pub struct Sampler {
     utility: Option<Utility>,
     /// As they were when somebody last looked.
     disks: Vec<Disk>,
+}
+struct PdhQuery {
+    query: PDH_HQUERY,
+    disks: Vec<(char, Option<PDH_HCOUNTER>, Option<PDH_HCOUNTER>)>,
+}
+impl PdhQuery {
+    fn new(list: &[Disk], key: &[(char, String)]) -> Option<Self> {
+        if list.is_empty() {
+            return None;
+        }
+        let mut query = PDH_HQUERY::default();
+        if unsafe { PdhOpenQueryW(PCWSTR::null(), 0, &mut query) } != 0 {
+            return None;
+        }
+        let mut disks = Vec::with_capacity(list.len());
+        for d in list {
+            let base = if d.remote {
+                // SMB client counters name a mapped share with one leading backslash.
+                key.iter().find(|(l, _)| *l == d.letter).map(|(_, s)| format!(r"\SMB Client Shares({s})")).unwrap_or_default()
+            } else {
+                format!(r"\LogicalDisk({}:)", d.letter)
+            };
+            let add = |suffix: &str| {
+                if base.is_empty() {
+                    return None;
+                }
+                let mut c = PDH_HCOUNTER::default();
+                let path = HSTRING::from(format!(r"{base}\{suffix}"));
+                (unsafe { PdhAddEnglishCounterW(query, PCWSTR(path.as_ptr()), 0, &mut c) } == 0).then_some(c)
+            };
+            let suffix = if d.remote { ("Read Bytes/sec", "Write Bytes/sec") } else { ("Disk Read Bytes/sec", "Disk Write Bytes/sec") };
+            disks.push((d.letter, add(suffix.0), add(suffix.1)));
+        }
+        if disks.iter().all(|(_, r, w)| r.is_none() && w.is_none()) {
+            unsafe {
+                let _ = PdhCloseQuery(query);
+            }
+            return None;
+        }
+        // The first collection gives the counters a starting point; the next one gives rates.
+        let _ = unsafe { PdhCollectQueryData(query) };
+        Some(Self { query, disks })
+    }
+
+    fn rates(&self, list: &mut [Disk]) {
+        if unsafe { PdhCollectQueryData(self.query) } != 0 {
+            return;
+        }
+        for d in list {
+            let Some((_, read, write)) = self.disks.iter().find(|(l, _, _)| *l == d.letter) else { continue };
+            d.read = read.map_or(0.0, counter);
+            d.write = write.map_or(0.0, counter);
+        }
+    }
+}
+impl Drop for PdhQuery {
+    fn drop(&mut self) {
+        unsafe {
+            let _ = PdhCloseQuery(self.query);
+        }
+    }
+}
+fn counter(c: PDH_HCOUNTER) -> f64 {
+    let mut v = PDH_FMT_COUNTERVALUE::default();
+    let ok = unsafe { PdhGetFormattedCounterValue(c, PDH_FMT_DOUBLE, None, &mut v) } == 0;
+    if ok && (v.CStatus == 0 || v.CStatus == 1) {
+        let x = unsafe { v.Anonymous.doubleValue };
+        return if x.is_finite() && x > 0.0 { x } else { 0.0 };
+    }
+    0.0
 }
 
 fn ft(t: FILETIME) -> u64 {
@@ -147,6 +233,15 @@ impl Sampler {
         } else {
             self.drives.clear();
         }
+        if ask.disks && ask.disk_speed && !list.is_empty() {
+            self.speeds(&mut list);
+        } else {
+            self.speed = None;
+            self.speed_key.clear();
+            self.speed_failed = None;
+            self.unc.clear();
+            self.unc_at = None;
+        }
         self.disks = list.clone();
         let gpus = if ask.gpu {
             self.cards.sample(ask.celsius, &ask.card, ask.screen)
@@ -174,6 +269,32 @@ impl Sampler {
             d.busy = self.drives.get(&n).map_or(0.0, |was| busy(*was, now));
         }
         self.drives = seen;
+    }
+
+    /// Read and write throughput of each disk, from Windows performance counters.
+    fn speeds(&mut self, disks: &mut [Disk]) {
+        let now = Instant::now();
+        // A mapped drive may be slow to answer, so where it points is looked up at most every minute.
+        let stale = self.unc_at.is_none_or(|t| now.saturating_duration_since(t) >= Duration::from_secs(60));
+        for d in disks.iter().filter(|d| d.remote) {
+            if stale || !self.unc.contains_key(&d.letter) {
+                let u = remote_unc(d.letter).map(|u| format!("\\{}", u.trim_start_matches('\\'))).unwrap_or_default();
+                self.unc.insert(d.letter, u);
+            }
+        }
+        if stale {
+            self.unc_at = Some(now);
+        }
+        let key: Vec<(char, String)> = disks.iter().map(|d| (d.letter, if d.remote { self.unc.get(&d.letter).cloned().unwrap_or_default() } else { String::new() })).collect();
+        let retry = self.speed.is_none() && self.speed_key == key && self.speed_failed.is_none_or(|t| now.saturating_duration_since(t) >= Duration::from_secs(60));
+        let fresh = self.speed_key != key || retry;
+        if fresh {
+            self.speed = PdhQuery::new(disks, &key);
+            self.speed_key = key;
+            self.speed_failed = self.speed.is_none().then_some(now);
+        } else if let Some(q) = &self.speed {
+            q.rates(disks);
+        }
     }
 
     /// Drop cached per-process timings so reopening the widget starts fresh.
@@ -341,6 +462,7 @@ fn drive_times(n: u32) -> Option<(i64, i64)> {
 
 /// What Windows calls a disk that stays where it is.
 pub(crate) const FIXED: u32 = 3;
+const REMOTE: u32 = 4;
 /// All letters in use, and what Windows takes each for.
 pub(crate) fn letters() -> Vec<(char, u32)> {
     let mask = unsafe { GetLogicalDrives() };
@@ -351,8 +473,23 @@ pub(crate) fn letters() -> Vec<(char, u32)> {
 pub(crate) fn fixed() -> Vec<char> {
     letters().into_iter().filter(|l| l.1 == FIXED).map(|l| l.0).collect()
 }
+/// Where a mapped drive points, like `\\server\share`.
+fn remote_unc(letter: char) -> Option<String> {
+    let local = HSTRING::from(format!("{letter}:"));
+    let mut buf = [0u16; 1024];
+    let mut len = buf.len() as u32;
+    let err = unsafe { WNetGetConnectionW(PCWSTR(local.as_ptr()), Some(PWSTR(buf.as_mut_ptr())), &mut len) };
+    if err.0 != 0 {
+        return None;
+    }
+    let mut n = (len as usize).min(buf.len());
+    while n > 0 && buf[n - 1] == 0 {
+        n -= 1;
+    }
+    (n > 0).then(|| String::from_utf16_lossy(&buf[..n]))
+}
 pub fn disks() -> Vec<Disk> {
-    fixed().into_iter().filter_map(disk).collect()
+    letters().into_iter().filter(|l| l.1 == FIXED || l.1 == REMOTE).filter_map(|l| disk(l.0)).collect()
 }
 pub(crate) fn disk(letter: char) -> Option<Disk> {
     unsafe {
@@ -361,13 +498,23 @@ pub(crate) fn disk(letter: char) -> Option<Disk> {
         GetDiskFreeSpaceExW(&root, Some(&mut free), Some(&mut total), None).ok()?;
         let mut b = [0u16; 64];
         let _ = GetVolumeInformationW(&root, Some(&mut b), None, None, None, None);
-        (total > 0).then(|| Disk { letter, label: crate::util::text(&b), free, total, busy: 0.0 })
+        let remote = GetDriveTypeW(&root) == REMOTE;
+        (total > 0).then(|| Disk { letter, label: crate::util::text(&b), free, total, busy: 0.0, read: 0.0, write: 0.0, remote })
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn speed_is_only_asked_for_when_it_is_wanted() {
+        let mut s = Sampler::default();
+        let ask = Ask { disks: true, disk_speed: false, ..Default::default() };
+        let out = s.sample(&ask);
+        assert!(out.disks.iter().all(|d| d.read == 0.0 && d.write == 0.0));
+        assert!(s.speed.is_none() && s.speed_key.is_empty());
+    }
+
     #[test]
     fn activity_is_the_time_not_idle() {
         assert_eq!(busy((0, 0), (75, 100)), 0.25);

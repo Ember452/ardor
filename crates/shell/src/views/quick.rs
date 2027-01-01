@@ -2,9 +2,11 @@
 use super::bar::{battery_color, battery_glyph, device_color, device_glyph, net_glyph, percent, volume_glyph};
 use crate::state::*;
 use crate::ui::*;
+use ardor_core::aids::{Aid, Switch};
 use ardor_core::config::{Theme, Tile};
 use ardor_core::i18n::{pair, tr};
 use ardor_core::{rect, Rect};
+use ardor_platform::aids;
 use ardor_platform::drives::Drive;
 use ardor_platform::net::{Bluetooth, Wifi};
 use ardor_platform::power::Mode;
@@ -48,25 +50,57 @@ pub(super) fn toggle_hidden(key: String) -> Act {
     Act::Set(Rc::new(move |cfg| cfg.bar.toggle_tray_hidden(&key)))
 }
 
+pub(super) fn toggle_words(key: String) -> Act {
+    Act::Set(Rc::new(move |cfg| cfg.bar.toggle_tray_words(&key)))
+}
+
 pub(super) fn tray_icon(ui: &mut Ui, i: usize, q: Rect) {
+    tray_button(ui, i, q, q);
+}
+/// The picture in `at`, and all of `q` to click.
+pub(super) fn tray_button(ui: &mut Ui, i: usize, q: Rect, at: Rect) {
     let (tip, key) = (tray_label(ui.st, i), ui.st.tray[i].pin_key.clone());
     if ui.st.tray_drag.as_ref().is_some_and(|d| d.key == key) {
         // It hangs on the pointer, and this is where it would go.
-        ui.p.fill(q.center(26.0, 26.0), 9.0, ui.c.track);
+        ui.p.fill(at.center(26.0, 26.0), 9.0, ui.c.track);
     } else {
-        ui.picture(&IconRef::File(format!("tray:{i}")), q.center(16.0, 16.0));
+        ui.picture(&IconRef::File(format!("tray:{i}")), at.center(16.0, 16.0));
     }
     let s = ui.spot(q, &tip, 11.0, Act::Tray(i));
     s.alt = Act::TrayMenu(i);
     s.tip = Some(tip);
-    s.drag = Some(key);
+    s.drag = Some(key.clone());
+    s.tray = Some(key);
 }
-fn tray_rows(ui: &mut Ui, a: &mut Rect, icons: &[usize], cols: usize) {
+fn tray_rows(ui: &mut Ui, a: &mut Rect, icons: &[usize], cols: usize, pins: bool) {
     for row in icons.chunks(cols) {
         for (i, r) in row.iter().zip(a.cut_top(42.0).columns(cols, 0.0)) {
-            tray_icon(ui, *i, r.center(38.0, 38.0));
+            let q = r.center(38.0, 38.0);
+            tray_icon(ui, *i, q);
+            if pins {
+                tray_pin(ui, *i, q);
+            }
         }
     }
+}
+/// The pin button in the corner of a background icon. It is always available to the keyboard and
+/// screen readers, but only drawn on hover, on focus or when pinned.
+fn tray_pin(ui: &mut Ui, i: usize, q: Rect) {
+    let (st, c) = (ui.st, ui.c);
+    let key = st.tray[i].pin_key.clone();
+    let on = st.cfg.bar.tray_pins.contains(&key);
+    let r = rect(q.right() - 14.0, q.y - 1.0, 15.0, 15.0);
+    let pointed = [&st.tray_pointed, &st.tray_focused].iter().any(|k| k.as_deref() == Some(&*key));
+    if on || pointed {
+        ui.p.circle(r.cx(), r.cy(), r.w / 2.0, if on { c.accent } else { c.raised });
+        ui.p.icon(g::PIN, r, 9.0, if on { c.on_accent } else { c.text });
+    }
+    let label = if on { tr("Unpin from the bar") } else { tr("Pin to the bar") };
+    let s = ui.spot(r, &format!("{label}: {}", tray_label(st, i)), r.w / 2.0, toggle_pin(key.clone()));
+    s.role = Role::Toggle(on);
+    s.alt = Act::TrayMenu(i);
+    s.tip = Some(label.into());
+    s.tray = Some(key);
 }
 /// How many of `n` stand next to each other behind the arrow: one row, or a block that is wider than high with as few gaps as can be.
 fn across(n: usize) -> usize {
@@ -88,7 +122,7 @@ pub fn tray_size(st: &State, ctx: Ctx) -> (f32, f32) {
 pub fn tray_panel(ui: &mut Ui) {
     let icons = super::bar::other_tray(ui.st, ui.ctx);
     let mut a = ui.p.area().inset(7.0, 7.0);
-    tray_rows(ui, &mut a, &icons, across(icons.len()));
+    tray_rows(ui, &mut a, &icons, across(icons.len()), false);
 }
 fn brightness(st: &State, ctx: Ctx) -> Option<&ardor_platform::power::Screen> {
     let all = || st.screens.first().filter(|_| st.cfg.quick.all_screens);
@@ -186,7 +220,7 @@ pub fn useful(st: &State, t: Tile) -> bool {
 }
 /// Those of one kind that are shown, in their order.
 fn tiles(st: &State, wide: bool) -> Vec<Tile> {
-    st.cfg.quick.tiles.iter().copied().filter(|t| t.wide() == wide && useful(st, *t)).collect()
+    st.cfg.quick.tiles.iter().copied().filter(|t| st.cfg.quick.is_wide(*t) == wide && useful(st, *t)).collect()
 }
 const WIDE: (usize, f32) = (2, 62.0);
 const SMALL: (usize, f32) = (4, 66.0);
@@ -199,9 +233,14 @@ fn tiles_height(n: usize, (cols, h): (usize, f32)) -> f32 {
 }
 fn small_height(st: &State) -> f32 {
     let h = tiles_height(tiles(st, false).len(), SMALL);
+    if !st.mixer {
+        return h;
+    }
     // The mixer takes their place, and has to fit into it.
-    if st.mixer {
-        h.max(tiles_height(8, SMALL))
+    let h = h.max(tiles_height(8, SMALL));
+    if open_list(st) {
+        // What is above moves up to make room for the outputs.
+        h.max((MIXER_HEAD + session_height(st) + MIXER_FOOT).min(MIXER_MOST))
     } else {
         h
     }
@@ -231,6 +270,7 @@ pub fn size(st: &State, ctx: Ctx, q: Quick) -> (f32, f32) {
         }
         Quick::Wifi | Quick::Bluetooth => 440.0,
         Quick::Vpn => (PAD * 2.0 + 48.0 + (st.net.vpns.len() as f32 * 48.0).max(150.0) + 46.0).min(440.0),
+        Quick::Aids => PAD * 2.0 + 48.0 + st.aids.0.len() as f32 * 48.0 + 46.0,
         Quick::Tray => (PAD * 2.0 + 48.0 + every_tray(st).len().max(1) as f32 * 46.0).min(500.0),
         Quick::Sound => (PAD * 2.0 + 48.0 + 28.0 + st.sound.devices.len() as f32 * 44.0 + 44.0 + session_height(st)).min(620.0),
         Quick::Power => {
@@ -269,6 +309,13 @@ pub fn draw(ui: &mut Ui, q: Quick) {
                 ui.out.body = Some((a, n as f32 * 48.0));
             }
         }
+        Quick::Aids => {
+            let mut a = a;
+            head(ui, &mut a, tr("Accessibility"), None);
+            ui.button(a.cut_bottom(36.0), Some(g::SETTINGS), tr("Windows settings"), Kind::Normal, page(Tile::Accessibility));
+            a.cut_bottom(10.0);
+            ui.out.body = Some((a, ui.st.aids.0.len() as f32 * 48.0));
+        }
         Quick::Sound => {
             let mut a = a;
             head(ui, &mut a, tr("Sound"), None);
@@ -300,7 +347,7 @@ fn wide(ui: &mut Ui, r: Rect, t: Tile, glyph: char, title: &str, sub: &str, on: 
         ui.plate(r, 17.0, c.card);
     }
     // Some have nothing to switch and only lead further.
-    let role = if matches!(act, Act::Open(_) | Act::Url(_)) { Role::Button } else { Role::Toggle(on) };
+    let role = if matches!(act, Act::Open(_) | Act::Url(_) | Act::ColorPicker) { Role::Button } else { Role::Toggle(on) };
     let s = ui.spot(r, &pair(title, sub), 17.0, act);
     s.role = role;
     s.alt = page(t);
@@ -314,8 +361,12 @@ fn wide(ui: &mut Ui, r: Rect, t: Tile, glyph: char, title: &str, sub: &str, on: 
         ui.p.icon(g::RIGHT, b, 11.0, c.dim);
         ui.spot(rect(b.x - 6.0, r.y, r.right() - b.x + 6.0, r.h), &pair(title, tr("more")), 17.0, m);
     }
-    ui.text(title, rect(a.x, a.cy() - 18.0, a.w, 18.0), 13.0, 600, c.text);
-    ui.text(sub, rect(a.x, a.cy() + 1.0, a.w, 16.0), 11.5, 400, c.dim);
+    if sub.is_empty() {
+        ui.text(title, rect(a.x, a.cy() - 9.0, a.w, 18.0), 13.0, 600, c.text);
+    } else {
+        ui.text(title, rect(a.x, a.cy() - 18.0, a.w, 18.0), 13.0, 600, c.text);
+        ui.text(sub, rect(a.x, a.cy() + 1.0, a.w, 16.0), 11.5, 400, c.dim);
+    }
 }
 
 fn small(ui: &mut Ui, r: Rect, t: Tile, glyph: char, label: &str, on: Option<bool>, act: Act) {
@@ -336,7 +387,17 @@ fn small(ui: &mut Ui, r: Rect, t: Tile, glyph: char, label: &str, on: Option<boo
     let s = ui.spot(r, label, 15.0, act);
     s.alt = page(t);
     if let Some(v) = on {
-        s.role = Role::Toggle(v);
+        if !matches!(s.act, Act::Open(_)) {
+            s.role = Role::Toggle(v);
+        }
+    }
+}
+
+fn state_sub(v: Option<bool>) -> &'static str {
+    match v {
+        Some(true) => tr("On"),
+        Some(false) => tr("Off"),
+        None => tr("Not available"),
     }
 }
 
@@ -349,9 +410,10 @@ pub fn mode_name(m: Mode) -> &'static str {
 }
 
 fn wide_tile(ui: &mut Ui, r: Rect, t: Tile) {
-    let st = ui.st;
+    let (st, dark) = (ui.st, ui.c.dark);
     let n = &st.net;
     let open = |q: Quick| Act::Open(What::Quick(q));
+    let (glyph, name) = tile(t);
     match t {
         Tile::Network => {
             let wifi_name = n.wifi_name.as_deref().filter(|s| !s.is_empty());
@@ -406,14 +468,85 @@ fn wide_tile(ui: &mut Ui, r: Rect, t: Tile) {
             };
             wide(ui, r, t, g::VPN, "VPN", sub, on.is_some(), dial(st), Some(open(Quick::Vpn)));
         }
-        _ => {}
+        Tile::Quiet => {
+            let on = st.cfg.alerts.do_not_disturb;
+            wide(ui, r, t, glyph, name, state_sub(Some(on)), on, Act::Set(Rc::new(|c| c.alerts.do_not_disturb ^= true)), None);
+        }
+        Tile::Focus => {
+            let focus = st.timer.as_ref().filter(|t| t.focus);
+            let left = focus.map(|t| t.shown().0);
+            let sub = left.as_deref().unwrap_or(tr("Off"));
+            wide(ui, r, t, glyph, name, sub, focus.is_some(), if focus.is_some() { Act::TimerStop } else { Act::Focus }, None);
+        }
+        Tile::Theme => {
+            let sub = if dark { tr("Dark") } else { tr("Light") };
+            wide(ui, r, t, glyph, name, sub, dark, Act::Set(Rc::new(move |c| c.look.theme = if dark { Theme::Light } else { Theme::Dark })), None);
+        }
+        Tile::Screenshot => wide(ui, r, t, glyph, name, "", false, Act::Url("ms-screenclip:".into()), None),
+        Tile::ColourPicker => wide(ui, r, t, glyph, name, "", false, Act::ColorPicker, None),
+        Tile::NightLight => wide(ui, r, t, glyph, name, state_sub(st.night), st.night == Some(true), st.night.map_or(page(t), |on| Act::Night(!on)), None),
+        Tile::DarkMode => {
+            let sub = if st.all_dark { tr("Dark") } else { tr("Light") };
+            wide(ui, r, t, glyph, name, sub, st.all_dark, Act::AllDark(!st.all_dark), None);
+        }
+        Tile::Airplane => wide(ui, r, t, glyph, name, state_sub(n.airplane), n.airplane == Some(true), n.airplane.map_or(page(t), |on| Act::Airplane(!on)), None),
+        Tile::Hotspot => wide(ui, r, t, glyph, name, state_sub(n.hotspot), n.hotspot == Some(true), n.hotspot.map_or(page(t), |on| Act::Hotspot(!on)), None),
+        Tile::BatterySaver => {
+            let on = st.battery.map(|b| b.saver);
+            wide(ui, r, t, glyph, name, state_sub(on), on == Some(true), page(t), None);
+        }
+        Tile::Microphones => {
+            let quiet = st.sound.quiet == Some(true);
+            let sub = match st.sound.quiet {
+                Some(true) => tr("Muted"),
+                Some(false) => tr("On"),
+                None => tr("Not available"),
+            };
+            wide(ui, r, t, if quiet { g::MIC_OFF } else { g::MIC }, tr("Microphone"), sub, quiet, st.sound.quiet.map_or(page(t), |on| Act::Quiet(!on)), None);
+        }
+        Tile::Cast => wide(ui, r, t, glyph, name, "", false, Act::Url("ms-settings-connectabledevices:devicediscovery".into()), None),
+        Tile::Project => wide(ui, r, t, glyph, name, "", false, Act::Url(ardor_platform::util::system("DisplaySwitch.exe")), None),
+        Tile::Accessibility => wide(ui, r, t, glyph, name, "", false, page(t), None),
     }
 }
 
 fn small_tile(ui: &mut Ui, r: Rect, t: Tile) {
     let (st, dark) = (ui.st, ui.c.dark);
+    let n = &st.net;
+    let open = |q: Quick| Act::Open(What::Quick(q));
     let (mut glyph, mut name) = tile(t);
     let (on, act) = match t {
+        Tile::Network => {
+            let wifi_name = n.wifi_name.as_deref().filter(|s| !s.is_empty());
+            let wifi = n.wifi.is_some() && (n.wireless || wifi_name.is_some() || n.name.is_empty());
+            if wifi {
+                name = "Wi-Fi";
+                glyph = if n.wifi == Some(true) {
+                    if n.wireless {
+                        net_glyph(st)
+                    } else {
+                        g::WIFI[n.bars.min(4) as usize]
+                    }
+                } else {
+                    g::WIFI[0]
+                };
+            } else {
+                glyph = net_glyph(st);
+            }
+            (Some(if wifi { n.wifi == Some(true) } else { n.online }), if n.wifi.is_some() { open(Quick::Wifi) } else { page(t) })
+        }
+        Tile::Bluetooth => (n.bluetooth, if n.bluetooth.is_some() { open(Quick::Bluetooth) } else { page(t) }),
+        Tile::Sound => {
+            let out = st.sound.devices.iter().find(|d| d.id == st.sound.device);
+            glyph = if out.is_some_and(|d| d.headphones) { g::HEADPHONES } else { g::SPEAKER };
+            (Some(!st.sound.muted && out.is_some()), open(Quick::Sound))
+        }
+        Tile::Power => {
+            let saver = st.battery.is_some_and(|b| b.saver) || st.mode == Some(Mode::Efficiency);
+            glyph = if saver { g::LEAF } else { g::SPEED };
+            (Some(saver), open(Quick::Power))
+        }
+        Tile::Vpn => (Some(n.vpns.iter().any(|v| v.connected)), open(Quick::Vpn)),
         Tile::Quiet => (Some(st.cfg.alerts.do_not_disturb), Act::Set(Rc::new(|c| c.alerts.do_not_disturb ^= true))),
         Tile::Focus => {
             let on = st.timer.as_ref().is_some_and(|t| t.focus);
@@ -427,8 +560,8 @@ fn small_tile(ui: &mut Ui, r: Rect, t: Tile) {
         Tile::ColourPicker => (None, Act::ColorPicker),
         Tile::NightLight => (st.night, st.night.map_or(page(t), |on| Act::Night(!on))),
         Tile::DarkMode => (Some(st.all_dark), Act::AllDark(!st.all_dark)),
-        Tile::Airplane => (st.net.airplane, st.net.airplane.map_or(page(t), |on| Act::Airplane(!on))),
-        Tile::Hotspot => (st.net.hotspot, st.net.hotspot.map_or(page(t), |on| Act::Hotspot(!on))),
+        Tile::Airplane => (n.airplane, n.airplane.map_or(page(t), |on| Act::Airplane(!on))),
+        Tile::Hotspot => (n.hotspot, n.hotspot.map_or(page(t), |on| Act::Hotspot(!on))),
         // Windows lets nobody else switch it.
         Tile::BatterySaver => (st.battery.map(|b| b.saver), page(t)),
         Tile::Microphones => {
@@ -438,8 +571,7 @@ fn small_tile(ui: &mut Ui, r: Rect, t: Tile) {
         }
         Tile::Cast => (None, Act::Url("ms-settings-connectabledevices:devicediscovery".into())),
         Tile::Project => (None, Act::Url(ardor_platform::util::system("DisplaySwitch.exe"))),
-        Tile::Accessibility => (None, page(t)),
-        _ => return,
+        Tile::Accessibility => (None, Act::Open(What::Quick(Quick::Aids))),
     };
     small(ui, r, t, glyph, name, on, act);
 }
@@ -501,8 +633,8 @@ fn main(ui: &mut Ui, mut a: Rect) {
     let all = small_height(st);
     let mut area = a.cut_top(all.min((a.h - drives_height(st) - foot_height(st)).max(SMALL.1)));
     if st.mixer {
-        ui.text(label, area.cut_top(28.0).inset(4.0, 0.0), 12.5, 600, c.dim);
-        area.cut_bottom(12.0);
+        ui.text(label, area.cut_top(MIXER_HEAD).inset(4.0, 0.0), 12.5, 600, c.dim);
+        area.cut_bottom(MIXER_FOOT);
         ui.out.body = Some((area, session_height(st)));
     } else if area.h < all - 1.0 {
         // A low screen has no room for all of them at once.
@@ -522,7 +654,7 @@ fn main(ui: &mut Ui, mut a: Rect) {
         let width = ui.p.measure(label, 13.0, 600) + 40.0;
         ui.button(heading.cut_right(width), Some(g::PIN), label, Kind::Normal, Act::Open(What::Quick(Quick::Tray)));
         ui.text(tr("In the background"), heading, 12.5, 600, c.dim);
-        tray_rows(ui, &mut a, &icons, TRAY_COLS);
+        tray_rows(ui, &mut a, &icons, TRAY_COLS, true);
         a.cut_top(8.0);
     }
     let mut foot = a.cut_top(36.0);
@@ -732,7 +864,13 @@ pub fn body(ui: &mut Ui, q: Quick) {
                 } else {
                     ui.toggle(r, 12.0, 13.0, on, &label, toggle_pin(key.clone()));
                     row.cut_right(50.0);
-                    ui.icon_button(row.cut_right(28.0).center(28.0, 28.0), g::HIDE, tr("Hide this icon"), toggle_hidden(key)).tip = Some(tr("Hide this icon").into());
+                    ui.icon_button(row.cut_right(28.0).center(28.0, 28.0), g::HIDE, tr("Hide this icon"), toggle_hidden(key.clone())).tip = Some(tr("Hide this icon").into());
+                    if on && !st.edge_on(ui.ctx.monitor).upright() {
+                        let (r, on, label) = (row.cut_right(28.0).center(28.0, 28.0), st.cfg.bar.has_tray_words(&key), tr("Show its text on the bar"));
+                        ui.p.icon(g::TEXT, r, 15.0, if on { c.accent } else { c.dim });
+                        let s = ui.spot(r, label, 14.0, toggle_words(key));
+                        (s.role, s.tip) = (Role::Toggle(on), Some(label.into()));
+                    }
                     row.cut_right(6.0);
                 }
                 ui.picture(&IconRef::File(format!("tray:{i}")), row.cut_left(22.0).center(16.0, 16.0));
@@ -822,6 +960,11 @@ pub fn body(ui: &mut Ui, q: Quick) {
                 line(ui, r, (Tile::Vpn, g::VPN), &v.name, (sub, c.dim), v.connected, None, act);
             }
         }
+        Quick::Aids => {
+            for s in &st.aids.0 {
+                aid(ui, a.cut_top(48.0).inset(0.0, 2.0), s);
+            }
+        }
         Quick::Sound => {
             // Windows also has spatial sound, and an output of its own for each app.
             part(ui, a.cut_top(28.0), tr("Play through"), "ms-settings:sound");
@@ -841,6 +984,45 @@ pub fn body(ui: &mut Ui, q: Quick) {
         }
         Quick::Main if st.mixer => sessions(ui, a),
         Quick::Main => small_tiles(ui, a),
+    }
+}
+
+fn aid(ui: &mut Ui, r: Rect, s: &Switch) {
+    let c = ui.c;
+    let (glyph, name) = match s.aid {
+        Aid::Magnifier => (g::ZOOM, tr("Magnifier")),
+        Aid::ColourFilters => (g::COLOUR, tr("Colour filters")),
+        Aid::Narrator => (g::SPEAKER, tr("Narrator")),
+        Aid::LiveCaptions => (g::CAPTIONS, tr("Live captions")),
+        Aid::StickyKeys => (g::SHIFT, tr("Sticky keys")),
+        Aid::Keyboard => (g::KEYBOARD, tr("On-screen keyboard")),
+    };
+    let page = Act::Url(aids::page(s.aid).into());
+    let sub = match () {
+        _ if s.failed => Some((tr("That did not work"), c.warn)),
+        _ if !s.ours => Some((tr("Windows settings"), c.dim)),
+        _ => None,
+    };
+    let mut q = r.inset(12.0, 0.0);
+    ui.p.icon(glyph, q.cut_left(20.0), 15.0, if s.on { c.accent } else { c.dim });
+    q.cut_left(12.0);
+    if s.ours {
+        ui.toggle(r, 12.0, 12.0, s.on, name, Act::Aid(s.aid, !s.on));
+        q.cut_right(50.0);
+    } else {
+        ui.p.icon(g::RIGHT, q.cut_right(12.0), 11.0, c.faint);
+        ui.spot(r, name, 12.0, page.clone());
+        q.cut_right(8.0);
+    }
+    if let Some(spot) = ui.out.spots.last_mut() {
+        spot.alt = page;
+        spot.detail = sub.map_or(String::new(), |s| s.0.into());
+    }
+    if let Some((sub, col)) = sub {
+        ui.text(name, rect(q.x, q.y + 4.0, q.w, 20.0), 13.0, 600, c.text);
+        ui.text(sub, rect(q.x, q.y + 22.0, q.w, 16.0), 11.5, 400, col);
+    } else {
+        ui.text(name, q, 13.0, 600, c.text);
     }
 }
 
@@ -892,8 +1074,28 @@ fn line(ui: &mut Ui, r: Rect, (t, glyph): (Tile, char), name: &str, (sub, col): 
     }
 }
 
+/// How high one line in the list of outputs is.
+const OUTPUT: f32 = 38.0;
+/// What is above and below the programs, and how high all of it gets at most.
+const MIXER_HEAD: f32 = 28.0;
+const MIXER_FOOT: f32 = 12.0;
+const MIXER_MOST: f32 = 400.0;
+/// The output that was chosen for a program, if its list is open. Before that is known it is `Some(None)`.
+fn outputs<'a>(st: &'a State, s: &ardor_platform::audio::Session) -> Option<Option<&'a str>> {
+    st.outputs.as_ref().filter(|o| o.0 == s.exe && movable(st, s)).map(|o| o.1.as_deref())
+}
+/// Whether there is another output for it. System sounds always go where Windows does.
+fn movable(st: &State, s: &ardor_platform::audio::Session) -> bool {
+    st.sound.devices.len() > 1 && !s.exe.is_empty()
+}
+/// Whether the outputs for one of the programs are shown.
+fn open_list(st: &State) -> bool {
+    st.sound.sessions.iter().any(|s| outputs(st, s).is_some())
+}
+
 fn session_height(st: &State) -> f32 {
-    st.sound.sessions.len().max(1) as f32 * 56.0
+    let list = if open_list(st) { st.sound.devices.len() as f32 + 1.0 } else { 0.0 };
+    st.sound.sessions.len().max(1) as f32 * 56.0 + list * OUTPUT
 }
 
 fn sessions(ui: &mut Ui, mut a: Rect) {
@@ -912,6 +1114,15 @@ fn sessions(ui: &mut Ui, mut a: Rect) {
         }
         ui.spot(i, &format!("{} {name}", if s.muted { tr("Unmute") } else { tr("Mute") }), 9.0, Act::MuteApp(s.exe.clone(), !s.muted)).role = Role::Toggle(s.muted);
         r.cut_left(12.0);
+        let list = outputs(st, s);
+        if movable(st, s) {
+            let b = r.cut_right(28.0).center(28.0, 28.0);
+            let label = pair(&name, tr("Play through"));
+            let toggle = ui.icon_button(b, if list.is_some() { g::UP } else { g::DOWN }, &label, Act::Outputs(s.exe.clone()));
+            toggle.role = Role::Toggle(list.is_some());
+            toggle.tip = Some(tr("Play through").into());
+            r.cut_right(8.0);
+        }
         let mut top = r.cut_top(24.0);
         ui.right(&if s.muted { tr("Muted").to_string() } else { percent(s.volume) }, top.cut_right(64.0), 11.5, 400, c.dim);
         ui.text(&name, top, 12.5, 600, c.text);
@@ -922,10 +1133,21 @@ fn sessions(ui: &mut Ui, mut a: Rect) {
         ui.p.fill(b, 3.0, c.track);
         ui.p.fill(rect(b.x, b.y, (b.w * v).max(6.0), 6.0), 3.0, c.accent);
         ui.p.circle(b.x + b.w * v, b.cy(), 7.0, c.accent.mix(c.text, 0.35));
-        let s = ui.spot(line, &name, 0.0, Act::Slide(Slide::App(s.exe.clone())));
-        s.role = Role::Slider;
-        s.glow = None;
-        s.value = v;
+        let slider = ui.spot(line, &name, 0.0, Act::Slide(Slide::App(s.exe.clone())));
+        slider.role = Role::Slider;
+        slider.glow = None;
+        slider.value = v;
+        if let Some(chosen) = list {
+            let from = a.y;
+            let all = std::iter::once(("", tr("Automatic"))).chain(st.sound.devices.iter().map(|d| (d.id.as_str(), d.name.as_str())));
+            for (id, label) in all {
+                let mut r = a.cut_top(OUTPUT).inset(0.0, 2.0);
+                r.cut_left(48.0);
+                choice(ui, r, label, chosen == Some(id), Act::PlayThrough(s.exe.clone(), id.into()));
+            }
+            // The list may open below the edge.
+            ui.out.centre = Some(rect(a.x, from - 56.0, a.w, a.y - from + 56.0));
+        }
     }
 }
 
@@ -948,6 +1170,26 @@ mod tests {
         assert!(matches!(device(&st, &phones), Some(Act::Device(_, true))));
     }
     #[test]
+    fn every_aid_has_a_switch_or_a_way_to_its_page() {
+        use crate::ui::tests::{screen, state, Easel};
+        let (easel, ctx, mut st) = (Easel::new(), screen(1080.0), state());
+        let one = |aid, ours| Switch { aid, on: aid == Aid::Magnifier, ours, busy: false, failed: false };
+        st.aids.found(Aid::ALL.into_iter().map(|a| one(a, a != Aid::ColourFilters)).collect());
+        let (w, h) = size(&st, ctx, Quick::Aids);
+        let out = easel.draw(&st, ctx, (w, h), |ui| draw(ui, Quick::Aids));
+        let (area, whole) = out.body.unwrap();
+        assert_eq!(area.h, whole, "all of them fit");
+        let list = easel.draw(&st, ctx, (area.w, whole), |ui| body(ui, Quick::Aids));
+        assert_eq!(list.spots.len(), Aid::ALL.len());
+        for (s, aid) in list.spots.iter().zip(Aid::ALL) {
+            match &s.act {
+                Act::Aid(a, on) => assert!(*a == aid && *on != (aid == Aid::Magnifier) && s.role == Role::Toggle(!on)),
+                Act::Url(u) => assert!(aid == Aid::ColourFilters && u == aids::page(aid)),
+                _ => panic!("{aid:?} does nothing"),
+            }
+        }
+    }
+    #[test]
     fn mixer_keeps_volume_and_tray_in_place() {
         let look = ardor_platform::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, language: "en", accent: None };
         let mut st = State::new(Default::default(), look);
@@ -959,6 +1201,60 @@ mod tests {
         st.sound.sessions = vec![ardor_platform::audio::Session { exe: String::new(), volume: 0.5, muted: false, playing: true }; 10];
         assert_eq!(size(&st, ctx, Quick::Main), closed);
         assert_eq!(session_height(&st), 560.0);
+    }
+    #[test]
+    fn a_program_can_be_sent_to_another_output() {
+        use crate::ui::tests::{screen, state, Easel};
+        let easel = Easel::new();
+        let mut st = state();
+        let session = |exe: &str| ardor_platform::audio::Session { exe: exe.into(), volume: 0.5, muted: false, playing: true };
+        let device = |id: &str| ardor_platform::audio::Device { id: id.into(), name: id.into(), headphones: false };
+        st.sound.sessions = vec![session("a"), session("b"), session("")];
+        let draw = |st: &State| easel.draw(st, screen(1080.0), (320.0, session_height(st)), |ui| sessions(ui, rect(0.0, 0.0, 320.0, session_height(st))));
+        let buttons = |st: &State| draw(st).spots.iter().filter(|s| matches!(s.act, Act::Outputs(_))).count();
+        st.sound.devices = vec![device("speakers")];
+        assert_eq!(buttons(&st), 0, "nowhere else to go");
+        st.sound.devices.push(device("headphones"));
+        assert_eq!(buttons(&st), 2, "all but system sounds");
+
+        let closed = session_height(&st);
+        let chosen = |st: &State| -> Vec<(String, bool)> {
+            let out = draw(st);
+            assert!(out.spots.iter().all(|s| s.r.bottom() <= session_height(st)));
+            let radio = |s: &crate::ui::Spot| match (&s.act, &s.role) {
+                (Act::PlayThrough(exe, id), Role::Radio(on)) if exe == "a" => Some((id.clone(), *on)),
+                _ => None,
+            };
+            out.spots.iter().filter_map(radio).collect()
+        };
+        let list = |on: &str| ["", "speakers", "headphones"].map(|id| (id.to_string(), id == on)).to_vec();
+        st.outputs = Some(("a".into(), None));
+        assert!(session_height(&st) > closed);
+        // The panel makes room for the list, but not for any number of programs, and not beyond the screen.
+        let ctx = |h: f32| Ctx { apps: 10, monitor: 1, w: 1920.0, h };
+        let height = |st: &State, screen: f32| size(st, ctx(screen), Quick::Main).1;
+        st.mixer = true;
+        assert_eq!(small_height(&st), MIXER_HEAD + session_height(&st) + MIXER_FOOT);
+        let grown = height(&st, 1080.0);
+        let three = std::mem::take(&mut st.sound.sessions);
+        st.sound.sessions = (0..20).map(|n| session(if n == 0 { "a" } else { "b" })).collect();
+        assert_eq!(small_height(&st), MIXER_MOST);
+        assert_eq!(height(&st, 500.0), 476.0);
+        st.sound.sessions = three;
+        st.outputs = None;
+        assert!(height(&st, 1080.0) < grown);
+        st.outputs = Some(("a".into(), None));
+        assert_eq!(chosen(&st), list("not known yet"));
+        st.outputs = Some(("a".into(), Some(String::new())));
+        assert_eq!(chosen(&st), list(""));
+        st.outputs = Some(("a".into(), Some("headphones".into())));
+        assert_eq!(chosen(&st), list("headphones"));
+        // The program has ended, or the other output is gone.
+        st.outputs = Some(("gone".into(), None));
+        assert_eq!((session_height(&st), chosen(&st).len()), (closed, 0));
+        st.outputs = Some(("a".into(), None));
+        st.sound.devices.pop();
+        assert_eq!((session_height(&st), chosen(&st).len()), (closed, 0));
     }
     #[test]
     fn project_opens_the_windows_chooser_and_offers_display_settings() {
@@ -988,7 +1284,7 @@ mod tests {
             let slider = out.spots.iter().find(|s| matches!(s.act, Act::Slide(Slide::Volume))).unwrap().r;
             let above = out.spots.iter().filter(|s| s.r.bottom() <= slider.y && s.r.w > 100.0).count();
             let below = out.spots.iter().filter(|s| s.r.y >= slider.bottom() && s.r.h == SMALL.1).count();
-            let wide = Tile::ALL[..n].iter().filter(|t| t.wide()).count();
+            let wide = Tile::ALL[..n].iter().filter(|t| st.cfg.quick.is_wide(**t)).count();
             assert_eq!((above, below), (wide, n - wide));
         }
         // On a low screen they are in a list, and the row below stays in reach.
@@ -999,5 +1295,24 @@ mod tests {
         let (area, whole) = out.body.unwrap();
         let list = easel.draw(&st, ctx, (area.w, whole), |ui| body(ui, Quick::Main));
         assert!(area.h < whole && list.spots.last().unwrap().r.bottom() == whole);
+    }
+
+    #[test]
+    fn every_tile_can_be_wide_or_small() {
+        use crate::ui::tests::{screen, state, Easel};
+        let easel = Easel::new();
+        let mut st = state();
+        st.battery = Some(ardor_platform::power::Battery { percent: 78, charging: false, plugged: false, saver: false, minutes: None });
+        st.cfg.quick.tiles = Tile::ALL.to_vec();
+        let ctx = screen(1080.0);
+        for wide in [Tile::ALL.to_vec(), vec![], vec![Tile::Hotspot, Tile::Sound]] {
+            st.cfg.quick.wide = wide.clone();
+            let (w, h) = size(&st, ctx, Quick::Main);
+            let out = easel.draw(&st, ctx, (w, h), |ui| draw(ui, Quick::Main));
+            let slider = out.spots.iter().find(|s| matches!(s.act, Act::Slide(Slide::Volume))).unwrap().r;
+            let above = out.spots.iter().filter(|s| s.r.bottom() <= slider.y && s.r.w > 100.0).count();
+            let below = out.spots.iter().filter(|s| s.r.y >= slider.bottom() && s.r.h == SMALL.1).count();
+            assert_eq!((above, below), (wide.len(), Tile::ALL.len() - wide.len()));
+        }
     }
 }

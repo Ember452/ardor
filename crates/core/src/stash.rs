@@ -75,9 +75,10 @@ pub enum Sort {
     Pictures,
     Texts,
     Files,
+    Emoji,
 }
 impl Sort {
-    pub const ALL: [Sort; 4] = [Sort::All, Sort::Pictures, Sort::Texts, Sort::Files];
+    pub const ALL: [Sort; 5] = [Sort::All, Sort::Pictures, Sort::Texts, Sort::Files, Sort::Emoji];
 }
 
 impl StashItem {
@@ -122,6 +123,8 @@ impl StashItem {
             Sort::Pictures => self.face().is_some(),
             Sort::Texts => matches!(self.kind, StashKind::Text(_) | StashKind::Code { .. }),
             Sort::Files => matches!(self.kind, StashKind::Files(_)),
+            // The emoji are not on the clipboard list; they have their own view.
+            Sort::Emoji => false,
         }
     }
     /// What a search looks through.
@@ -554,6 +557,8 @@ mod tests {
     }
     #[test]
     fn finds() {
+        // `tr` follows a language that the tests of i18n switch for a while: keep this out of their way.
+        let _g = crate::i18n::tests::alone();
         let mut s = Stash::default();
         s.push(text("Zażółć gęślą jaźń"), 1, None);
         s.push(image(1), 2, Some(SHOT));

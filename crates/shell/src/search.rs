@@ -1,9 +1,9 @@
 //! What typing in Start finds.
 use crate::state::*;
 use crate::ui::g;
-use ardor_core::i18n::{pair, tr};
+use ardor_core::i18n::{self, pair, tr};
 use ardor_core::removal::Remove;
-use ardor_core::{calc, quickadd, search};
+use ardor_core::{calc, quickadd, search, tz};
 use ardor_platform::apps::App;
 
 /// Pages of Windows settings and tools people look for: the name, what they might type instead, separated by commas, and
@@ -38,11 +38,15 @@ const PAGES: &[(&str, &str, &str, char)] = &[
     ("Sign-in options", "password, PIN, fingerprint", "ms-settings:signinoptions", g::KEY),
     ("Privacy and security", "camera, location, permissions", "ms-settings:privacy", g::SHIELD),
     ("Windows Security", "antivirus, firewall, virus scan", "windowsdefender:", g::SHIELD),
+    ("Core isolation", "memory integrity", "windowsdefender://coreisolation", g::SHIELD),
     ("Device encryption", "BitLocker", "ms-settings:deviceencryption", g::LOCK),
     ("Notifications", "do not disturb", "ms-settings:notifications", g::BELL),
     ("Accessibility", "text size, magnifier, animation effects, contrast", "ms-settings:easeofaccess", g::ACCESS),
     ("Night light", "", "ms-settings:nightlight", g::NIGHT),
     ("Taskbar", "", "ms-settings:taskbar", g::APPS),
+    ("Multitasking", "snap windows, virtual desktops", "ms-settings:multitasking", g::TASK_VIEW),
+    ("Clipboard", "clipboard history", "ms-settings:clipboard", g::PASTE),
+    ("Game mode", "", "ms-settings:gaming-gamemode", g::GAMEPAD),
     ("About this PC", "computer name, Windows version, system information", "ms-settings:about", g::INFO),
     ("Device Manager", "drivers", "devmgmt.msc", g::CPU),
     ("Computer Management", "", "compmgmt.msc", g::SCREEN),
@@ -107,10 +111,10 @@ fn app_actions(st: &State, id: &str, app: Option<&App>) -> [Vec<(char, &'static 
     let mut v = vec![];
     let pinned = st.pins().iter().any(|p| p == id);
     let start = st.cfg.bar.start_pins.as_ref().map_or(pinned, |pins| pins.contains(id));
-    // One that is hidden from the bar is not there, pinned or not.
-    let bar = pinned && !st.cfg.bar.hidden_apps.iter().any(|h| h == id);
+    // That of the screen Start is on. One that is hidden from the bar is not there, pinned or not.
+    let bar = st.pins_on(st.monitor).iter().any(|p| p == id) && !st.cfg.bar.hidden_apps.iter().any(|h| h == id);
     v.push(if start { (g::UNPIN, tr("Unpin from Start"), Act::StartPin(id.into(), false)) } else { (g::PIN, tr("Pin to Start"), Act::StartPin(id.into(), true)) });
-    v.push(if bar { (g::UNPIN, tr("Unpin from the bar"), Act::Unpin(id.into())) } else { (g::PIN, tr("Pin to the bar"), Act::Pin(id.into())) });
+    v.push(if bar { (g::UNPIN, tr("Unpin from the bar"), Act::Unpin(id.into(), st.monitor)) } else { (g::PIN, tr("Pin to the bar"), Act::Pin(id.into(), st.monitor)) });
     let gone = match app.map_or(&Remove::No, |a| &a.remove) {
         Remove::No => vec![],
         // Steam asks by itself, and the list of Windows has a button of its own.
@@ -154,6 +158,35 @@ pub fn results(st: &State, query: &str) -> Vec<Hit> {
         let s = calc::show(x, comma);
         v.push(hit(&s, q, IconRef::Glyph(g::CALC), tr("Result"), Act::Copy(s.replace(' ', "")), 1000));
     }
+    let now_utc = ardor_platform::util::now();
+    let offset_min = ((ardor_platform::util::to_local(now_utc) - now_utc) / 60) as i32;
+    let utc = st.now - offset_min as i64 * 60;
+    if let Some(a) = tz::eval(q, utc, offset_min, st.h24()) {
+        let title = match a.day_shift {
+            1 => format!("{} · {}", a.clock, i18n::tomorrow()),
+            -1 => format!("{} · {}", a.clock, tr("Yesterday")),
+            _ => a.clock.clone(),
+        };
+        let off = tz::format_offset(a.target_offset);
+        let sub = match a.detail {
+            tz::Detail::Current { diff_min } => {
+                let diff = tz::format_diff(diff_min, i18n::unit(1), i18n::unit(2));
+                if a.target == off {
+                    format!("{off} ({diff})")
+                } else {
+                    format!("{} · {off} ({diff})", a.target)
+                }
+            }
+            tz::Detail::Converted { from_clock, from_label } => {
+                if a.target.is_empty() || a.target == off {
+                    format!("{from_clock} {from_label} → {off}")
+                } else {
+                    format!("{from_clock} {from_label} → {} ({off})", a.target)
+                }
+            }
+        };
+        v.push(hit(&title, &sub, IconRef::Glyph(g::CLOCK), tr("Result"), Act::Copy(a.clock), 995));
+    }
     let words: Vec<&str> = q.split_whitespace().collect();
     if let Some(s) = quickadd::timer(q) {
         v.push(hit(&format!("{} {}", tr("Timer"), ardor_core::i18n::exact(s)), "", IconRef::Glyph(g::TIMER), tr("Command"), Act::Timer(s), 990));
@@ -174,7 +207,9 @@ pub fn results(st: &State, query: &str) -> Vec<Hit> {
             v.push(app_hit(st, a, s + known + habit(&a.id)));
         }
     }
-    let commands: [(&'static str, char, Act); 18] = [
+    let commands: [(&'static str, char, Act); 20] = [
+        ("Sticky notes", g::STICKY, Act::Open(What::Menu(Menu::Stickies))),
+        ("New sticky note", g::ADD, Act::Sticky(crate::sticky::Ask::New)),
         ("Settings", g::SETTINGS, Act::Open(What::Settings(Page::General))),
         ("Lock", g::LOCK, Act::Session(Session::Lock)),
         ("Sleep", g::MOON, Act::Session(Session::Sleep)),
@@ -276,6 +311,9 @@ mod tests {
         let first = |q: &str| results(&st, q)[0].title.clone();
         assert_eq!(first("notep"), "Notepad");
         assert_eq!(first("2+2*3"), "8");
+        assert!(results(&st, "time tokyo")[0].sub.contains("Tokyo"));
+        assert!(results(&st, "время токио")[0].sub.contains("Tokyo"));
+        assert!(results(&st, "18:00 utc")[0].sub.starts_with("18:00 UTC →"));
         assert_eq!(first("100-10-20+5"), "75");
         assert_eq!(first("timer 10"), "Timer 10m");
         assert_eq!(first("таймер 10"), "Timer 10m");
@@ -287,6 +325,13 @@ mod tests {
         assert!(results(&st, "  ").is_empty());
     }
     #[test]
+    fn sticky_notes_are_commands() {
+        let st = state();
+        let found = |q: &str| results(&st, q).into_iter().find(|h| h.title == tr("Sticky notes") || h.title == tr("New sticky note")).map(|h| h.act);
+        assert!(matches!(found("sticky notes"), Some(Act::Open(What::Menu(Menu::Stickies)))));
+        assert!(matches!(found("new sticky note"), Some(Act::Sticky(crate::sticky::Ask::New))));
+    }
+    #[test]
     fn an_app_hidden_from_the_bar_can_be_pinned_there_again() {
         let mut st = state();
         st.cfg.bar.pins = Some(vec!["notion".into()]);
@@ -295,6 +340,20 @@ mod tests {
         st.cfg.bar.hidden_apps.push("notion".into());
         assert_eq!(bar(&st), Some("Pin to the bar"));
         assert_eq!(with_app(&st, "notion")[1][0].1, "Unpin from Start", "there it still is");
+    }
+    #[test]
+    fn start_pins_to_the_bar_of_its_screen() {
+        let mut st = state();
+        (st.main, st.monitor, st.bars) = (1, 2, vec![1, 2]);
+        st.displays = [(1, "desk"), (2, "tv")].map(|(monitor, key)| Display { monitor, key: key.into(), name: key.into() }).to_vec();
+        st.cfg.bar.pins = Some(vec!["notion".into()]);
+        let bar = |st: &State| with_app(st, "notion")[1].last().map(|a| a.1);
+        assert_eq!(bar(&st), Some("Unpin from the bar"), "both bars are the same");
+        st.cfg.bar.apps_on = ardor_core::config::AppsOn::Own;
+        assert_eq!(bar(&st), Some("Pin to the bar"));
+        st.cfg.bar.set_pins(Some("tv"), vec!["notion".into()]);
+        assert_eq!(bar(&st), Some("Unpin from the bar"));
+        assert_eq!(with_app(&st, "notion")[1][0].1, "Unpin from Start", "Start goes by the main bar");
     }
     #[test]
     fn a_slip_finds_an_app_but_ends_no_session() {
@@ -346,6 +405,11 @@ mod tests {
             ("environment var", "Advanced system settings"),
             ("restore point", "Create a restore point"),
             ("time zone", "Date and time"),
+            ("core isolation", "Core isolation"),
+            ("memory integrity", "Core isolation"),
+            ("clipboard history", "Clipboard"),
+            ("snap windows", "Multitasking"),
+            ("game mode", "Game mode"),
         ] {
             let found: Vec<_> = results(&st, q).into_iter().filter(|h| h.title == name).collect();
             assert!(found.len() == 1 && results(&st, q)[0].title == name, "{q}");

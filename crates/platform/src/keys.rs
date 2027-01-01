@@ -15,6 +15,8 @@ pub enum Key {
     Win,
     /// Win+1…9, counted from 0; with Shift: a new window.
     App(usize, bool),
+    /// Alt+Win+1…9: the menu of that app, with what it offers and its jump list.
+    AppMenu(usize),
     Quick,
     /// Win+X: the tools of the system.
     System,
@@ -375,6 +377,11 @@ impl Machine {
                 self.kept = true;
                 return Verdict { swallow: true, mask: down && !was, key: (down && !was).then_some(Key::Sound) };
             }
+            // Alt is not AltGr here: Ctrl with it types, and is left alone above.
+            if self.alt && !ctrl && !self.shift && on.win && (0x31..=0x39).contains(&vk) {
+                self.kept = true;
+                return Verdict { swallow: true, mask: down && !was, key: (down && !was).then_some(Key::AppMenu(vk as usize - 0x31)) };
+            }
             if !self.alt && !ctrl {
                 let k = match vk {
                     0x56 if on.clips && !self.shift => Some(Key::Clips),
@@ -491,7 +498,7 @@ pub fn shortcut(with: &[VIRTUAL_KEY], key: VIRTUAL_KEY) -> bool {
     }
     sent == all.len()
 }
-fn held(keys: &[VIRTUAL_KEY]) -> bool {
+pub(crate) fn held(keys: &[VIRTUAL_KEY]) -> bool {
     keys.iter().any(|k| unsafe { GetAsyncKeyState(k.0 as i32) } < 0)
 }
 /// Press Ctrl+Esc for the user. False if Windows did not take it.
@@ -503,6 +510,24 @@ pub fn paste() {
     unsafe {
         SendInput(&[press(VK_CONTROL, false), press(VK_V, false), press(VK_V, true), press(VK_CONTROL, true)], size_of::<INPUT>() as i32);
     }
+}
+/// Type text where the user is writing, as Unicode input.
+pub fn type_text(text: &str) -> bool {
+    let units: Vec<u16> = text.encode_utf16().collect();
+    if units.is_empty() {
+        return false;
+    }
+    let mut input = Vec::with_capacity(units.len() * 2);
+    for u in units {
+        for up in [false, true] {
+            let mut flags = KEYEVENTF_UNICODE;
+            if up {
+                flags |= KEYEVENTF_KEYUP;
+            }
+            input.push(INPUT { r#type: INPUT_KEYBOARD, Anonymous: INPUT_0 { ki: KEYBDINPUT { wVk: VIRTUAL_KEY(0), wScan: u, dwFlags: flags, dwExtraInfo: OURS, ..Default::default() } } });
+        }
+    }
+    unsafe { SendInput(&input, size_of::<INPUT>() as i32) as usize == input.len() }
 }
 /// The right to come to the front a moment later, when a program that runs as administrator may be there: Windows takes no
 /// input from us then. It lets whoever's hotkey is pressed come forward, so one is pressed that is on no keyboard.
@@ -780,6 +805,25 @@ mod tests {
         }
         let keys = [(ALT, true), (TAB, true), (TAB, false), (ALT, false), (VK_VOLUME_UP.0, true), (VK_VOLUME_UP.0, false)];
         assert!(run(&mut Machine::default(), &on, &keys).iter().all(|v| *v == Verdict::default()));
+    }
+    #[test]
+    fn alt_win_and_a_number_open_the_menu_of_that_app() {
+        const CTRL: u16 = VK_LCONTROL.0;
+        const SHIFT: u16 = VK_LSHIFT.0;
+        let v = run(&mut Machine::default(), &ALL, &[(ALT, true), (LWIN, true), (0x33, true), (0x33, false), (LWIN, false), (ALT, false)]);
+        assert_eq!((v[2].key, v[2].swallow), (Some(Key::AppMenu(2)), true));
+        assert_eq!(v[3].key, None, "holding it does not open it again and again");
+        // With Ctrl it is AltGr and types; with Shift it is not the menu either.
+        for keys in [
+            &[(ALT, true), (CTRL, true), (LWIN, true), (0x33, true), (0x33, false), (LWIN, false), (CTRL, false), (ALT, false)][..],
+            &[(ALT, true), (SHIFT, true), (LWIN, true), (0x33, true), (0x33, false), (LWIN, false), (SHIFT, false), (ALT, false)][..],
+        ] {
+            let v = run(&mut Machine::default(), &ALL, keys);
+            assert!(v.iter().all(|x| x.key != Some(Key::AppMenu(2))), "{keys:?}");
+        }
+        // With our keys off it stays with Windows.
+        let v = run(&mut Machine::default(), &On { win: false, ..ALL }, &[(ALT, true), (LWIN, true), (0x33, true), (0x33, false), (LWIN, false), (ALT, false)]);
+        assert!(v.iter().all(|x| x.key != Some(Key::AppMenu(2))));
     }
     #[test]
     fn when_windows_takes_no_keys_from_us() {

@@ -5,10 +5,13 @@ use crate::icons::BIG;
 use crate::state::*;
 use crate::ui::*;
 use ardor_compose::{Align, TextStyle};
+use ardor_core::emoji;
 use ardor_core::i18n::{pair, plural, tr};
 use ardor_core::qr::Code;
 use ardor_core::stash::{Sort, StashItem, StashKind};
 use ardor_core::{rect, Rect};
+use std::cell::RefCell;
+use std::rc::Rc;
 
 const PAD: f32 = 18.0;
 const TOP: f32 = 44.0;
@@ -20,12 +23,63 @@ pub const COLS: usize = 4;
 const CELL: f32 = 138.0;
 /// How many rows Page Up and Page Down go.
 pub const PAGE: usize = 6;
+/// Emoji in one row.
+pub const EMOJI_COLS: usize = 8;
+const EMOJI_ROW: f32 = 46.0;
+pub const EMOJI_PAGE: usize = 8;
+pub const ALL_GROUP: usize = usize::MAX;
+pub const RECENT_GROUP: usize = usize::MAX - 1;
 
 pub fn size(ctx: Ctx) -> (f32, f32) {
     (800.0f32.min(ctx.w - 24.0), (PAD + TOP + 12.0 + LIST + 12.0 + 20.0 + PAD).min(ctx.h - 24.0))
 }
 fn grid(st: &State) -> bool {
     st.sort == Sort::Pictures
+}
+fn emoji_mode(st: &State) -> bool {
+    st.sort == Sort::Emoji
+}
+
+type EmojiKey = (String, String, usize, Vec<String>);
+type EmojiCache = Option<(EmojiKey, Rc<Vec<emoji::Emoji>>)>;
+thread_local! {
+    static EMOJI_CACHE: RefCell<EmojiCache> = const { RefCell::new(None) };
+}
+
+pub fn emoji_list(st: &State) -> Rc<Vec<emoji::Emoji>> {
+    let key = (st.draft(Field::Emoji).to_string(), ardor_core::i18n::language_code().to_string(), st.emoji_group, st.emoji_recent.clone());
+    if let Some(list) = EMOJI_CACHE.with(|c| c.borrow().as_ref().filter(|(k, _)| *k == key).map(|(_, l)| l.clone())) {
+        return list;
+    }
+    let mut list = emoji::search(&key.0, &key.1);
+    if st.emoji_group == RECENT_GROUP {
+        let recent = &st.emoji_recent;
+        list.retain(|e| recent.iter().any(|g| g == &e.glyph));
+        list.sort_by_key(|e| recent.iter().position(|g| g == &e.glyph).unwrap_or(usize::MAX));
+    } else if st.emoji_group != ALL_GROUP {
+        let groups = emoji::groups();
+        if let Some(g) = groups.get(st.emoji_group) {
+            list.retain(|e| &e.group == g);
+        }
+    }
+    let list = Rc::new(list);
+    EMOJI_CACHE.with(|c| *c.borrow_mut() = Some((key, list.clone())));
+    list
+}
+
+fn group_name(g: &str) -> String {
+    match g {
+        "Smileys & Emotion" => tr("Smileys & Emotion").to_string(),
+        "People & Body" => tr("People & Body").to_string(),
+        "Animals & Nature" => tr("Animals & Nature").to_string(),
+        "Food & Drink" => tr("Food & Drink").to_string(),
+        "Travel & Places" => tr("Travel & Places").to_string(),
+        "Activities" => tr("Activities").to_string(),
+        "Objects" => tr("Objects").to_string(),
+        "Symbols" => tr("Symbols").to_string(),
+        "Flags" => tr("Flags").to_string(),
+        other => other.to_string(),
+    }
 }
 
 pub fn draw(ui: &mut Ui) {
@@ -34,10 +88,10 @@ pub fn draw(ui: &mut Ui) {
     let mut top = a.cut_top(TOP);
     let sorts: Vec<_> = Sort::ALL.iter().map(|s| (sort_name(*s).to_string(), *s == st.sort, Act::Sort(*s))).collect();
     let w: f32 = sorts.iter().map(|s| ui.p.measure(&s.0, 12.5, 600) + 26.0).fold(0.0, f32::max) * sorts.len() as f32;
-    ui.segments(top.cut_right(w.min(top.w * 0.55)), &sorts);
+    ui.segments(top.cut_right(w.min(top.w * 0.60)), &sorts);
     top.cut_right(10.0);
     // What is kept for good stays, so there has to be something else to clear.
-    if st.clips.iter().any(|id| st.stash.get(*id).is_some_and(|i| !i.pinned)) {
+    if !emoji_mode(st) && st.clips.iter().any(|id| st.stash.get(*id).is_some_and(|i| !i.pinned)) {
         let b = top.cut_left(TOP);
         top.cut_left(10.0);
         // The shape of the field it stands next to.
@@ -47,11 +101,81 @@ pub fn draw(ui: &mut Ui) {
         // Without words on it, it says them when pointed at.
         ui.spot(b, clear, 14.0, Act::StashClear).tip = Some(clear.to_string());
     }
-    ui.field(top, Field::Clips, tr("Search what you copied"), Some(g::SEARCH), 15.0);
-    a.cut_top(12.0);
+    if emoji_mode(st) {
+        ui.field(top, Field::Emoji, tr("Search emojis"), Some(g::SEARCH), 15.0);
+    } else {
+        ui.field(top, Field::Clips, tr("Search what you copied"), Some(g::SEARCH), 15.0);
+    }
+    a.cut_top(10.0);
 
     let mut foot = a.cut_bottom(20.0);
-    a.cut_bottom(12.0);
+    a.cut_bottom(10.0);
+    if emoji_mode(st) {
+        let list = emoji_list(st);
+        let n = format!("{} {}", list.len(), tr("Emoji"));
+        let w = ui.p.measure(&n, 11.5, 400) + 4.0;
+        ui.right(&n, foot.cut_right(w), 11.5, 400, c.faint);
+        for (key, what) in [("Enter", tr("Insert")), ("Esc", tr("Close")), ("Tab", tr("Switch tabs"))] {
+            if foot.w < ui.p.measure(key, 11.0, 600) + ui.p.measure(what, 11.5, 400) + 19.0 {
+                break;
+            }
+            let k = foot.cut_left(ui.p.measure(key, 11.0, 600) + 12.0);
+            ui.plate(k, 6.0, c.track);
+            ui.center(key, k, 11.0, 600, c.dim);
+            foot.cut_left(7.0);
+            let w = ui.p.measure(what, 11.5, 400) + 18.0;
+            ui.text(what, foot.cut_left(w), 11.5, 400, c.faint);
+        }
+        let mut names: Vec<(String, usize)> = Vec::new();
+        names.push((tr("Recent").to_string(), RECENT_GROUP));
+        names.push((tr("All").to_string(), ALL_GROUP));
+        for (i, g) in emoji::groups().iter().enumerate() {
+            names.push((group_name(g), i));
+        }
+        // The groups wrap onto as many lines as the width needs.
+        let (width, row_h, row_gap) = (a.w, 26.0, 6.0);
+        let mut rows: Vec<Vec<(String, usize, f32)>> = Vec::new();
+        let (mut row, mut used) = (Vec::new(), 0.0f32);
+        for (name, idx) in names {
+            let w = ui.p.measure(&name, 11.5, 600) + 18.0;
+            if !row.is_empty() && used + w > width {
+                rows.push(std::mem::take(&mut row));
+                used = 0.0;
+            }
+            let w = w.min(width.max(1.0));
+            used += w + 4.0;
+            row.push((name, idx, w));
+        }
+        if !row.is_empty() {
+            rows.push(row);
+        }
+        let cat_h = rows.len() as f32 * row_h + rows.len().saturating_sub(1) as f32 * row_gap;
+        let mut cats = a.cut_top(cat_h);
+        a.cut_top(8.0);
+        for row in rows {
+            let mut strip = cats.cut_top(row_h);
+            cats.cut_top(row_gap);
+            for (name, idx, w) in row {
+                let on = st.emoji_group == idx;
+                let r = strip.cut_left(w.min(strip.w));
+                strip.cut_left(4.0);
+                if on {
+                    ui.plate(r, 10.0, c.track);
+                }
+                let s = ui.spot(r, &name, 10.0, Act::EmojiGroup(idx));
+                s.role = Role::Radio(on);
+                ui.center(&name, r, 11.5, if on { 700 } else { 500 }, if on { c.text } else { c.dim });
+            }
+        }
+        if list.is_empty() {
+            if !st.draft(Field::Emoji).trim().is_empty() {
+                return ui.empty(a, g::SEARCH, tr("Nothing found"), st.draft(Field::Emoji));
+            }
+            return ui.empty(a, g::STASH, tr("Nothing here yet"), tr("Emoji you use will appear here"));
+        }
+        ui.out.body = Some((a, list.len().div_ceil(EMOJI_COLS) as f32 * EMOJI_ROW));
+        return;
+    }
     let n = plural(st.clips.len() as u64, "item", "items");
     let w = ui.p.measure(&n, 11.5, 400) + 4.0;
     ui.right(&n, foot.cut_right(w), 11.5, 400, c.faint);
@@ -107,6 +231,7 @@ fn sort_name(s: Sort) -> &'static str {
         Sort::Pictures => tr("Pictures"),
         Sort::Texts => tr("Texts"),
         Sort::Files => tr("Files"),
+        Sort::Emoji => tr("Emoji"),
     }
 }
 /// How many of those in the list are kept for good; they come first.
@@ -117,6 +242,28 @@ fn pins(st: &State) -> usize {
 pub fn body(ui: &mut Ui) {
     let (st, c) = (ui.st, ui.c);
     let mut a = ui.p.area();
+    if emoji_mode(st) {
+        let list = emoji_list(st);
+        let at = st.emoji_at.min(list.len().saturating_sub(1));
+        for (n, row) in list.chunks(EMOJI_COLS).enumerate() {
+            let mut r = a.cut_top(EMOJI_ROW);
+            for (k, e) in row.iter().enumerate() {
+                let idx = n * EMOJI_COLS + k;
+                let cell = r.cut_left(r.w.min(a.w / EMOJI_COLS as f32));
+                let q = cell.inset(2.0, 2.0);
+                let on = idx == at;
+                if on {
+                    ui.out.ring = Some((q, 10.0));
+                }
+                let s = ui.spot(q, &e.glyph, 10.0, Act::Emoji(e.glyph.clone()));
+                s.role = Role::Radio(on);
+                if ui.p.sees(q) {
+                    ui.p.emoji(&e.glyph, q.center(28.0, 28.0), 24.0, c.text);
+                }
+            }
+        }
+        return;
+    }
     if grid(st) {
         for (n, row) in st.clips.chunks(COLS).enumerate() {
             for (k, (id, r)) in row.iter().zip(a.cut_top(CELL).columns(COLS, 10.0)).enumerate() {
@@ -468,4 +615,21 @@ pub fn shot(ui: &mut Ui) {
     foot.cut_right(4.0);
     ui.text(tr("Drag it anywhere"), rect(foot.x, foot.y + 3.0, foot.w, 19.0), 13.0, 600, c.text);
     ui.text(&about(i), rect(foot.x, foot.y + 21.0, foot.w, 16.0), 11.5, 400, c.dim);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn every_emoji_group_fits_the_panel() {
+        use crate::ui::tests::{screen, state, Easel};
+        let easel = Easel::new();
+        let mut st = state();
+        st.sort = Sort::Emoji;
+        let ctx = screen(1080.0);
+        let (w, h) = size(ctx);
+        let out = easel.draw(&st, ctx, (w, h), draw);
+        let groups = out.spots.iter().filter(|s| matches!(s.act, Act::EmojiGroup(_))).count();
+        assert_eq!(groups, 2 + emoji::groups().len(), "two tabs and every group of the catalogue");
+    }
 }

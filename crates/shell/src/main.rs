@@ -16,6 +16,7 @@ mod render;
 mod search;
 mod start;
 mod state;
+mod sticky;
 mod surface;
 mod take;
 mod ui;
@@ -68,6 +69,7 @@ fn main() {
         "--guard" => guard::detach(arg(1).parse().unwrap_or(0)),
         "--watch" => guard::watch(arg(1).parse().unwrap_or(0)),
         "--handover" => update::hand_over(arg(1).parse().unwrap_or(0), arg(2), &args[3.min(args.len())..]),
+        ardor_platform::route::HELPER => end_quietly(ardor_platform::route::help(arg(1), args.get(2).map(|s| s.as_str()))),
         "--restore" => guard::give_back(),
         "--quit" => {
             // Come back only when it is gone, so that whatever follows can start a new one.
@@ -85,6 +87,11 @@ fn main() {
             std::process::exit(2);
         }
     }
+}
+
+/// For a helper: whoever has started it sees that it failed.
+fn end_quietly(r: windows::core::Result<()>) {
+    std::process::exit(r.is_err() as i32)
 }
 
 fn run(trial: bool) {

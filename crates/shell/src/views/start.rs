@@ -1,7 +1,7 @@
 //! Start and search are one panel: typing turns the first into the second.
 use crate::state::*;
 use crate::ui::*;
-use ardor_core::applist::{self, Row};
+use ardor_core::applist::{self, Cell, Row};
 use ardor_core::config::{AppsAs, StartAt, StartSize};
 use ardor_core::i18n::tr;
 use ardor_core::start::Tile;
@@ -23,6 +23,8 @@ const LINE: f32 = 34.0;
 /// What stands above the recent files and all apps.
 const HEADING: f32 = 34.0;
 const FILE: f32 = 48.0;
+/// The header of a folder of all apps in the grid, and the gap under it.
+const APPS_FOLDER_HEAD: f32 = 44.0;
 /// All apps as a list: a letter, and an app or a folder.
 const LETTER: f32 = 30.0;
 const APP: f32 = 42.0;
@@ -49,7 +51,49 @@ fn listed(st: &State) -> Vec<&ardor_platform::apps::App> {
     let s = &st.cfg.search;
     st.apps.iter().filter(|a| s.all_apps && !a.uninstalls && !s.hidden.contains(&a.id)).collect()
 }
+/// The apps with the most screen time that are not among the pins above them anyway: one row.
+fn used(st: &State) -> Vec<&ardor_platform::apps::App> {
+    let s = &st.cfg.search;
+    if !s.most_used {
+        return vec![];
+    }
+    let pins = st.start_pins();
+    let apps = st.screen.most_used(st.today()).into_iter().filter(|id| !(s.pinned && pins.contains(id) || s.hidden.iter().any(|h| h == id)));
+    apps.filter_map(|id| st.apps.iter().find(|a| a.id == id && !a.uninstalls)).take(cols(st, false)).collect()
+}
 /// The same as a list.
+/// The tiles of the grid: in folders mode the same grouping as the list, else every app on its own.
+fn cells_of(st: &State, all: &[&ardor_platform::apps::App]) -> Vec<Cell> {
+    if st.cfg.search.apps_as == AppsAs::Grid && st.cfg.search.folders {
+        let apps: Vec<(&str, &str)> = all.iter().map(|a| (a.name.as_str(), a.folder.as_str())).collect();
+        applist::grid(&apps)
+    } else {
+        (0..all.len()).map(Cell::App).collect()
+    }
+}
+/// The places in `listed` of the apps in the folder with this name, grouped as in the list.
+/// This is also what a pinned folder of the Windows menu opens, in the list view too.
+fn folder_members(st: &State, name: &str) -> Option<Vec<usize>> {
+    if !st.cfg.search.folders {
+        return None;
+    }
+    let all = listed(st);
+    let apps: Vec<(&str, &str)> = all.iter().map(|a| (a.name.as_str(), a.folder.as_str())).collect();
+    applist::grid(&apps).into_iter().find_map(|c| match c {
+        Cell::Folder { name: n, apps } if n == name => Some(apps),
+        _ => None,
+    })
+}
+/// The ids of the apps in the folder with this name, for pinning it as it is now.
+pub fn folder_app_ids(st: &State, name: &str) -> Vec<String> {
+    let all = listed(st);
+    folder_members(st, name).map_or_else(Vec::new, |apps| apps.iter().map(|&i| all[i].id.clone()).collect())
+}
+/// The folder of all apps the grid is inside, with the places of its apps in `listed`.
+fn open_folder(st: &State) -> Option<(String, Vec<usize>)> {
+    let name = st.apps_folder.as_ref()?;
+    folder_members(st, name).map(|apps| (name.clone(), apps))
+}
 fn rows(st: &State) -> Vec<Row> {
     let apps: Vec<(&str, &str)> = listed(st).iter().map(|a| (a.name.as_str(), if st.cfg.search.folders { a.folder.as_str() } else { "" })).collect();
     applist::rows(&apps, &st.open_folders)
@@ -63,9 +107,24 @@ fn row_height(r: &Row) -> f32 {
 }
 /// The letters all apps begin with, and how far down each of them is.
 pub fn letters(st: &State) -> Vec<(char, f32)> {
-    let mut y = pins_height(st, usize::MAX) + files_height(st) + HEADING;
+    if let Some((_, apps)) = open_folder(st) {
+        let all = listed(st);
+        return applist::letters(apps.iter().map(|&i| all[i].name.as_str())).into_iter().map(|(l, i)| (l, APPS_FOLDER_HEAD + (i / cols(st, false)) as f32 * TILE)).collect();
+    }
+    if st.cfg.search.apps_as == AppsAs::Grid && st.cfg.search.recent_first {
+        return vec![];
+    }
+    let mut y = pins_height(st, usize::MAX) + used_height(st) + files_height(st) + HEADING;
     match st.cfg.search.apps_as {
-        AppsAs::Grid => applist::letters(listed(st).iter().map(|a| a.name.as_str())).into_iter().map(|(l, i)| (l, y + (i / cols(st, false)) as f32 * TILE)).collect(),
+        AppsAs::Grid => {
+            let all = listed(st);
+            let cells = cells_of(st, &all);
+            let names = cells.iter().map(|c| match c {
+                Cell::Folder { name, .. } => name.as_str(),
+                Cell::App(at) => all[*at].name.as_str(),
+            });
+            applist::letters(names).into_iter().map(|(l, i)| (l, y + (i / cols(st, false)) as f32 * TILE)).collect()
+        }
         AppsAs::List => {
             let mut out = vec![];
             for r in rows(st) {
@@ -90,6 +149,13 @@ fn pins_height(st: &State, most: usize) -> f32 {
     let count = st.cfg.bar.start_pins.as_ref().map_or_else(|| st.pins().len(), |p| p.0.len());
     HEADER + count.div_ceil(cols(st, false)).clamp(1, most) as f32 * TILE
 }
+fn used_height(st: &State) -> f32 {
+    if used(st).is_empty() {
+        0.0
+    } else {
+        HEADING + TILE
+    }
+}
 fn files_height(st: &State) -> f32 {
     match recent(st) {
         0 => 0.0,
@@ -97,17 +163,20 @@ fn files_height(st: &State) -> f32 {
     }
 }
 fn list_height(st: &State) -> f32 {
+    if let Some((_, apps)) = open_folder(st) {
+        return APPS_FOLDER_HEAD + apps.len().div_ceil(cols(st, false)).max(1) as f32 * TILE;
+    }
     let apps = match st.cfg.search.apps_as {
         _ if listed(st).is_empty() => 0.0,
-        AppsAs::Grid => HEADING + listed(st).len().div_ceil(cols(st, false)) as f32 * TILE,
+        AppsAs::Grid => HEADING + cells_of(st, &listed(st)).len().div_ceil(cols(st, false)) as f32 * TILE,
         AppsAs::List => HEADING + rows(st).iter().map(row_height).sum::<f32>(),
     };
-    pins_height(st, usize::MAX) + files_height(st) + apps
+    pins_height(st, usize::MAX) + used_height(st) + files_height(st) + apps
 }
 /// The first rows of pins, the recent files, and enough of all apps to see that there is more below.
 fn shown_height(st: &State) -> f32 {
     let (_, pins, apps) = shape(st);
-    pins_height(st, pins) + files_height(st) + if listed(st).is_empty() { 0.0 } else { HEADING + apps * TILE }
+    pins_height(st, pins) + used_height(st) + files_height(st) + if listed(st).is_empty() { 0.0 } else { HEADING + apps * TILE }
 }
 
 pub fn size(st: &State, ctx: Ctx) -> (f32, f32) {
@@ -301,7 +370,7 @@ fn grid(ui: &mut Ui, a: &mut Rect, folder: Option<u32>) {
                 Tile::Folder(id) => {
                     let Some(f) = st.cfg.bar.start_pins.as_ref().and_then(|p| p.folder(*id)) else { continue };
                     let s = ui.spot(q, &f.name, 16.0, act);
-                    s.alt = Act::Open(What::Menu(Menu::StartFolder(*id)));
+                    s.alt = Act::Open(What::Menu(if f.windows { Menu::AppsFolder(f.name.clone()) } else { Menu::StartFolder(*id) }));
                     s.detail = tr("Folder").into();
                     s.tip = Some(f.name.clone());
                 }
@@ -316,15 +385,45 @@ fn grid(ui: &mut Ui, a: &mut Rect, folder: Option<u32>) {
     }
 }
 
+/// Inside a folder of all apps: back and its name over the same tiles as outside.
+fn apps_folder_body(ui: &mut Ui, mut a: Rect) {
+    let (st, c) = (ui.st, ui.c);
+    let Some((name, apps)) = open_folder(st) else { return };
+    let all = listed(st);
+    let mut head = a.cut_top(36.0);
+    ui.icon_button(head.cut_left(34.0).center(32.0, 32.0), g::BACK, tr("Back"), Act::AppFolderBack);
+    head.cut_left(8.0);
+    ui.text(&name, head, 15.0, 600, c.text);
+    a.cut_top(APPS_FOLDER_HEAD - 36.0);
+    let cols = cols(st, false);
+    for row in apps.chunks(cols) {
+        for (&at, r) in row.iter().zip(a.cut_top(TILE).columns(cols, 0.0)) {
+            let app = all[at];
+            let q = r.inset(4.0, 3.0);
+            ui.spot(q, &app.name, 16.0, Act::Launch(app.id.clone())).alt = Act::Open(What::Menu(Menu::StartApp(app.id.clone())));
+            app_icon(ui, tile_icon(q), &app.id);
+            tile_name(ui, r, &app.name);
+        }
+    }
+}
+
 pub fn body(ui: &mut Ui) {
     let (st, c) = (ui.st, ui.c);
     let mut a = ui.p.area();
+    if st.apps_folder.is_some() && open_folder(st).is_some() {
+        return apps_folder_body(ui, a);
+    }
     if searching(st) {
         return result_rows(ui, a);
     }
     if st.cfg.search.pinned {
         ui.text(tr("Pinned"), a.cut_top(HEADER).inset(6.0, 0.0), 13.0, 600, c.dim);
         grid(ui, &mut a, None);
+    }
+    let used = used(st);
+    if !used.is_empty() {
+        ui.text(tr("Most used"), a.cut_top(HEADING).inset(6.0, 0.0), 13.0, 600, c.dim);
+        app_grid(ui, &mut a, &used);
     }
     if recent(st) > 0 {
         ui.text(tr("Recent"), a.cut_top(HEADING).inset(6.0, 0.0), 13.0, 600, c.dim);
@@ -340,20 +439,63 @@ pub fn body(ui: &mut Ui) {
         }
     }
     // The list takes a moment after the start.
-    if listed(st).is_empty() {
+    let mut apps = listed(st);
+    if apps.is_empty() {
         return;
     }
     let mut top = a.cut_top(HEADING).inset(6.0, 0.0);
-    let w = ui.p.measure(AZ, 12.0, 600) + 20.0;
-    let az = top.cut_right(w).center(w, 24.0);
-    ui.spot(az, tr("Go to a letter"), 9.0, Act::Open(What::Menu(Menu::Letters))).tip = Some(tr("Go to a letter").into());
-    ui.center(AZ, az, 12.0, 600, c.dim);
+    let grid = st.cfg.search.apps_as == AppsAs::Grid;
+    let recent = grid && st.cfg.search.recent_first;
+    if grid {
+        let order = |on| Act::Set(std::rc::Rc::new(move |c| c.search.recent_first = on));
+        let choices = [(tr("By name").into(), !recent, order(false)), (tr("Recent").into(), recent, order(true))];
+        let width = [tr("By name"), tr("Recent")].iter().map(|s| ui.p.measure(s, 12.5, 600) + 26.0).sum::<f32>();
+        ui.segments(top.cut_right(width.min(top.w * 0.65)).inset(0.0, 2.0), &choices);
+        if recent {
+            st.screen.by_last_use(&mut apps, |a| &a.id);
+        }
+    }
+    if !recent {
+        let w = ui.p.measure(AZ, 12.0, 600) + 20.0;
+        let az = top.cut_right(w).center(w, 24.0);
+        ui.spot(az, tr("Go to a letter"), 9.0, Act::Open(What::Menu(Menu::Letters))).tip = Some(tr("Go to a letter").into());
+        ui.center(AZ, az, 12.0, 600, c.dim);
+    }
     ui.text(tr("All apps"), top, 13.0, 600, c.dim);
     if st.cfg.search.apps_as == AppsAs::List {
         return list(ui, a);
     }
+    let all = apps;
     let cols = cols(st, false);
-    for row in listed(st).chunks(cols) {
+    for row in cells_of(st, &all).chunks(cols) {
+        for (cell, r) in row.iter().zip(a.cut_top(TILE).columns(cols, 0.0)) {
+            let q = r.inset(4.0, 3.0);
+            match cell {
+                Cell::App(at) => {
+                    let app = all[*at];
+                    let s = ui.spot(q, &app.name, 16.0, Act::Launch(app.id.clone()));
+                    s.alt = Act::Open(What::Menu(Menu::StartApp(app.id.clone())));
+                    s.tip = Some(app.name.clone());
+                    app_icon(ui, tile_icon(q), &app.id);
+                    tile_name(ui, r, &app.name);
+                }
+                Cell::Folder { name, apps } => {
+                    let s = ui.spot(q, name, 16.0, Act::AppFolder(name.clone()));
+                    s.alt = Act::Open(What::Menu(Menu::AppsFolder(name.clone())));
+                    s.detail = tr("Folder").into();
+                    s.tip = Some(name.clone());
+                    folder_icon(ui, tile_icon(q), apps.iter().map(|&i| all[i].id.as_str()));
+                    tile_name(ui, r, name);
+                }
+            }
+        }
+    }
+}
+
+/// Apps next to each other, in as many rows as it takes.
+fn app_grid(ui: &mut Ui, a: &mut Rect, all: &[&ardor_platform::apps::App]) {
+    let cols = cols(ui.st, false);
+    for row in all.chunks(cols) {
         for (app, r) in row.iter().zip(a.cut_top(TILE).columns(cols, 0.0)) {
             let q = r.inset(4.0, 3.0);
             let s = ui.spot(q, &app.name, 16.0, Act::Launch(app.id.clone()));
@@ -531,6 +673,11 @@ mod tests {
         st.apps = ["Alpha", "Beta", "Bravo", "Calc", "Delta", "Echo", "Fax", "Golf"].map(|n| ardor_platform::apps::App { id: n.into(), name: n.into(), ..Default::default() }).into();
         let top = pins_height(&st, usize::MAX) + HEADING;
         assert_eq!(letters(&st).iter().find(|l| l.0 == 'G'), Some(&('G', top + TILE)));
+        st.cfg.search.recent_first = true;
+        assert!(letters(&st).is_empty());
+        st.cfg.search.recent_first = false;
+        assert_eq!(letters(&st).last(), Some(&('G', top + TILE)));
+        st.cfg.search.recent_first = true;
         st.cfg.search.apps_as = AppsAs::List;
         assert_eq!(letters(&st)[1], ('B', top + LETTER + APP));
         assert_eq!(list_height(&st), top + 7.0 * LETTER + 8.0 * APP);
@@ -540,6 +687,47 @@ mod tests {
         assert_eq!(listed(&st).len(), 6);
         (st.cfg.search.pinned, st.cfg.search.all_apps) = (false, false);
         assert_eq!(list_height(&st), 0.0);
+    }
+    #[test]
+    fn the_most_used_apps_are_one_row_without_what_is_pinned_or_hidden() {
+        let mut st = state(Config::default());
+        st.apps = (0..9).map(|i| ardor_platform::apps::App { id: i.to_string(), name: i.to_string(), ..Default::default() }).collect();
+        st.taskbar_pins = vec!["1".into()];
+        st.cfg.search.hidden = vec!["2".into()];
+        let day = st.today();
+        for i in 0..9 {
+            st.screen.add(day, &i.to_string(), 90 - i);
+        }
+        st.screen.add(day, "gone", 999);
+        let ids = |st: &State| used(st).iter().map(|a| a.id.clone()).collect::<String>();
+        assert_eq!(ids(&st), "");
+        let (before, first) = (list_height(&st), letters(&st)[0].1);
+        st.cfg.search.most_used = true;
+        assert_eq!(ids(&st), "034567");
+        assert_eq!((list_height(&st), letters(&st)[0].1), (before + HEADING + TILE, first + HEADING + TILE));
+        // Without the pins above them, these are the only place for a pinned app.
+        st.cfg.search.pinned = false;
+        assert_eq!(ids(&st), "013456");
+    }
+
+    #[test]
+    fn the_grid_groups_apps_as_the_list_does() {
+        let mut st = state(Config::default());
+        let app = |name: &str, folder: &str| ardor_platform::apps::App { id: name.into(), name: name.into(), folder: folder.into(), ..Default::default() };
+        st.apps = vec![app("Delta", "Tools"), app("Alpha", "Tools"), app("Calc", ""), app("Beta", "tools"), app("Echo", "Solo")];
+        (st.cfg.search.pinned, st.cfg.search.recent, st.cfg.search.folders) = (false, false, true);
+        let all = listed(&st);
+        assert_eq!(cells_of(&st, &all), [Cell::App(2), Cell::App(4), Cell::Folder { name: "Tools".into(), apps: vec![1, 3, 0] }], "a folder of one stays a plain app tile");
+        let top = HEADING;
+        assert_eq!(letters(&st), [('C', top), ('E', top), ('T', top)]);
+        assert_eq!(list_height(&st), HEADING + TILE);
+        st.apps_folder = Some("Tools".into());
+        assert_eq!(open_folder(&st), Some(("Tools".into(), vec![1, 3, 0])));
+        assert_eq!(list_height(&st), APPS_FOLDER_HEAD + TILE);
+        assert_eq!(letters(&st)[2], ('D', APPS_FOLDER_HEAD));
+        assert_eq!(folder_app_ids(&st, "Tools"), ["Alpha", "Beta", "Delta"], "pinning takes the apps as they are shown in the folder");
+        st.cfg.search.folders = false;
+        assert_eq!(open_folder(&st), None, "without folders there is no folder to be inside");
     }
 
     #[test]

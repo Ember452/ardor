@@ -37,6 +37,11 @@ notification, a volume change, a microphone or camera in use, a login code to co
   minutes before one, and when it is a video call, a click joins it. The days of a second calendar can stand below those of the
   month: the Persian, Islamic or Hebrew one, or the lunar one of China, Vietnam or Korea. The first three can also count the months.
 
+Right-click the bar and choose *Focus mode*, or use the focus button in the home panel. The pill keeps the timer and stays quiet
+during focus. Under *Settings > Home panel > Focus mode*, choose which islands and app buttons to show, whether to reduce
+motion, and whether an active focus timer should apply these choices automatically. Login codes and timer alerts can still
+appear. Urgent agent alerts can be allowed separately. The usual bar returns when focus mode ends.
+
 **What you copied** opens with <kbd>Win</kbd>+<kbd>V</kbd>: texts, links, colours, files, and pictures you can actually see.
 Type to search, arrows to choose, and <kbd>Enter</kbd> puts it right where you were typing. What you use often can be kept for good.
 The text in a picture can be copied, and a link becomes a QR code for your phone. How many things stay, and for how long, is up to you.
@@ -70,7 +75,8 @@ permission, and a click opens that thread. Sessions of GitHub Copilot, in its ap
 under *Notifications*.
 
 **Quick settings** hold Wi-Fi, Bluetooth with the batteries of your devices, sound output, a volume for every app, brightness
-(external monitors too), power mode, colour picker, night light, and the icons other programs keep in the notification area.
+(external monitors too), power mode, colour picker, night light, switches for the magnifier, Narrator, live captions and other aids of
+Windows, and the icons other programs keep in the notification area.
 The tiles can be chosen and put in order under *Settings → Quick settings*, where more of them wait: dark mode, airplane mode,
 hotspot, VPN, battery saver, muting the microphones, and what a second screen shows, as with <kbd>Win</kbd>+<kbd>P</kbd>.
 While a USB stick, a card or an external disk is plugged in, it has a line there to open or eject it.
@@ -122,11 +128,22 @@ Turn on *Settings → Bar → Floating panels* to open Start, search, quick sett
 If the bar is at the top, panels open below it. Turn the switch off to let the islands expand again.
 
 To show the bar on the main monitor alone, turn off *Settings → Bar → On every screen*. With a bar on every screen, *Open apps* below it chooses
-whether each shows all open apps or only those with a window on that screen. With several monitors, *Settings for* at the top of the pages *Bar*
-and *Islands* chooses one of them: whether it has a bar, when that hides, and which islands are left out there.
+whether each shows all open apps or only those with a window on that screen. With several monitors, select one under *Settings for* on the *Bar*
+or *Islands* page to choose whether it has a bar, when it hides and which islands appear.
+
+Where a bar shows only the apps of its screen, it has pins of its own: *Pin to the bar* pins an app to the bar whose menu it is, or to that of the
+screen Start is on, and so does dropping a program there. Drag an app from one bar to the other to move it there, or choose *Move to screen…* in its
+menu. The order of apps that are on several bars is the same on all of them.
+
+In *Settings → Bar*, choose a monitor and set *Place on the screen* to **Bottom**, **Top**, **Left** or **Right**.
+For example, keep the main bar at the bottom and put the second one on the left. **Automatic** follows the position under *All screens*.
+With just one monitor connected, Ardor uses the shared position and remembers individual choices for when the other screens return.
 
 Turn on *Settings → Islands → Show desktop* for a button in the corner that works like <kbd>Win</kbd>+<kbd>D</kbd>.
 Click it to show the desktop and click again to bring your windows back. Drag it along the bar to move it.
+
+A Task View button sits beside the apps by default: click it to open Windows Task View, or right click it for the virtual desktops menu.
+It can be moved or switched off under *Settings → Islands → Task View*, and the layout *As in Windows* moves it to the left end.
 
 *Settings → Islands → Virtual desktops* shows them as dots or numbers. Click one to go there, or the one you are on for Task View. The wheel
 goes to the next, and a right click opens a menu to add or close one.
@@ -140,6 +157,9 @@ apps are running. Drag them to change their order or to take one off the bar, an
 select the count to see the rest in quick settings. If a click on an app that only runs in the notification area starts a second one, choose
 *Open by its tray icon* in its menu on the bar. Switch on *An arrow for the other tray icons* there to open all that are not pinned
 in a small panel at the bar instead.
+
+Some icons say something worth reading all the time, such as the next event in Notion Calendar. The button with the letters beside a pinned
+one, under *Settings → Islands → Tray icons*, puts that text next to it on the bar.
 
 If a message shows twice, as a banner of Windows and in the pill, choose one of them under *Settings → Notifications*. To keep the pill,
 switch on *Hide the banners of Windows*. To keep the banners, set *Show new ones* to *Off*. If you turn off the banners of an app in Windows itself,

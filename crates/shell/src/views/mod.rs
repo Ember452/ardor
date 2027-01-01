@@ -6,6 +6,7 @@ pub mod home;
 pub mod marks;
 pub mod menu;
 pub mod note;
+pub mod players;
 pub mod quick;
 pub mod settings;
 pub mod start;
@@ -72,6 +73,7 @@ pub fn title(st: &State, w: &What) -> String {
         What::Update => tr("New version").into(),
         What::Quick(_) => tr("Quick settings").into(),
         What::Weather => tr("Weather").into(),
+        What::Players => tr("Music").into(),
         What::Windows(id) => st.app_name(id),
         What::Carried(w) => st.wins.iter().find(|x| x.hwnd == *w).map_or(String::new(), |x| x.title.clone()),
         What::Settings(_) => tr("Settings").into(),
@@ -82,6 +84,7 @@ pub fn title(st: &State, w: &What) -> String {
         What::Menu(Menu::Reset(p)) => settings::reset(*p).0.into(),
         What::Menu(Menu::Keyboard) => tr("Keyboard language").into(),
         What::Menu(Menu::Desktops) => tr("Virtual desktops").into(),
+        What::Menu(Menu::Stickies) => tr("Sticky notes").into(),
         What::Menu(_) => tr("Menu").into(),
         What::Tip(t) => t.clone(),
         What::Note => tr("Notifications").into(),
@@ -97,7 +100,9 @@ pub fn topics(w: &What) -> u32 {
         What::Island(I::Pill) => PILL | MEDIA | TIMER | NOTES | ICONS | AGENDA | CLOCK | SOUND | LISTS | KEYBOARD | WEATHER,
         What::Island(I::Status) => CLOCK | SECOND | NET | SOUND | POWER | WEATHER | PRIVACY | KEYBOARD,
         What::Island(I::Tray) | What::Widget(I::Tray) => TRAY | ICONS,
-        What::Island(I::ShowDesktop) => 0,
+        What::Island(I::ShowDesktop | I::Switcher) => 0,
+        What::Island(I::TaskView) => 0,
+        What::Island(I::StickyNotes) => 0,
         What::Island(I::Desktops) => APPS,
         What::Island(I::Apps) | What::Widget(I::Apps) => APPS | ICONS,
         What::BarFolder(_) => APPS | ICONS | EDIT | VIEW,
@@ -111,6 +116,8 @@ pub fn topics(w: &What) -> u32 {
         What::Island(I::Github) | What::Widget(I::Github) => GITHUB,
         What::Island(I::ScreenTime) | What::Widget(I::ScreenTime) => SCREEN | ICONS | VIEW,
         What::Island(I::Wallpaper) | What::Widget(I::Wallpaper) => WALL | ICONS,
+        What::Island(I::Notifications) => NOTES,
+        What::Widget(I::Notifications) => NOTES | ICONS | CLOCK | VIEW,
         What::Widget(_) => VIEW,
         What::Home => MEDIA | SOUND | TIMER | NOTES | ICONS | AGENDA | CLOCK | LISTS | EDIT | VIEW | UPDATE,
         What::Player => MEDIA | SOUND | ICONS | VIEW,
@@ -123,6 +130,7 @@ pub fn topics(w: &What) -> u32 {
         What::Switcher => VIEW | ICONS | EDIT,
         What::Quick(_) => SOUND | NET | POWER | PRIVACY | TRAY | ICONS | VIEW | EDIT | TIMER,
         What::Weather => WEATHER | VIEW,
+        What::Players => MEDIA | ICONS,
         What::Windows(_) => APPS | ICONS | PLAYERS | MEDIA,
         What::Carried(_) => APPS | ICONS,
         What::Menu(Menu::Keyboard) => VIEW | KEYBOARD,
@@ -131,6 +139,7 @@ pub fn topics(w: &What) -> u32 {
         What::Tip(_) => 0,
         What::Note => NOTES | ICONS,
         What::Level => PILL | SOUND | POWER | ICONS,
+        What::Settings(Page::Focus) => VIEW | EDIT | ICONS | UPDATE | APPS,
         What::Settings(_) | What::Welcome(_) => VIEW | EDIT | ICONS | UPDATE | PLAYERS,
     }
 }
@@ -200,7 +209,7 @@ pub fn key(st: &State, w: &What, monitor: isize) -> Key {
         What::Player => ("player".into(), (st.tab == Tab::Lyrics).to_string()),
         What::Clips => (format!("clips{}", st.peek), format!("{:?}", st.sort)),
         // The results are another list, and the panel changes size: a page change.
-        What::Start => (format!("start{}", st.draft(Field::Search).trim().is_empty()), String::new()),
+        What::Start => (format!("start{}", st.draft(Field::Search).trim().is_empty()), st.apps_folder.clone().unwrap_or_default()),
         What::Update => (format!("update{:?}", std::mem::discriminant(&st.update.stage)), String::new()),
         What::Settings(_) if settings::finding(st) => ("settings".into(), "find".into()),
         What::Settings(p) => ("settings".into(), format!("{p:?}")),
@@ -216,6 +225,7 @@ pub fn size(st: &State, sh: &Shared, ctx: Ctx, w: &What) -> (f32, f32) {
         What::Island(i) => bar::size(st, sh, ctx, *i),
         What::Home => home::size(st, ctx),
         What::Player => home::player_size(st),
+        What::Players => players::size(st),
         What::Calendar => home::month_size(st, ctx),
         What::Start => start::size(st, ctx),
         What::StartFolder(_) => start::folder_size(st, ctx),
@@ -253,7 +263,7 @@ pub fn radius(st: &State, what: &What, (w, h): (f32, f32)) -> f32 {
         What::Menu(_) | What::Widget(ardor_core::config::Island::Tray) => 18.0,
         What::Carried(_) => 15.0,
         What::Tip(_) => 11.0,
-        What::Widget(_) | What::BarFolder(_) | What::Weather | What::Calendar | What::Windows(_) | What::Note => 24.0,
+        What::Widget(_) | What::BarFolder(_) | What::Weather | What::Calendar | What::Windows(_) | What::Players | What::Note => 24.0,
         _ => 28.0,
     };
     round * st.cfg.look.corners / 100.0
@@ -264,6 +274,7 @@ pub fn draw(ui: &mut Ui, w: &What) {
         What::Island(i) => bar::draw(ui, *i),
         What::Home => home::draw(ui),
         What::Player => home::draw_player(ui),
+        What::Players => players::draw(ui),
         What::Calendar => home::month(ui),
         What::Start => start::draw(ui),
         What::StartFolder(_) => start::folder(ui),
@@ -366,5 +377,43 @@ mod tests {
         assert_eq!((change(&plain, &words), change(&words, &pill(&st, 1))), (Change::Content, Change::Content));
         st.track.as_mut().unwrap().position = 1.5;
         assert_eq!(change(&words, &pill(&st, 2)), Change::InPlace);
+    }
+
+    #[test]
+    fn notifications_island_topics_and_sizes() {
+        use ardor_core::config::{Edge, Island};
+        let sh = ardor_compose::Gfx::fonts().unwrap();
+        let look = ardor_platform::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, language: "en", accent: None };
+        let mut st = State::new(Default::default(), look);
+        let ctx = Ctx { apps: 0, monitor: 0, w: 1920.0, h: 1080.0 };
+
+        assert_eq!(topics(&What::Island(Island::Notifications)), topic::NOTES);
+        assert_eq!(topics(&What::Widget(Island::Notifications)), topic::NOTES | topic::ICONS | topic::CLOCK | topic::VIEW);
+
+        let (hw, hh) = bar::size(&st, &sh, ctx, Island::Notifications);
+        assert!(hw > 0.0 && hh == bar::H);
+
+        st.cfg.bar.edge = Edge::Left;
+        let (uw, uh) = bar::size(&st, &sh, ctx, Island::Notifications);
+        assert!(uw == bar::H && uh > 0.0);
+        st.cfg.bar.edge = Edge::Bottom;
+
+        let empty = widgets::size(&st, ctx, &What::Widget(Island::Notifications));
+        let note = |id: u32, aumid: &str| ardor_platform::notify::Note {
+            id,
+            app: aumid.into(),
+            aumid: aumid.into(),
+            title: "Title".into(),
+            body: "Body".into(),
+            at: 0,
+            face: None,
+            click: None,
+            source: None,
+            tray: None,
+            asks: false,
+        };
+        st.notes = vec![note(1, "AppA"), note(2, "AppB"), note(3, "AppC"), note(4, "AppD")];
+        let full = widgets::size(&st, ctx, &What::Widget(Island::Notifications));
+        assert!(empty.0 == 400.0 && full.0 == 400.0 && full.1 > empty.1);
     }
 }

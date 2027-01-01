@@ -35,6 +35,8 @@ pub struct App {
     pub place: String,
     /// The folder it is in, in the Start menu of Windows. Only found out when asked for.
     pub folder: String,
+    /// Where that folder is on disk, when it is known for certain.
+    pub folder_path: String,
     pub remove: Remove,
     /// It only takes a program off the computer.
     pub uninstalls: bool,
@@ -130,12 +132,12 @@ fn new_ones(known: &[(App, bool)], found: Vec<(App, bool)>) -> Vec<(App, bool)> 
 }
 
 /// The shortcuts below a folder: their names, and the folders in it if they are in one.
-fn filed(root: &Path, skip: &[PathBuf]) -> Vec<(String, Option<String>)> {
+fn filed(root: &Path, skip: &[PathBuf]) -> Vec<(String, Option<(String, String)>)> {
     // As Windows shows it, which can be in another language than on the disk.
     fn shown(i: &IShellItem) -> Option<String> {
         unsafe { i.GetDisplayName(SIGDN_NORMALDISPLAY) }.map(take).ok()
     }
-    fn walk(at: &Path, parent: &IShellItem, folder: Option<&str>, depth: u32, skip: &[PathBuf], out: &mut Vec<(String, Option<String>)>) {
+    fn walk(at: &Path, parent: &IShellItem, folder: Option<(&str, &Path)>, depth: u32, skip: &[PathBuf], out: &mut Vec<(String, Option<(String, String)>)>) {
         for f in std::fs::read_dir(at).into_iter().flatten().flatten() {
             let p = f.path();
             // Windows takes some milliseconds to find its way through a whole path, and next to none from the folder.
@@ -144,11 +146,12 @@ fn filed(root: &Path, skip: &[PathBuf]) -> Vec<(String, Option<String>)> {
                 if depth < 5 && !skip.contains(&p) {
                     let Some(i) = here() else { continue };
                     // Windows shows one level: what is in a folder of a folder is in the first one.
-                    let name = folder.map(str::to_string).or_else(|| shown(&i));
-                    walk(&p, &i, name.as_deref(), depth + 1, skip, out);
+                    let name = folder.map(|(name, _)| name.to_string()).or_else(|| shown(&i));
+                    let inside = name.as_deref().map(|name| (name, p.as_path()));
+                    walk(&p, &i, inside, depth + 1, skip, out);
                 }
             } else if p.extension().is_some_and(|e| ["lnk", "url", "appref-ms"].iter().any(|x| e.eq_ignore_ascii_case(x))) {
-                out.extend(here().and_then(|i| shown(&i)).map(|n| (n, folder.map(str::to_string))));
+                out.extend(here().and_then(|i| shown(&i)).map(|n| (n, folder.map(|(name, at)| (name.to_string(), at.to_string_lossy().into_owned())))));
             }
         }
     }
@@ -162,9 +165,11 @@ fn filed(root: &Path, skip: &[PathBuf]) -> Vec<(String, Option<String>)> {
 pub fn sort_into_folders(apps: &mut [App]) {
     // What starts with Windows is not in its list.
     let skip: Vec<PathBuf> = [&FOLDERID_Startup, &FOLDERID_CommonStartup].into_iter().filter_map(known_dir).collect();
-    let homes = ardor_core::applist::homes([&FOLDERID_CommonPrograms, &FOLDERID_Programs].into_iter().filter_map(known_dir).flat_map(|root| filed(&root, &skip)).collect());
+    let (homes, places) = ardor_core::applist::homes([&FOLDERID_CommonPrograms, &FOLDERID_Programs].into_iter().filter_map(known_dir).flat_map(|root| filed(&root, &skip)).collect());
     for a in apps.iter_mut().filter(|a| !a.id.contains('!')) {
-        a.folder = homes.get(&a.name.to_lowercase()).cloned().unwrap_or_default();
+        let key = a.name.to_lowercase();
+        a.folder = homes.get(&key).cloned().unwrap_or_default();
+        a.folder_path = places.get(&key).cloned().unwrap_or_default();
     }
 }
 
@@ -1102,8 +1107,11 @@ mod tests {
         let mut all = filed(&dir, &[dir.join("Startup")]);
         all.sort();
         let _ = std::fs::remove_dir_all(&dir);
-        let of = |name: &str, folder: Option<&str>| (name.to_string(), folder.map(String::from));
-        assert_eq!(all, [of("Gra", Some("Zażółć")), of("One", Some("Tools")), of("Top", None), of("Two & 3", Some("Tools"))]);
+        let of = |name: &str, folder: Option<(&str, &str)>| {
+            let at = folder.map(|(_, at)| dir.join(at).to_string_lossy().into_owned());
+            (name.to_string(), folder.map(|(f, _)| (f.to_string(), at.unwrap())))
+        };
+        assert_eq!(all, [of("Gra", Some(("Zażółć", "Zażółć"))), of("One", Some(("Tools", "Tools"))), of("Top", None), of("Two & 3", Some(("Tools", r"Tools\More")))]);
     }
     #[test]
     fn the_picture_without_a_plate() {

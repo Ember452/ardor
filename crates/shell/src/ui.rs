@@ -31,6 +31,7 @@ pub mod g {
     pub const BELL: char = '\u{EA8F}';
     pub const CALENDAR: char = '\u{E787}';
     pub const ADD: char = '\u{E710}';
+    pub const STICKY: char = '\u{E70B}';
     pub const DOWNLOAD: char = '\u{E896}';
     pub const DELETE: char = '\u{E74D}';
     pub const PIN: char = '\u{E718}';
@@ -100,10 +101,16 @@ pub mod g {
     pub const CAST: char = '\u{EC15}';
     pub const PICKER: char = '\u{EF3C}';
     pub const ACCESS: char = '\u{E776}';
+    pub const ZOOM: char = '\u{E71E}';
+    pub const COLOUR: char = '\u{E790}';
+    pub const CAPTIONS: char = '\u{E7F0}';
+    pub const SHIFT: char = '\u{E752}';
     pub const EDIT: char = '\u{E70F}';
     pub const QR: char = '\u{ED14}';
     pub const KEY: char = '\u{E8D7}';
     pub const STOP: char = '\u{E71A}';
+    pub const EXPAND: char = '\u{E740}';
+    pub const SHRINK: char = '\u{E73F}';
     pub const BATTERY: [char; 11] = ['\u{E850}', '\u{E851}', '\u{E852}', '\u{E853}', '\u{E854}', '\u{E855}', '\u{E856}', '\u{E857}', '\u{E858}', '\u{E859}', '\u{E83F}'];
     pub const SAVER: [char; 11] = ['\u{E863}', '\u{E864}', '\u{E865}', '\u{E866}', '\u{E867}', '\u{E868}', '\u{E869}', '\u{E86A}', '\u{E86B}', '\u{EA94}', '\u{EA95}'];
     pub const CHARGING: [char; 11] = ['\u{E85A}', '\u{E85B}', '\u{E85C}', '\u{E85D}', '\u{E85E}', '\u{E85F}', '\u{E860}', '\u{E861}', '\u{E862}', '\u{E83E}', '\u{EA93}'];
@@ -139,6 +146,8 @@ pub struct Spot {
     pub tip: Option<String>,
     /// Can be dragged along the bar.
     pub drag: Option<String>,
+    /// The pin key of the tray icon this belongs to.
+    pub tray: Option<String>,
     /// Something of the stash that can be dragged into other programs.
     pub take: Option<u64>,
     /// The sprite that gives way when this is pressed.
@@ -382,6 +391,7 @@ impl<'a, 'p> Ui<'a, 'p> {
             value: 0.0,
             tip: None,
             drag: None,
+            tray: None,
             take: None,
             pic: None,
         });

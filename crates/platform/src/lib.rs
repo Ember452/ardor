@@ -3,6 +3,7 @@
 //! Slow or blocking calls run on worker threads and report back through a `Post` closure.
 //! Nothing here knows about the interface.
 pub mod agents;
+pub mod aids;
 pub mod apps;
 pub mod ask;
 mod atk;
@@ -33,6 +34,7 @@ pub mod opencode;
 pub mod place;
 pub mod power;
 pub mod privacy;
+pub mod route;
 mod shared;
 pub mod sqlite;
 pub mod stats;
@@ -43,6 +45,7 @@ pub mod vault;
 pub mod vpn;
 pub mod wallpaper;
 pub mod web;
+pub mod wheel;
 pub mod wins;
 
 use std::sync::Arc;

@@ -44,6 +44,9 @@ What differs between screens is in `bar.screens`, by the path of the device (`ut
 change with a restart. Only the difference is kept, so whatever is set for all of them still reaches every screen. A screen
 on its own follows the settings for all, and when none of those connected should have a bar, the main one has it.
 
+Pins go by the same path, in `bar.screen_pins`, as they stay when settings start over. `bar.pins` are those of the main screen, whichever that is,
+and of all of them while every bar shows every app. `State::order` is one for all bars: what is pinned anywhere is in it, and each bar takes out its own.
+
 ## Glass
 
 A `Glass` is a backdrop, a tint, a rim, a shadow and content. All of them are tied by expressions to **five numbers in one property
@@ -225,6 +228,14 @@ checks the receiver every minute and retries after 15 seconds if the mouse did n
 one Windows runs from. It is read when a letter comes or goes and when the quick settings open; no rights are needed. Ejecting asks the device
 manager of Windows for the whole device with all its letters. A card in a reader is locked and dismounted instead, or the reader would be gone with it.
 Windows refuses while a file is open, and the pill passes that on.
+
+## Magnifier, Narrator and the like
+
+Most of the switches behind the accessibility tile stand for programs of Windows (`core/aids.rs`). They may reach every window, so Windows
+lets nobody close them from outside. They are started like any program and ended with their shortcut (`platform/aids.rs`), which is pressed
+only after a look whether the program still runs, because most of these shortcuts go back and forth. The colour filters have nothing but a
+shortcut, and it does nothing until it is allowed in the settings, so until then the row leads there. Which are on is read when quick
+settings open and after a click; nothing listens in between. Mono sound is missing, as we know of no way to switch it at once.
 
 ## Music in the pill
 
@@ -445,7 +456,8 @@ The live picture is moved, not registered again, or it would blink with every st
 The public interface of Windows (`IVirtualDesktopManager`) only tells on which desktop a window is. Those that can do more are private and
 change from version to version. So the island reads what Explorer writes into the registry (`platform/desks.rs`; the thread that waits for
 changes there exists only while the island or the wheel needs it), and presses Win+Ctrl+→ and the like to change something. A notch of the
-wheel is a step there, and so is a whole swipe on a touchpad (`core/wheel.rs`).
+wheel is a step there, and so is a whole swipe on a touchpad (`core/wheel.rs`). The Task View button needs none of that: a click only
+presses Win+Tab.
 
 ## Notification-area icons
 
@@ -647,7 +659,8 @@ In `%LOCALAPPDATA%\Ardor` (or the folder in `ARDOR_HOME`):
 | | |
 |---|---|
 | `config.toml` | settings; read again when somebody else changes it; a wrong value falls back alone, an unreadable file is kept as `config.broken.toml` |
-| `todos.json`, `events.json`, `stash.json`, `screen.json` | your data; `stash.json` is sealed |
+| `todos.json`, `events.json`, `stash.json` | your data. `stash.json` is sealed |
+| `screen.json` | daily screen time. With **Recent** selected in the All apps grid it also keeps up to 256 app IDs in order of use. Choosing **By name** clears this order. |
 | `habits.json` | what was chosen in the search for which letters: the last 400, only apps, tools and pages of the settings |
 | `stash` | the pictures that were copied |
 | `taskbar.txt` | there only while the taskbar is hidden |

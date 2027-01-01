@@ -3,7 +3,7 @@ use crate::search;
 use crate::state::*;
 use crate::ui::*;
 use ardor_compose::painter::Shared;
-use ardor_core::config::{AtRest, Bar, Calendar, Config, DateShows, Detail, Engine};
+use ardor_core::config::{AlertSound, AtRest, Bar, Calendar, Config, DateShows, Detail, Engine};
 use ardor_core::folders;
 use ardor_core::i18n::tr;
 use ardor_core::jumps;
@@ -78,7 +78,7 @@ fn items(st: &State, ctx: Ctx, m: &Menu) -> Vec<Option<Item>> {
     let k = |key, glyph, label: &str, act| Some(Item { glyph, label: label.into(), act, bad: false, key: Some(key) });
     match m {
         Menu::App(id) => {
-            let t = st.tasks.iter().find(|t| t.id == *id);
+            let pinned = st.apps_on(ctx.monitor).iter().any(|t| t.id == *id && t.pinned);
             let windows = st.windows_on(id, ctx.monitor).len();
             let open = windows > 0;
             let game = id.starts_with("steam:");
@@ -121,7 +121,11 @@ fn items(st: &State, ctx: Ctx, m: &Menu) -> Vec<Option<Item>> {
                 v.push(i(g::APPS, tr("All windows"), Act::Windows(id.clone())));
             }
             v.push(None);
-            v.push(if t.is_some_and(|t| t.pinned) { i(g::UNPIN, tr("Unpin from the bar"), Act::Unpin(id.clone())) } else { i(g::PIN, tr("Pin to the bar"), Act::Pin(id.clone())) });
+            v.push(if pinned { i(g::UNPIN, tr("Unpin from the bar"), Act::Unpin(id.clone(), ctx.monitor)) } else { i(g::PIN, tr("Pin to the bar"), Act::Pin(id.clone(), ctx.monitor)) });
+            if pinned && !st.pin_screens().is_empty() {
+                // What dragging does, for the keyboard.
+                v.push(i(g::SCREEN, tr("Move to screen…"), Act::Open(What::Menu(Menu::PinTo(id.clone())))));
+            }
             v.extend(groups.into_iter().map(|(glyph, label, act)| i(glyph, &label, act)));
             v.push(i(g::PICTURE, tr("Change icon…"), Act::ChooseIcon(id.clone())));
             if st.cfg.bar.icons.contains_key(id) {
@@ -151,6 +155,10 @@ fn items(st: &State, ctx: Ctx, m: &Menu) -> Vec<Option<Item>> {
             }
             v
         }
+        Menu::PinTo(id) => {
+            let line = |d: &&Display| if d.monitor == ctx.monitor { i(g::CHECK, &d.name, Act::None) } else { i(NONE, &d.name, Act::MovePin(id.clone(), ctx.monitor, d.monitor)) };
+            st.pin_screens().iter().map(line).collect()
+        }
         Menu::StartApp(id) => {
             let [run, pins, gone] = search::with_app(st, id);
             let mut v = vec![i(g::WINDOW, tr("Open"), Act::Launch(id.clone()))];
@@ -166,7 +174,7 @@ fn items(st: &State, ctx: Ctx, m: &Menu) -> Vec<Option<Item>> {
             }
             v.extend(pins.into_iter().map(|(glyph, label, act)| i(glyph, label, act)));
             let listed = !st.apps.iter().any(|a| a.id == *id && a.uninstalls);
-            if st.cfg.search.all_apps && listed && !start.contains(id) {
+            if (st.cfg.search.all_apps || st.cfg.search.most_used) && listed && !start.contains(id) {
                 let (k, hidden) = (id.clone(), st.cfg.search.hidden.contains(id));
                 let act = Act::Set(std::rc::Rc::new(move |c: &mut Config| if hidden { c.search.hidden.retain(|x| *x != k) } else { c.search.hidden.push(k.clone()) }));
                 v.push(if hidden { i(g::APPS, tr("Show again"), act) } else { i(g::HIDE, tr("Hide from Start"), act) });
@@ -183,6 +191,19 @@ fn items(st: &State, ctx: Ctx, m: &Menu) -> Vec<Option<Item>> {
         }
         Menu::StartFolder(id) => {
             vec![i(g::FOLDER, tr("Open folder"), Act::StartTile(ardor_core::start::Tile::Folder(*id))), i(g::EDIT, tr("Rename"), Act::EditFolder(*id)), i(g::APPS, tr("Ungroup"), Act::Ungroup(*id))]
+        }
+        Menu::AppsFolder(name) => {
+            let mut v = vec![i(g::WINDOW, tr("Open"), Act::AppFolder(name.clone()))];
+            // The place is only known when every shortcut of the folder was found in the same one.
+            if let Some(app) = st.apps.iter().find(|a| &a.folder == name && !a.folder_path.is_empty() && std::path::Path::new(&a.folder_path).is_dir()) {
+                v.push(i(g::FOLDER, tr("Open folder location"), Act::Url(app.folder_path.clone())));
+            }
+            if st.start_pins().windows_folder(name).is_some() {
+                v.push(i(g::UNPIN, tr("Unpin"), Act::AppsFolderPin(name.clone(), false)));
+            } else {
+                v.push(i(g::PIN, tr("Pin to Start"), Act::AppsFolderPin(name.clone(), true)));
+            }
+            v
         }
         Menu::Uninstall(id) => {
             // The question comes first, right under the pointer, so a second click hits nothing.
@@ -222,8 +243,11 @@ fn items(st: &State, ctx: Ctx, m: &Menu) -> Vec<Option<Item>> {
                 v.extend([i(g::WIFI[4], tr("Quick settings"), Act::Open(What::Quick(Quick::Main))), None]);
             }
             v.extend([
+                i(g::STICKY, tr("Sticky notes"), Act::Open(What::Menu(Menu::Stickies))),
+                None,
                 i(g::SETTINGS, tr("Settings"), Act::Open(What::Settings(st.settings_page))),
                 i(g::ISLANDS, tr("What is on the bar"), Act::Open(What::Settings(Page::Islands))),
+                i(if st.focus_active() { g::CHECK } else { g::FOCUS }, tr("Focus mode"), Act::ToggleFocusMode),
                 None,
                 i(g::SPEED, tr("Task Manager"), Act::Url(ardor_platform::util::system("taskmgr.exe"))),
                 i(g::RESTART, tr("Restart Explorer"), Act::RestartExplorer),
@@ -248,6 +272,10 @@ fn items(st: &State, ctx: Ctx, m: &Menu) -> Vec<Option<Item>> {
                 i(if st.cfg.general.calendar == of { g::CHECK } else { NONE }, super::settings::calendar_name(of), Act::Set(std::rc::Rc::new(move |c: &mut Config| c.general.calendar = of)))
             };
             Calendar::MAIN.map(line).into()
+        }
+        Menu::AlertSound => {
+            let now = st.cfg.alerts.sound;
+            AlertSound::ALL.iter().copied().map(|s| i(if now == s { g::CHECK } else { NONE }, super::settings::alert_sound_name(s), Act::AlertSound(s))).collect()
         }
         Menu::SecondCalendar => {
             let line = |of: Calendar| {
@@ -300,7 +328,33 @@ fn items(st: &State, ctx: Ctx, m: &Menu) -> Vec<Option<Item>> {
                 None,
                 k('U', g::POWER, tr("Shut down or sign out"), Act::Open(What::Menu(Menu::Power))),
                 k('D', g::HIDE, tr("Show desktop"), Act::ShowDesktop),
+                None,
+                k('C', g::PICTURE, tr("Change icon…"), Act::ChooseIcon(super::bar::START.into())),
             ]);
+            if st.cfg.bar.start_button != ardor_core::config::StartButton::Ardor || st.cfg.bar.icons.contains_key(super::bar::START) {
+                v.push(k('B', g::RESTART, tr("Original icon"), Act::ResetIcon(super::bar::START.into())));
+            }
+            v
+        }
+        Menu::Stickies => {
+            let notes = crate::sticky::lock(&st.stickies);
+            let mut v = vec![i(g::ADD, tr("New sticky note"), Act::Sticky(crate::sticky::Ask::New))];
+            if notes.0.is_empty() {
+                return v;
+            }
+            v.push(None);
+            // The newest first. The tick says which are on the desktop.
+            v.extend(notes.0.iter().rev().take(12).map(|n| {
+                let title = n.title().unwrap_or(tr("Empty note").into());
+                i(if n.shown { g::CHECK } else { NONE }, &title, Act::Sticky(crate::sticky::Ask::Show(n.id)))
+            }));
+            v.push(None);
+            if notes.0.iter().any(|n| !n.shown) {
+                v.push(i(g::STICKY, tr("Show all notes"), Act::Sticky(crate::sticky::Ask::ShowAll)));
+            }
+            if notes.0.iter().any(|n| n.shown) {
+                v.push(i(g::CLOSE, tr("Put all notes away"), Act::Sticky(crate::sticky::Ask::HideAll)));
+            }
             v
         }
         Menu::Screens => {
@@ -385,6 +439,10 @@ fn items(st: &State, ctx: Ctx, m: &Menu) -> Vec<Option<Item>> {
         Menu::Tray(pid, key) => {
             let (glyph, label) = if st.cfg.bar.tray_pins.contains(key) { (g::UNPIN, tr("Unpin from the bar")) } else { (g::PIN, tr("Pin to the bar")) };
             let mut rows = vec![i(glyph, label, super::quick::toggle_pin(key.clone())), i(g::HIDE, tr("Hide this icon"), super::quick::toggle_hidden(key.clone()))];
+            if !st.edge_on(ctx.monitor).upright() {
+                let glyph = if st.cfg.bar.has_tray_words(key) { g::CHECK } else { g::TEXT };
+                rows.insert(1, i(glyph, tr("Show its text on the bar"), super::quick::toggle_words(key.clone())));
+            }
             if let Some(pid) = pid {
                 rows.push(bad(g::STOP, tr("End task"), Act::EndProcess(*pid)));
             }
@@ -552,6 +610,18 @@ fn rows(ui: &mut Ui, mut a: Rect, items: Vec<Option<Item>>, row: f32) {
 mod tests {
     use super::*;
     #[test]
+    fn system_menu_targets_start_and_only_offers_reset_for_a_custom_icon() {
+        use ardor_core::config::StartButton;
+        let mut st = crate::ui::tests::state();
+        let ctx = crate::ui::tests::screen(1080.);
+        let has_reset = |st: &State| items(st, ctx, &Menu::System).iter().flatten().any(|i| matches!(&i.act, Act::ResetIcon(id) if id == super::super::bar::START));
+        assert!(!has_reset(&st));
+        st.cfg.bar.start_button = StartButton::Picture;
+        assert!(has_reset(&st));
+        let menu = items(&st, ctx, &Menu::System);
+        assert!(menu.iter().flatten().any(|i| matches!(&i.act, Act::ChooseIcon(id) if id == super::super::bar::START)));
+    }
+    #[test]
     fn running_apps_can_offer_their_menu_without_changing_how_they_open() {
         let mut st = crate::ui::tests::state();
         let count = |st: &State| items(st, crate::ui::tests::screen(1080.0), &Menu::App("Notes".into())).iter().flatten().filter(|i| matches!(&i.act, Act::AppMenu(id) if id == "Notes")).count();
@@ -576,6 +646,22 @@ mod tests {
         assert!(ends(Menu::One("a".into(), 13)).is_empty(), "one that is gone takes no other along");
     }
     #[test]
+    fn a_pin_can_go_to_any_screen_with_pins_of_its_own() {
+        let mut st = crate::ui::tests::state();
+        let ctx = crate::ui::tests::screen(1080.0);
+        let (here, there) = (ctx.monitor, ctx.monitor + 1);
+        (st.main, st.bars) = (here, vec![here, there]);
+        st.displays = [(here, "Desk"), (there, "TV")].map(|(monitor, key)| Display { monitor, key: key.into(), name: key.into() }).to_vec();
+        (st.cfg.bar.pins, st.tasks) = (Some(vec!["a".into()]), vec![ardor_core::tasks::Task { id: "a".into(), pinned: true, ..Default::default() }]);
+        let offers = |st: &State, id: &str| items(st, ctx, &Menu::App(id.into())).iter().flatten().any(|i| matches!(&i.act, Act::Open(What::Menu(Menu::PinTo(_)))));
+        assert!(!offers(&st, "a"), "every bar has the same pins");
+        st.cfg.bar.apps_on = ardor_core::config::AppsOn::Own;
+        assert!(offers(&st, "a") && !offers(&st, "b"), "only what is pinned can move");
+        let list: Vec<_> = items(&st, ctx, &Menu::PinTo("a".into())).into_iter().flatten().collect();
+        assert_eq!(list.iter().map(|i| (i.label.as_str(), i.glyph == g::CHECK)).collect::<Vec<_>>(), [("Desk", true), ("TV", false)]);
+        assert!(matches!(&list[1].act, Act::MovePin(id, from, to) if id == "a" && (*from, *to) == (here, there)));
+    }
+    #[test]
     fn the_typeface_in_use_comes_first_and_only_once() {
         let mut st = crate::ui::tests::state();
         st.fonts = ["Arial", "Consolas", "Georgia"].map(String::from).into();
@@ -588,6 +674,33 @@ mod tests {
         assert_eq!(list(""), (vec!["Like Windows".into()], vec!["Arial".into(), "Consolas".into(), "Georgia".into()]));
         assert_eq!(list("georgia"), (vec!["georgia".into()], vec!["georgia".into(), "Arial".into(), "Consolas".into()]));
         assert_eq!(list("Gone").1.len(), 4, "one that is not there any more can be seen and left");
+    }
+    #[test]
+    fn a_folder_of_all_apps_opens_and_shows_where_it_is() {
+        let mut st = crate::ui::tests::state();
+        let at = |name: &str, folder_path: &str| ardor_platform::apps::App { name: name.into(), folder: "Tools".into(), folder_path: folder_path.into(), ..Default::default() };
+        st.apps = vec![at("Alpha", ""), at("Beta", r"C:\ArdorNoSuchFolder")];
+        let ctx = crate::ui::tests::screen(1080.0);
+        let shown = |st: &State| items(st, ctx, &Menu::AppsFolder("Tools".into())).into_iter().flatten().map(|i| (i.label, i.act)).collect::<Vec<_>>();
+        let v = shown(&st);
+        assert_eq!(v.len(), 2, "without a place on disk there is nothing to show, but the folder can still be pinned");
+        assert_eq!(v[0].0, tr("Open"));
+        assert!(matches!(&v[0].1, Act::AppFolder(name) if name == "Tools"), "Open goes into the folder");
+        assert_eq!(v[1].0, tr("Pin to Start"));
+        assert!(matches!(&v[1].1, Act::AppsFolderPin(name, true) if name == "Tools"));
+        let there = std::env::temp_dir().to_string_lossy().into_owned();
+        st.apps[1].folder_path = there.clone();
+        let v = shown(&st);
+        assert_eq!(v.len(), 3, "with a place that is there, the folder can be opened where it is");
+        assert_eq!(v[1].0, tr("Open folder location"));
+        assert!(matches!(&v[1].1, Act::Url(at) if *at == there));
+        let mut pins = ardor_core::start::StartPins::default();
+        assert!(pins.set_windows_folder("Tools", &["Alpha".into(), "Beta".into()], true));
+        st.cfg.bar.start_pins = Some(pins);
+        let v = shown(&st);
+        assert_eq!(v.len(), 3);
+        assert_eq!(v[2].0, tr("Unpin"), "a pinned folder is taken back from the same menu");
+        assert!(matches!(&v[2].1, Act::AppsFolderPin(name, false) if name == "Tools"));
     }
     #[test]
     fn letters_choose_an_entry_of_the_system_menus() {

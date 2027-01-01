@@ -94,7 +94,7 @@ pub fn group(folders: &mut Vec<Folder>, order: &mut Vec<String>, app: &str, onto
     let id = there.unwrap_or_else(|| (1..).find(|id| folders.iter().all(|f| f.id != *id)).unwrap());
     if let (None, Tile::App(other)) = (there, onto) {
         let name = free_name(folders, name);
-        folders.push(Folder { id, name, apps: vec![other.clone()] });
+        folders.push(Folder { id, name, apps: vec![other.clone()], windows: false });
     }
     let f = folders.iter_mut().find(|f| f.id == id)?;
     for a in f.apps.iter().filter(|a| !order.contains(a)).cloned().collect::<Vec<_>>() {
@@ -141,7 +141,7 @@ mod tests {
         s.split_whitespace().map(String::from).collect()
     }
     fn folder(id: u32, apps: &str) -> Folder {
-        Folder { id, name: "Work".into(), apps: all(apps) }
+        Folder { id, name: "Work".into(), apps: all(apps), windows: false }
     }
     fn app(s: &str) -> Tile {
         Tile::App(s.into())

@@ -50,6 +50,8 @@ pub enum Cmd {
     Step(i32),
     /// Let hear how loud it is now.
     Chime,
+    /// Play a notification sound for the pill.
+    Alert(ardor_core::config::AlertSound, f32),
     ToggleMute,
     Device(String),
     Session(String, f32),
@@ -258,6 +260,14 @@ fn all_sessions(e: &IMMDeviceEnumerator) -> Vec<Session> {
     out
 }
 
+/// The processes of a program that have something to do with sound.
+pub(crate) fn processes(exe: &str) -> Result<Vec<u32>> {
+    let e = enumerator()?;
+    let mut out: Vec<u32> = render_devices(&e).iter().flat_map(|d| controls(d).unwrap_or_default()).filter(|c| same_audio_app(&c.2, exe)).filter_map(|c| unsafe { c.0.GetProcessId() }.ok()).collect();
+    out.sort();
+    out.dedup();
+    Ok(out)
+}
 fn device_sessions(d: &IMMDevice) -> Vec<Session> {
     controls(d)
         .unwrap_or_default()
@@ -364,6 +374,7 @@ pub fn start(post: Post<Sound>) -> Sender<Cmd> {
         let mut inputs: Vec<(String, IAudioEndpointVolume)> = vec![];
         let mut hush = Hush::default();
         let mut next = Cmd::Refresh;
+        let mut playing: Option<Vec<u8>> = None;
         // Taken from the queue, but not yet its turn.
         let mut kept = None;
         loop {
@@ -447,6 +458,29 @@ pub fn start(post: Post<Sound>) -> Sender<Cmd> {
                     }
                 }
                 Cmd::Watch(w) => watch = *w,
+                Cmd::Alert(sound, volume) => {
+                    let muted = open.as_ref().is_some_and(|(_, v, _)| v.GetMute().is_ok_and(|m| m.as_bool()));
+                    if !muted {
+                        let _ = PlaySoundW(None, None, SND_PURGE);
+                        match sound {
+                            ardor_core::config::AlertSound::Off => playing = None,
+                            ardor_core::config::AlertSound::System => {
+                                playing = None;
+                                if !PlaySoundW(w!("Notification.Default"), None, SND_ALIAS | SND_ASYNC | SND_NODEFAULT | SND_SYSTEM).as_bool() {
+                                    let _ = PlaySoundW(w!("SystemNotification"), None, SND_ALIAS | SND_ASYNC | SND_NODEFAULT | SND_SYSTEM);
+                                }
+                            }
+                            s => {
+                                if let Some(wav) = ardor_core::chime::wav(*s, *volume) {
+                                    let buf = playing.insert(wav);
+                                    let _ = PlaySoundW(PCWSTR(buf.as_ptr() as *const u16), None, SND_MEMORY | SND_ASYNC | SND_NODEFAULT);
+                                } else {
+                                    playing = None;
+                                }
+                            }
+                        }
+                    }
+                }
                 Cmd::WatchMicrophones(w) => listen = *w,
                 _ => {}
             }
@@ -498,12 +532,16 @@ pub fn start(post: Post<Sound>) -> Sender<Cmd> {
                     (Cmd::Session(a, _), Cmd::Session(b, _)) if a.eq_ignore_ascii_case(b) => next = c,
                     (Cmd::Step(a), Cmd::Step(b)) => next = Cmd::Step(a + b),
                     (Cmd::SessionStep(a, m), Cmd::SessionStep(b, n)) if a.eq_ignore_ascii_case(b) => next = Cmd::SessionStep(b.clone(), m + n),
+                    (Cmd::Alert(..), Cmd::Alert(..)) => next = c,
                     _ => {
                         kept = Some(c);
                         break;
                     }
                 }
             }
+        }
+        if playing.is_some() {
+            let _ = PlaySoundW(None, None, SND_PURGE);
         }
         let _ = e.UnregisterEndpointNotificationCallback(&on_device);
     });

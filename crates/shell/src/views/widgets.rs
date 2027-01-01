@@ -10,7 +10,7 @@ use ardor_core::usage::{seats, Plan, Window};
 use ardor_core::{rect, Rect};
 use ardor_platform::media::{Button, Cmd, Player};
 use ardor_platform::stats::{By, Gpu};
-use ardor_platform::wins::{place, Win};
+use ardor_platform::wins::{place, Snap, Win};
 
 const PAD: f32 = 18.0;
 const TOP: usize = 6;
@@ -23,7 +23,7 @@ pub const PREVIEW: (f32, f32) = (230.0, 170.0);
 
 /// How many windows of an app stand next to each other: not so many that they cover the icon at an upright bar.
 fn abreast(st: &State, ctx: Ctx) -> usize {
-    if st.cfg.bar.edge.upright() {
+    if st.edge_on(ctx.monitor).upright() {
         (((ctx.w - crate::layout::strip(st) - 36.0) / 236.0) as usize).clamp(1, 4)
     } else {
         4
@@ -35,7 +35,7 @@ pub fn size(st: &State, ctx: Ctx, w: &What) -> (f32, f32) {
     match w {
         What::Weather => (400.0, WEATHER + forecast(st, max) as f32 * FORECAST),
         What::Windows(id) => {
-            let n = st.windows_on(id, ctx.monitor).len().max(1);
+            let n = (st.windows_on(id, ctx.monitor).len() + st.snaps_on(id, ctx.monitor).len()).max(1);
             let most = abreast(st, ctx);
             let keys = if preview_player(st, id).is_some() { TRANSPORT } else { 0.0 };
             (n.min(most) as f32 * 236.0 + 20.0, (n.div_ceil(most) as f32 * 176.0 + 20.0 + keys).min(max))
@@ -44,11 +44,16 @@ pub fn size(st: &State, ctx: Ctx, w: &What) -> (f32, f32) {
             Island::Memory | Island::Cpu => (340.0, (PAD * 2.0 + 30.0 + 92.0 + 34.0 + TOP as f32 * PROGRAM).min(max)),
             Island::Gpu => (340.0, (PAD * 2.0 + 30.0 + 92.0 + CARD + st.stats.gpus.len().saturating_sub(1) as f32 * LINE + 34.0 + TOP as f32 * 38.0).min(max)),
             Island::Network => (340.0, PAD * 2.0 + 30.0 + 150.0 + 66.0),
-            Island::Disk => (330.0, PAD * 2.0 + 34.0 + st.stats.disks.len().max(1) as f32 * 72.0 + 40.0),
+            Island::Disk => (330.0, PAD * 2.0 + 34.0 + st.stats.disks.len().max(1) as f32 * 84.0 + 40.0),
             Island::Ai => (404.0, (PAD * 2.0 + 34.0 + if plans(st).next().is_none() { 210.0 } else { plans_height(st) }).min(max)),
             Island::Github => (400.0, 260.0),
             Island::ScreenTime => (350.0, PAD * 2.0 + 40.0 + 60.0 + 118.0 + 8.0 + 6.0 * 38.0),
             Island::Wallpaper => (440.0, 460.0f32.min(max)),
+            Island::Notifications => {
+                let rows = st.note_rows().len();
+                let list = if rows == 0 { 180.0 } else { (rows as f32 * super::home::NOTE_ROW + 34.0).min(406.0) };
+                (400.0, (PAD * 2.0 + 30.0 + list).min(max))
+            }
             Island::Tray => super::quick::tray_size(st, ctx),
             Island::Apps => {
                 let n = st.tasks_on(ctx.monitor).len().saturating_sub(ctx.apps).max(1);
@@ -145,16 +150,25 @@ pub fn draw(ui: &mut Ui, w: &What) {
             }
         }
         Island::Disk => {
-            meter_title(ui, &mut a, tr("Disks"), "");
+            let read: f64 = st.stats.disks.iter().map(|d| d.read).sum();
+            let write: f64 = st.stats.disks.iter().map(|d| d.write).sum();
+            meter_title(ui, &mut a, tr("Disks"), &format!("↓ {}   ↑ {}", speed(&st.cfg.bar, read), speed(&st.cfg.bar, write)));
             a.cut_top(4.0);
             for d in &st.stats.disks {
-                let r = a.cut_top(72.0).inset(0.0, 4.0);
+                let r = a.cut_top(84.0).inset(0.0, 4.0);
                 ui.card(r);
                 let mut q = r.inset(14.0, 11.0);
                 let name = d.name();
                 let mut t = q.cut_top(20.0);
                 ui.right(&format!("{} · {}", tr("{} active").replace("{}", &percent(d.busy)), tr("{} free").replace("{}", &bytes(d.free))), t.cut_right(180.0), 12.0, 400, c.dim);
                 ui.text(&name, t, 13.0, 600, c.text);
+                let mut row = q.cut_top(18.0);
+                if d.remote {
+                    let tag = tr("Network");
+                    let tw = ui.p.measure(tag, 11.0, 600) + 4.0;
+                    ui.text(tag, row.cut_left(tw), 11.0, 600, c.accent);
+                }
+                ui.right(&format!("↓ {}   ↑ {}", speed(&st.cfg.bar, d.read), speed(&st.cfg.bar, d.write)), row.cut_right(row.w), 11.5, 400, c.dim);
                 let b = rect(q.x, q.bottom() - 10.0, q.w, 7.0);
                 level(ui, b, 1.0 - part(d.free, d.total));
                 ui.spot(r, &name, 16.0, Act::Url(format!("{}:\\", d.letter)));
@@ -172,6 +186,12 @@ pub fn draw(ui: &mut Ui, w: &What) {
             a.cut_bottom(10.0);
             ui.button(foot, None, tr("Personalisation"), Kind::Normal, Act::Url("ms-settings:personalization-background".into()));
             ui.out.body = Some((a, st.wallpapers.len().div_ceil(3) as f32 * 88.0));
+        }
+        Island::Notifications => {
+            let n = st.unread();
+            let right = if n > 0 { n.to_string() } else { String::new() };
+            title(ui, &mut a, tr("Notifications"), &right);
+            super::home::draw_notes_list(ui, a);
         }
         Island::Apps => {
             let n = st.tasks_on(ui.ctx.monitor).len().saturating_sub(ui.ctx.apps);
@@ -491,11 +511,19 @@ fn plans_height(st: &State) -> f32 {
 fn limits(ui: &mut Ui, mut a: Rect) {
     let st = ui.st;
     let gear = rect(a.right() - 26.0, a.y - 3.0, 30.0, 30.0);
+    let refresh = rect(gear.x - 30.0, gear.y, 30.0, 30.0);
     let what = if st.cfg.ai.count == Count::Left { tr("what is left") } else { tr("what is used") };
     let w = ui.p.measure(tr("AI limits"), 15.0, 600) + 9.0;
-    ui.text(what, rect(a.x + w, a.y + 1.0, a.w - w - 30.0, 24.0), 12.5, 400, ui.c.faint);
+    ui.text(what, rect(a.x + w, a.y + 1.0, a.w - w - 66.0, 24.0), 12.5, 400, ui.c.faint);
+    if st.limits_busy {
+        let s = tr("Refreshing…");
+        let tw = ui.p.measure(s, 11.5, 400) + 4.0;
+        ui.right(s, rect(refresh.x - tw - 2.0, a.y + 2.0, tw, 20.0), 11.5, 400, ui.c.faint);
+    }
     title(ui, &mut a, tr("AI limits"), "");
     ui.icon_button(gear, g::SETTINGS, tr("Settings"), Act::Open(What::Settings(Page::Ai)));
+    let label = if st.limits_busy { tr("Refreshing…") } else { tr("Refresh") };
+    ui.icon_button(refresh, g::REFRESH, label, Act::RefreshLimits);
     a.cut_top(4.0);
     if plans(st).next().is_none() {
         let foot = a.cut_bottom(36.0);
@@ -769,17 +797,60 @@ fn app_windows(ui: &mut Ui, id: &str) {
         let toggle = if p.playing { Button::Pause } else { Button::Play };
         super::home::transport_keys(ui, keys, p.playing, p.can_prev.then(|| cmd(Button::Previous)), p.can_play_pause.then(|| cmd(toggle)), p.can_next.then(|| cmd(Button::Next)));
     }
+    let snaps = st.snaps_on(id, ui.ctx.monitor);
     let most = abreast(st, ui.ctx);
-    let rows = list.len().div_ceil(most).max(1);
+    let rows = (list.len() + snaps.len()).div_ceil(most).max(1);
     let step = ((area.h - 20.0) / rows as f32).min(176.0);
+    let place = |n: usize| rect(13.0 + (n % most) as f32 * 236.0, 13.0 + (n / most) as f32 * step, PREVIEW.0, step - 6.0);
     for (n, w) in list.iter().enumerate() {
-        let r = rect(13.0 + (n % most) as f32 * 236.0, 13.0 + (n / most) as f32 * step, PREVIEW.0, step - 6.0);
+        let r = place(n);
         let on = w.hwnd == st.active;
         if on {
             ui.chosen(r, 15.0, 0.18);
         }
         ui.spot(r, &w.title, 15.0, Act::Window(w.hwnd)).role = Role::Radio(on);
         preview(ui, w, r, true, player.filter(|_| plays(st, id, w)));
+    }
+    for (n, (s, h)) in snaps.into_iter().enumerate() {
+        snap_preview(ui, s, h, place(list.len() + n));
+    }
+}
+/// A snap group: its windows as they lie on their screen, side by side.
+fn snap_preview(ui: &mut Ui, s: &Snap, h: isize, r: Rect) {
+    let st = ui.st;
+    let titles: Vec<&str> = s.windows.iter().filter_map(|(w, _)| st.wins.iter().find(|x| x.hwnd == *w)).map(|w| w.title.as_str()).collect();
+    ui.spot(r, &titles.join(" + "), 15.0, Act::Snap(h));
+    // Titles of windows are long, so the apps say whose they are: their icons first, which stay
+    // when the names do not fit.
+    let mut apps: Vec<&String> = vec![];
+    for id in s.windows.iter().filter_map(|(w, _)| st.owner.get(w)) {
+        if !apps.contains(&id) {
+            apps.push(id);
+        }
+    }
+    let mut head = rect(r.x + 10.0, r.y + 4.0, r.w - 14.0, 28.0);
+    for id in &apps {
+        ui.picture(&IconRef::App((*id).clone()), head.cut_left(16.0).center(16.0, 16.0));
+        head.cut_left(5.0);
+    }
+    let names: Vec<String> = apps.iter().map(|id| st.app_name(id)).collect();
+    ui.text(&names.join(" + "), head, 12.0, 400, ui.c.text);
+    let shot = rect(r.x + 8.0, r.y + 34.0, r.w - 16.0, r.h - 42.0);
+    if shot.h <= 0.0 {
+        return;
+    }
+    ui.plate(shot, 9.0, ui.c.card);
+    let k = (shot.w / s.work.w).min(shot.h / s.work.h);
+    let (x, y) = (shot.x + (shot.w - s.work.w * k) / 2.0, shot.y + (shot.h - s.work.h * k) / 2.0);
+    for (w, at) in &s.windows {
+        let at = rect(x + (at.x - s.work.x) * k, y + (at.y - s.work.y) * k, at.w * k, at.h * k).inset(1.5, 1.5);
+        // The window manager keeps the last picture of a minimised one, which covers its icon. One that was never open has none.
+        if let Some(id) = st.owner.get(w).filter(|_| st.wins.iter().any(|x| x.hwnd == *w && x.minimized)) {
+            ui.p.fill(at, 6.0, ui.c.text.alpha(0.06));
+            let side = (at.w.min(at.h) - 8.0).clamp(0.0, 32.0);
+            ui.picture(&IconRef::App(id.clone()), at.center(side, side));
+        }
+        ui.out.thumbs.push((*w, at));
     }
 }
 /// The name of a window and what it looks like now. `closes`: with a button for that.
@@ -840,6 +911,9 @@ pub fn body(ui: &mut Ui, w: &What) {
             plan(ui, a.cut_top(plan_height(p, now)), p);
         }
         return;
+    }
+    if *w == What::Widget(Island::Notifications) {
+        return super::home::draw_notes_body(ui);
     }
     if *w == What::Widget(Island::Apps) {
         return more_apps(ui);

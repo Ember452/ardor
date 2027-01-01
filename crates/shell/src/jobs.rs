@@ -1,6 +1,7 @@
 //! Work done away from the interface: files, network, pictures. Each job sends its result back.
 use crate::ask::{self, Audience, Outcome, Who};
 use ardor_core::agents::{Agent, Maker};
+use ardor_core::aids::{Aid, Switch};
 use ardor_core::color::Color;
 use ardor_core::config::{Ai, Config, Tool};
 use ardor_core::date::{self, Date};
@@ -49,12 +50,19 @@ pub enum Msg {
     /// What is pinned in the Start menu of Windows, if it tells.
     StartPins(Option<Vec<ardor_core::tasks::Shortcut>>),
     Key(os::keys::Key),
+    EdgeWheel(i32),
     Track(Option<os::media::Track>),
     Players(Vec<os::media::Player>),
+    /// What each of them plays.
+    Playlist(Vec<os::media::Song>),
     /// Recordings of the song with that key; `None` if nobody answered.
     Songs(String, Option<Vec<Song>>),
     Levels([f32; os::audio::BANDS]),
     Sound(os::audio::Sound),
+    /// Which output was chosen for a program; `None` if Windows does not let us know.
+    Route((String, Option<ardor_core::route::Answer>)),
+    /// The limits could not be read this time; the refresh button waits no longer.
+    LimitsFailed,
     /// A key has changed the brightness, or could do no more.
     Brightness(u8),
     Net(os::net::Net),
@@ -67,6 +75,9 @@ pub enum Msg {
     Xbox(bool),
     Keyboard(os::keyboard::Now),
     Desks(os::desks::Desks),
+    Aids(Vec<Switch>),
+    /// One that was switched, and whether it is on now.
+    Aid(Aid, bool),
     Notes(os::notify::Event),
     Tray(os::tray::Event),
     Numbers(os::badges::Numbers),
@@ -89,7 +100,7 @@ pub enum Msg {
     /// An app with that name could not open what was dropped on it.
     NotOpened(String),
     /// To be pinned to the bar behind that app, or first of all.
-    Dropped(Vec<ardor_core::tasks::Shortcut>, Option<String>),
+    Dropped(Vec<ardor_core::tasks::Shortcut>, Option<String>, isize),
     /// A file that could not be written.
     NotSaved(PathBuf),
     Icon(String, Option<Pixels>),
@@ -307,6 +318,14 @@ fn keep_picture(p: &Pixels, png: Option<&[u8]>, shot: bool) -> Option<Copied> {
 pub fn reads(link: &Link) {
     let link = link.clone();
     thread("reads", move || link.send(Msg::Reads(os::ocr::ready())));
+}
+pub fn aids(link: &Link) {
+    let link = link.clone();
+    thread("aids", move || link.send(Msg::Aids(os::aids::read())));
+}
+pub fn switch_aid(link: &Link, aid: Aid, on: bool) {
+    let link = link.clone();
+    thread("aid", move || link.send(Msg::Aid(aid, os::aids::switch(aid, on))));
 }
 pub fn words(link: &Link, path: String) {
     let link = link.clone();
@@ -631,10 +650,14 @@ pub fn agents(link: &Link, by: Maker) {
     });
 }
 /// Tells the limits, and asks the programs themselves if what they left is old and somebody would see the answer.
-pub fn limits(link: &Link, cfg: &Ai, by: Audience) {
+/// `fresh` asks custom web sources again without using the short cache.
+pub fn limits(link: &Link, cfg: &Ai, by: Audience, fresh: bool) {
     let (link, cfg) = (link.clone(), cfg.clone());
     thread("limits", move || {
-        let Some((all, found)) = read_limits(&cfg) else { return };
+        let Some((all, found)) = read_limits(&cfg, fresh) else {
+            link.send(Msg::LimitsFailed);
+            return;
+        };
         let seen = |id: &str| all.iter().find(|p| p.id == id).map(|p| p.seen);
         let asks = [(Who::Claude, cfg.claude && cfg.ask_claude, seen("claude")), (Who::Codex, cfg.codex && cfg.ask_codex, seen("codex"))];
         // Nobody waits for the answers.
@@ -653,7 +676,7 @@ pub fn limits(link: &Link, cfg: &Ai, by: Audience) {
     });
 }
 /// Reads the limits the tools left on this computer, and whatever else the settings name. `None` if somebody signed in meanwhile.
-fn read_limits(cfg: &Ai) -> Option<(Vec<Plan>, Found)> {
+fn read_limits(cfg: &Ai, fresh: bool) -> Option<(Vec<Plan>, Found)> {
     let app = claude_app_file();
     let claude = app.is_some();
     let mut all = vec![];
@@ -697,7 +720,7 @@ fn read_limits(cfg: &Ai) -> Option<(Vec<Plan>, Found)> {
     all.extend(orca.into_iter().flatten());
     for s in &cfg.sources {
         let own = match s.starts_with("https://") {
-            true => usage::own(&fetched(s), s, os::util::now()),
+            true => usage::own(&fetched(s, fresh), s, os::util::now()),
             false => os::util::read(s).map(|t| usage::own(&t, s, age(s.as_ref()).unwrap_or(0))).unwrap_or_default(),
         };
         found.own.push(own.len());
@@ -726,9 +749,12 @@ struct Page {
     /// When it came. `None` while somebody is still waiting for it.
     at: Option<Instant>,
 }
-/// A page, asked for at most every five minutes.
-fn fetched(url: &str) -> String {
+/// A page, asked for at most every five minutes. `fresh` ignores what was kept.
+fn fetched(url: &str, fresh: bool) -> String {
     static KEPT: Mutex<Vec<Page>> = Mutex::new(vec![]);
+    if fresh {
+        KEPT.lock().unwrap().retain(|p| p.url != url);
+    }
     kept(&KEPT, url, || os::web::get(url).ok())
 }
 /// Nobody waits for a page that somebody else is fetching: a server may take very long, and the other limits have nothing to do with it.

@@ -7,12 +7,13 @@ use crate::surface::{Poke, STEP};
 use crate::views::topic;
 use crate::win;
 use ardor_core::agents::Maker;
-use ardor_core::config::{Edge, Island, Several, Tool, Tools};
+use ardor_core::config::{AppsAs, Edge, Island, Several, Tool, Tools};
 use ardor_core::edit::TextBox;
 use ardor_core::folders;
 use ardor_core::i18n::tr;
 use ardor_core::layout::Seat;
 use ardor_core::removal::Remove;
+use ardor_core::route::Ask;
 use ardor_core::start::{Folder, StartPins, Tile};
 use ardor_core::stash::StashKind;
 use ardor_core::store::{OwnEvent, Todo};
@@ -54,8 +55,9 @@ fn brings_nothing(a: &Act) -> bool {
     matches!(
         a,
         Act::None
-            | Act::Pin(_)
-            | Act::Unpin(_)
+            | Act::Pin(..)
+            | Act::Unpin(..)
+            | Act::MovePin(..)
             | Act::StartPin(..)
             | Act::ResetIcon(_)
             | Act::HideApp(_)
@@ -64,6 +66,8 @@ fn brings_nothing(a: &Act) -> bool {
             | Act::EndProcess(_)
             | Act::EndProgram(_)
             | Act::Set(_)
+            | Act::AlertSound(_)
+            | Act::Sticky(crate::sticky::Ask::HideAll)
             | Act::Hush(..)
             | Act::Only(_)
             | Act::RestartExplorer
@@ -137,14 +141,14 @@ impl App {
                 let mut point = (at.x, at.y);
                 // A menu of the bar has nothing to do with the panel that is open next to it.
                 if let Slot::Bar(i) = at.slot {
-                    if self.panel().is_some_and(|p| grows_from(&self.st, p) != Some(i)) {
+                    if self.panel().is_some_and(|p| grows_from(&self.st, at.monitor, p) != Some(i)) {
                         let was = self.screen(at.monitor).and_then(|s| s.island(i));
                         // The keyboard goes back to the same window, only later.
                         let before = self.before;
                         self.close(false);
                         self.before = before;
                         if let Some((was, is)) = was.zip(self.screen(at.monitor).and_then(|s| s.resting_island(&self.st, i))) {
-                            point = crate::layout::follow_island(self.st.cfg.bar.edge, point, was, is);
+                            point = crate::layout::follow_island(self.st.edge_on(at.monitor), point, was, is);
                         }
                     }
                 }
@@ -164,7 +168,7 @@ impl App {
                 if self.is_open(&w, at.monitor) && !self.soft {
                     self.close(true)
                 } else {
-                    let from = (floats(&self.st, &w) || matches!(w, What::Widget(ardor_core::config::Island::Apps))).then_some(at.from);
+                    let from = (floats(&self.st, at.monitor, &w) || matches!(w, What::Widget(ardor_core::config::Island::Apps))).then_some(at.from);
                     self.open(w, Some(at.monitor), from)
                 }
             }
@@ -212,28 +216,35 @@ impl App {
             }
             Act::Document(id, file) => self.open_files(id, vec![file]),
             Act::NewWindow(id) => self.launch(id, false),
-            Act::Pin(id) => {
-                let mut v = self.st.pins().to_vec();
+            Act::Pin(id, monitor) => {
+                let (mut v, on) = (self.st.pins_on(monitor).to_vec(), self.st.pins_of(monitor).map(str::to_owned));
                 if !v.contains(&id) {
                     v.push(id.clone());
                 }
                 let profile = self.st.profile(&id).cloned();
                 self.set(|c| {
-                    c.bar.pins = Some(v);
+                    c.bar.set_pins(on.as_deref(), v);
                     c.bar.hidden_apps.retain(|h| *h != id);
                     c.bar.profiles.extend(profile.map(|p| (id, p)));
                 });
             }
-            Act::Unpin(id) => {
-                let mut v = self.st.pins().to_vec();
+            Act::Unpin(id, monitor) => {
+                let (mut v, on) = (self.st.pins_on(monitor).to_vec(), self.st.pins_of(monitor).map(str::to_owned));
                 v.retain(|p| *p != id);
-                self.set(|c| c.bar.pins = Some(v));
+                self.set(|c| c.bar.set_pins(on.as_deref(), v));
             }
+            Act::MovePin(id, from, to) => self.move_pin(id, from, to),
             Act::StartPin(id, on) => {
                 self.arrange(|p| p.set_pin(&id, on));
             }
             Act::StartTile(Tile::App(id)) => self.launch(id, false),
-            Act::StartTile(Tile::Folder(id)) => self.show_folder(Some(id)),
+            Act::StartTile(Tile::Folder(id)) => {
+                // A folder of the Windows menu opens where its apps are now, like in All apps.
+                match self.st.cfg.bar.start_pins.as_ref().and_then(|p| p.folder(id)).filter(|f| f.windows).map(|f| f.name.clone()) {
+                    Some(name) => self.show_apps_folder(Some(name)),
+                    None => self.show_folder(Some(id)),
+                }
+            }
             Act::EditFolder(id) => {
                 self.show_folder(Some(id));
                 let Some(f) = self.st.start_folder() else { return };
@@ -256,10 +267,21 @@ impl App {
             Act::NameBarFolder(id) => self.name_bar_folder(id, at.monitor),
             Act::TakePins => jobs::start_pins(&self.link),
             Act::AppFolder(name) => {
-                if !self.st.open_folders.remove(&name) {
-                    self.st.open_folders.insert(name);
+                if self.st.cfg.search.apps_as == AppsAs::Grid || self.st.start_pins().windows_folder(&name).is_some() {
+                    self.show_apps_folder(Some(name));
+                } else {
+                    if !self.st.open_folders.remove(&name) {
+                        self.st.open_folders.insert(name);
+                    }
+                    self.dirty |= topic::VIEW;
                 }
-                self.dirty |= topic::VIEW;
+            }
+            Act::AppFolderBack => self.show_apps_folder(None),
+            Act::AppsFolderPin(name, on) => {
+                let apps = if on { crate::views::start::folder_app_ids(&self.st, &name) } else { Vec::new() };
+                self.arrange(|p| {
+                    p.set_windows_folder(&name, &apps, on);
+                });
             }
             Act::Letter(l) => self.go_to_letter(at.monitor, l, false),
             Act::Ungroup(id) => self.arrange(|p| p.ungroup(id)),
@@ -294,6 +316,9 @@ impl App {
             }
             Act::ResetIcon(id) => self.set(|c| {
                 c.bar.icons.remove(&id);
+                if id == crate::views::bar::START {
+                    c.bar.start_button = ardor_core::config::StartButton::Ardor;
+                }
             }),
             Act::CloseApp(id) => {
                 for h in self.windows_of(&id, at.monitor) {
@@ -352,6 +377,23 @@ impl App {
                 }
             }
             Act::CloseWindow(h) => self.close_window(h),
+            Act::Sticky(a) => {
+                self.close(false);
+                self.stickies.ask(a);
+            }
+            Act::Song(key) => {
+                let _ = self.to.media.send(media::Cmd::Pick(key));
+                let w = if self.st.cfg.pill.player { What::Player } else { What::Home };
+                if ![What::Player, What::Home].iter().any(|w| self.is_open(w, at.monitor)) {
+                    self.open(w, Some(at.monitor), None);
+                }
+            }
+            Act::Snap(h) => {
+                self.close(false);
+                let group = self.st.snaps.iter().find(|s| s.windows.iter().any(|w| w.0 == h));
+                let windows: Vec<isize> = group.map(|s| s.windows.iter().map(|w| w.0).collect()).unwrap_or_default();
+                wins::raise_group(&windows, h);
+            }
             Act::MinimizeWindow(h) => {
                 wins::minimize(h);
                 self.dirty |= topic::ALL;
@@ -373,6 +415,10 @@ impl App {
             }
             Act::Timer(s) => self.timer(Timer::new(s, false)),
             Act::Focus => self.timer(Timer::new(self.st.cfg.home.focus_minutes * 60, true)),
+            Act::ToggleFocusMode => {
+                self.st.toggle_focus_mode();
+                self.dirty |= crate::views::topic::VIEW;
+            }
             Act::Stopwatch => self.timer(Timer::up(Duration::ZERO)),
             Act::TimerPause => {
                 if let Some(t) = &mut self.st.timer {
@@ -385,6 +431,7 @@ impl App {
                 self.timer_changed();
             }
             Act::TimerStop => {
+                self.st.reset_timer_focus_choice();
                 self.st.timer = None;
                 self.timer_changed();
             }
@@ -421,6 +468,14 @@ impl App {
             }
             Act::Peek => self.peek(),
             Act::Sort(s) => self.sort_clips(s),
+            Act::EmojiGroup(g) => {
+                self.st.emoji_group = g;
+                self.st.emoji_at = 0;
+                self.dirty |= topic::LISTS | topic::ICONS | topic::VIEW;
+            }
+            Act::Emoji(glyph) => {
+                self.insert_emoji(&glyph);
+            }
             Act::Edit(p) => self.draw_on(p),
             Act::StashPin(id) => {
                 if let Some(i) = self.st.stash.items.iter_mut().find(|i| i.id == id) {
@@ -564,6 +619,18 @@ impl App {
                 self.dirty |= topic::NET;
             }
             Act::RefreshWifi => self.after(Tick::Rescan, 0),
+            Act::RefreshLimits => {
+                if !self.st.limits_busy {
+                    self.st.limits_busy = true;
+                    self.dirty |= topic::LIMITS;
+                    let by = match self.panel() {
+                        Some(What::Widget(Island::Ai) | What::Settings(Page::Ai)) => crate::ask::Audience::Panel,
+                        _ if self.shows(|i| i == Island::Ai) => crate::ask::Audience::Bar,
+                        _ => crate::ask::Audience::Nobody,
+                    };
+                    jobs::limits(&self.link, &self.st.cfg.ai, by, true);
+                }
+            }
             Act::Airplane(on) => self.switch(net::Cmd::Airplane(on)),
             Act::Hotspot(on) => {
                 self.st.net.hotspot = Some(on);
@@ -578,6 +645,12 @@ impl App {
                 // Windows may miss one of two changes made at the same time.
                 self.later(Tick::Night, 150);
                 self.dirty |= topic::POWER;
+            }
+            Act::Aid(aid, on) => {
+                if !self.run.hands_off && self.st.aids.ask(aid, on) {
+                    jobs::switch_aid(&self.link, aid, on);
+                    self.dirty |= topic::POWER;
+                }
             }
             Act::AllDark(on) => {
                 self.st.all_dark = on;
@@ -636,11 +709,16 @@ impl App {
             }
             Act::Mixer => {
                 self.st.mixer ^= true;
+                self.st.outputs = None;
                 self.dirty |= topic::SOUND;
             }
             Act::Mute => {
                 self.st.sound.muted ^= true;
                 let _ = self.to.audio.send(audio::Cmd::ToggleMute);
+                if self.st.volume_until.is_some() {
+                    self.st.volume_until = Some(Instant::now() + crate::input::LEVEL);
+                    self.dirty |= topic::PILL;
+                }
                 self.dirty |= topic::SOUND;
             }
             // Shown only once it is true: somebody relies on not being heard.
@@ -651,7 +729,29 @@ impl App {
                 for s in self.st.sound.sessions.iter_mut().filter(|s| s.exe.eq_ignore_ascii_case(&exe)) {
                     s.muted = on;
                 }
+                if let Some(l) = &mut self.st.louder {
+                    if l.exe.eq_ignore_ascii_case(&exe) {
+                        l.muted = on;
+                    }
+                }
+                if self.st.volume_until.is_some() {
+                    self.st.volume_until = Some(Instant::now() + crate::input::LEVEL);
+                    self.dirty |= topic::PILL;
+                }
                 let _ = self.to.audio.send(audio::Cmd::SessionMute(exe, on));
+                self.dirty |= topic::SOUND;
+            }
+            Act::Outputs(exe) => {
+                let open = self.st.outputs.as_ref().is_none_or(|o| o.0 != exe);
+                self.st.outputs = open.then(|| (exe.clone(), None));
+                if open {
+                    let _ = self.to.route.send(Ask { exe, to: None });
+                }
+                self.dirty |= topic::SOUND;
+            }
+            Act::PlayThrough(exe, id) => {
+                self.st.outputs = Some((exe.clone(), Some(id.clone())));
+                let _ = self.to.route.send(Ask { exe, to: Some(id) });
                 self.dirty |= topic::SOUND;
             }
             Act::Mode(m) => {
@@ -806,6 +906,14 @@ impl App {
                 crate::pick::colour(&self.link);
             }
             Act::Quit => self.quit(),
+            Act::AlertSound(s) => {
+                self.set(|c| c.alerts.sound = s);
+                self.alert_sound();
+            }
+            Act::TestAlert => {
+                self.say(tr("Notification"), tr("This is how notifications sound in the pill"));
+                self.alert_sound();
+            }
             Act::RestartExplorer => util::thread("explorer", || {
                 let mut pids: Vec<u32> = taskbar::explorer_bars().into_iter().map(wins::pid).collect();
                 pids.dedup();
@@ -957,6 +1065,7 @@ impl App {
         });
     }
     fn timer(&mut self, t: Timer) {
+        self.st.reset_timer_focus_choice();
         self.st.timer = Some(t);
         self.timer_changed();
         if self.panel() == Some(&What::Start) {
@@ -1067,6 +1176,16 @@ impl App {
         self.st.naming = Some(id);
         self.set_field(Some(Field::FolderName));
     }
+    /// Go into a folder of all apps in the grid, or back out of it. The search field stays: what is typed
+    /// there is looked for among all apps, as outside the folder.
+    pub fn show_apps_folder(&mut self, name: Option<String>) {
+        self.show_focus(None);
+        self.set_field(Some(Field::Search));
+        self.st.apps_folder = name;
+        self.shown.tip = None;
+        self.cancel(Tick::Tip);
+        self.dirty |= topic::VIEW;
+    }
     pub fn show_folder(&mut self, id: Option<u32>) {
         self.show_focus(None);
         self.set_field(id.is_none().then_some(Field::Search));
@@ -1084,7 +1203,7 @@ impl App {
             a.dirty |= topic::EDIT;
         };
         match f {
-            Field::Search | Field::Filter | Field::Clips | Field::Find => {}
+            Field::Search | Field::Filter | Field::Clips | Field::Find | Field::Emoji => {}
             Field::FolderName => self.set_field(None),
             Field::Todo | Field::Agenda => {
                 let today = self.st.today();
