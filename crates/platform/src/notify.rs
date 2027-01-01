@@ -106,19 +106,24 @@ fn notes(db: &Db, now: i64, booted: i64, known: &[Note]) -> Option<Vec<Note>> {
         let values: Vec<(String, String)> = values.into_iter().filter_map(|r| <[String; 2]>::try_from(r).ok()).map(|[k, v]| (k, v)).collect();
         let Visual { mut lines, face, source } = visual(&xml, &values);
         let title = if lines.is_empty() { String::new() } else { lines.remove(0) };
+        let app = known
+            .iter()
+            .find(|n| n.aumid == sender && !n.app.is_empty())
+            .map(|n| n.app.clone())
+            .or_else(|| ardor_core::toast::phone_app(&xml))
+            .or_else(|| {
+                let name = crate::apps::sender_name(&sender);
+                if name.is_empty() && ardor_core::toast::from_phone(&sender) {
+                    let fallback = crate::apps::sender_name("Microsoft.YourPhone_8wekyb3d8bbwe!App");
+                    (!fallback.is_empty()).then_some(fallback)
+                } else {
+                    (!name.is_empty()).then_some(name)
+                }
+            })
+            .unwrap_or_default();
         out.push(Note {
             id,
-            app: known.iter().find(|n| n.aumid == sender).map_or_else(
-                || {
-                    let name = crate::apps::sender_name(&sender);
-                    if name.is_empty() && ardor_core::toast::from_phone(&sender) {
-                        crate::apps::sender_name("Microsoft.YourPhone_8wekyb3d8bbwe!App")
-                    } else {
-                        name
-                    }
-                },
-                |n| n.app.clone(),
-            ),
+            app,
             click: session(&sender, &group).map(Click::Open).or_else(|| click_named(&xml, &tag)),
             aumid: sender,
             title,
