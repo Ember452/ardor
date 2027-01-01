@@ -1366,11 +1366,28 @@ impl App {
             return;
         }
         if code == FLASH {
-            if h != self.st.active && self.st.attention.insert(h) {
-                self.dirty |= topic::APPS;
-                if let Some(id) = self.st.owner.get(&h).cloned() {
-                    self.poke(&self.st.icon_of(&id, h), Poke::Hop(LEAP));
-                    self.flashes(&id);
+            let root = wins::root_owner(h);
+            let front = wins::foreground();
+            let front_root = if front != 0 { wins::root_owner(front) } else { 0 };
+            let front_is_ours = self.screens.iter().any(|s| s.input == front || s.input == front_root);
+            let flashing_app = self.st.owner.get(&h).cloned();
+            let front_pid = if front != 0 && !front_is_ours && !self.st.owner.contains_key(&front_root) && !self.st.owner.contains_key(&front) { wins::app_pid(front) } else { 0 };
+            let active_app = active_app_id(&self.st, front, front_root, front_is_ours, front_pid);
+            match flash_action(h, root, self.st.active, front, front_root, flashing_app.as_deref(), active_app.as_deref()) {
+                FlashAction::Ignore => {}
+                action => {
+                    // It may still be amber from the message before.
+                    let anew = self.flashing.lit(h, Instant::now());
+                    if self.st.attention.insert(h) || anew {
+                        // Only a window on the bar has an icon to mark. Others may flash all day, as a hidden one of WSL does every second.
+                        if let Some(id) = flashing_app {
+                            self.dirty |= topic::APPS;
+                            if action == FlashAction::Notify {
+                                self.poke(&self.st.icon_of(&id, h), Poke::Hop(LEAP));
+                                self.flashes(&id);
+                            }
+                        }
+                    }
                 }
             }
             return;
@@ -1548,13 +1565,18 @@ impl App {
         // A window can belong to another one and still have a place of its own in the list.
         let own = self.st.wins.iter().any(|w| w.hwnd == front);
         ardor_core::tasks::used(&mut self.recent, if own { front } else { h });
+        let mut cleared = self.st.attention.remove(&h);
+        if front != h {
+            cleared |= self.st.attention.remove(&front);
+        }
         if self.st.active != h {
             self.screen_time();
             self.st.active = h;
-            self.st.attention.remove(&h);
             if let Some(id) = self.st.owner.get(&h) {
                 self.st.blinking.remove(id);
             }
+            self.dirty |= topic::APPS;
+        } else if cleared {
             self.dirty |= topic::APPS;
         }
         // The time goes to the browser, not to a profile that may be gone tomorrow.
@@ -3856,6 +3878,90 @@ fn in_sight<'a>(wins: &'a [wins::Win], behind: &'a [isize]) -> impl Iterator<Ite
 
 fn active_levels(listening: bool, playing: bool, incoming: [f32; os::audio::BANDS]) -> Option<[f32; os::audio::BANDS]> {
     (listening && playing).then_some(incoming)
+}
+
+fn should_focus_tray_input(in_panel: bool, grant_focus: bool, already_focused: bool) -> bool {
+    (in_panel || grant_focus) && !already_focused
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum FlashAction {
+    /// The flashing window (or its root owner) is already in front.
+    Ignore,
+    /// Another window of the active app flashed: mark the window without hopping or popping a pill notice.
+    MarkOnly,
+    /// A background app flashed: mark the window, hop its icon, and show the pill notice.
+    Notify,
+}
+
+/// The app currently in front, using `front_pid` to recognise newly opened unowned dialogs before `Tick::Windows` runs.
+fn active_app_id(st: &State, front: isize, front_root: isize, front_is_ours: bool, front_pid: u32) -> Option<String> {
+    if front == 0 || front_is_ours {
+        return st.owner.get(&st.active).cloned();
+    }
+    for h in [front_root, front] {
+        if h != 0 {
+            if let Some(id) = st.owner.get(&h) {
+                return Some(id.clone());
+            }
+        }
+    }
+    if front_pid != 0 {
+        if let Some(w) = st.wins.iter().find(|w| w.pid == front_pid) {
+            return st.owner.get(&w.hwnd).cloned();
+        }
+    }
+    None
+}
+
+/// How to respond to a `HSHELL_FLASH` for `flashing` (whose root owner is `flashing_root`).
+fn flash_action(flashing: isize, flashing_root: isize, active: isize, front: isize, front_root: isize, flashing_app: Option<&str>, active_app: Option<&str>) -> FlashAction {
+    let same_window = flashing == active || (flashing_root != 0 && flashing_root == active) || (front != 0 && (flashing == front || (flashing_root != 0 && flashing_root == front_root)));
+    if same_window {
+        return FlashAction::Ignore;
+    }
+    if flashing_app.is_some_and(|id| active_app == Some(id)) {
+        return FlashAction::MarkOnly;
+    }
+    FlashAction::Notify
+}
+
+/// Whether the pointer is on what shows the current notification: the corner card, or the pill on a screen that shows
+/// that notification and is not covered by a newer screenshot.
+fn toast_pointed(st: &State, hovered: Option<(isize, Slot)>, now: Instant) -> bool {
+    let Some(t) = &st.toast else { return false };
+    match hovered {
+        Some((monitor, Slot::Note)) => st.cfg.alerts.card != Corner::Off && st.tells(monitor),
+        Some((monitor, Slot::Bar(Island::Pill))) => st.cfg.alerts.card == Corner::Off && st.tells(monitor) && !st.shot.is_some_and(|s| s.until > now && s.until > t.until),
+        _ => false,
+    }
+}
+
+/// Keeps a notification open while what shows it is pointed at, and clears it once its time is up.
+fn expire_toast(st: &mut State, hovered: Option<(isize, Slot)>, now: Instant) {
+    if toast_pointed(st, hovered, now) {
+        if let Some(t) = &mut st.toast {
+            t.until = t.until.max(now + Duration::from_secs(1));
+        }
+    }
+    if st.toast.as_ref().is_some_and(|t| t.until <= now) {
+        st.toast = None;
+    }
+}
+
+/// Whether Settings stays open when clicking bar actions (apps, windows, desktops).
+pub fn keeps_open_on_bar(panel: Option<&What>) -> bool {
+    matches!(panel, Some(What::Settings(_)))
+}
+
+fn keeps_tray_menu(stays: bool, in_menu: bool) -> bool {
+    !stays || in_menu
+}
+fn tray_click_closes(ours: bool, soft: bool, keeps_menu: bool) -> bool {
+    !ours && !soft && !keeps_menu
+}
+fn tray_wait_settled(focus: MenuFocus, foreground: Foreground, settled: bool, stays: bool) -> bool {
+    settled || (focus == MenuFocus::Waiting && foreground == Foreground::Elsewhere && stays)
 }
 
 #[cfg(test)]
