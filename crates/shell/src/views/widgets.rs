@@ -201,7 +201,14 @@ fn more_apps(ui: &mut Ui) {
                 ui.p.fill(r.center(34.0, 34.0), 10.0, c.warn.alpha(0.22));
             }
             let icon = rect(r.cx() - icon / 2.0, r.cy() - icon / 2.0 - 1.0, icon, icon);
-            ui.picture(&IconRef::App(t.id.clone()), icon);
+            if ardor_core::folders::of_key(&t.id).is_some() {
+                draw_sprite(ui.p, &c, &super::bar::picture(st, t, &name), icon);
+            } else {
+                match st.app_icon(&t.id).filter(|_| t.windows.len() > 1) {
+                    Some(b) => draw_sprite(ui.p, &c, &Drawn::Stack(b), icon),
+                    None => ui.picture(&IconRef::App(t.id.clone()), icon),
+                }
+            }
             if let Some(b) = st.badge(t) {
                 b.draw(ui.p, b.place(icon));
             }
