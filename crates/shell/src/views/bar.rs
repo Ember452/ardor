@@ -1423,7 +1423,9 @@ fn says(f: &mut Flow, st: &State, ctx: Ctx, what: Pill, wide: f32) {
             };
             // The keys take the place of the wave, and what else they need from the title. They end at the same place with every
             // song, so that nobody has to look for them. A title with too little room for it is left out.
-            let left = (keys.width - COVER - 3.0 * KEY - 14.0).max(0.0);
+            // A video on its own leads nowhere, so there is only one key.
+            let count = if t.can_prev || t.can_next { 3.0 } else { 1.0 };
+            let left = (keys.width - COVER - count * KEY - 14.0).max(0.0);
             f.add(left, |ui, r| {
                 if left >= TITLE {
                     song(ui, st, t, r);
@@ -1436,14 +1438,13 @@ fn says(f: &mut Flow, st: &State, ctx: Ctx, what: Pill, wide: f32) {
                 // A song runs from left to right in every language.
                 all.reverse();
             }
-            for (can, glyph, label, cmd) in all {
+            for (can, glyph, label, cmd) in all.into_iter().filter(|k| count > 1.0 || k.0) {
                 f.add(KEY, |ui, r| {
                     let r = r.center(30.0, 30.0);
                     if can {
                         ui.icon_button(r, glyph, label, Act::Media(cmd));
                     } else {
-                        // It keeps its place, so that the others keep theirs.
-                        ui.p.icon(glyph, r, 15.0, c.faint);
+                        // Not there, but its place is, so that the others keep theirs.
                         ui.spot(r, label, 0.0, Act::None).glow = None;
                     }
                 });
