@@ -328,9 +328,17 @@ impl Restart {
 
 /// While Explorer's window is in front, icons go there and never reach us. Afterwards the programs without an
 /// icon here are asked again. Those that have one are left alone: they would take it away and add it again.
-fn without_icon(windows: impl IntoIterator<Item = isize>, icons: &[Icon], pid: impl Fn(isize) -> u32) -> Vec<isize> {
-    let known: Vec<u32> = icons.iter().filter(|i| i.available()).map(|i| pid(i.hwnd)).chain([std::process::id()]).collect();
-    windows.into_iter().filter(|w| !known.contains(&pid(*w))).collect()
+fn without_icon(windows: impl IntoIterator<Item = isize>, icons: &[Icon], who: impl Fn(isize) -> (u32, isize)) -> Vec<isize> {
+    let known: Vec<_> = icons.iter().filter(|i| i.available()).map(|i| who(i.hwnd)).chain([(std::process::id(), 0)]).collect();
+    windows.into_iter().filter(|w| !known.contains(&who(*w))).collect()
+}
+/// Who answers for the icon of a window: its program. Only the windows of Explorer know nothing of each other, such as those
+/// for Bluetooth and the volume, so there each answers for itself.
+fn who(explorer: u32, pid: impl Fn(isize) -> u32) -> impl Fn(isize) -> (u32, isize) {
+    move |w| match pid(w) {
+        p if p == explorer => (p, w),
+        p => (p, 0),
+    }
 }
 
 /// How often each window was asked for its icon. Most programs never had one, so there has to be an end to it. What is new
@@ -361,11 +369,11 @@ impl Asked {
         true
     }
     /// `windows` are all there are; the others are forgotten.
-    fn missing(&mut self, windows: Vec<isize>, icons: &[Icon], pid: impl Fn(isize) -> u32) -> Vec<isize> {
+    fn missing(&mut self, windows: Vec<isize>, icons: &[Icon], who: impl Fn(isize) -> (u32, isize)) -> Vec<isize> {
         let there: HashSet<isize> = windows.iter().copied().collect();
         self.blind.retain(|w, _| there.contains(w));
         self.confirmed.retain(|w, _| there.contains(w));
-        without_icon(windows, icons, pid).into_iter().filter(|w| self.again(*w)).collect()
+        without_icon(windows, icons, who).into_iter().filter(|w| self.again(*w)).collect()
     }
 }
 
@@ -409,6 +417,13 @@ struct Host {
     asked: Asked,
     /// How many of `CALLS` are over.
     calls: usize,
+}
+impl Host {
+    /// The windows to be asked for their icon once more.
+    fn missing(&mut self) -> Vec<isize> {
+        let explorer = explorer().map_or(0, crate::wins::pid);
+        self.asked.missing(owners(), &self.icons, who(explorer, window_pid))
+    }
 }
 thread_local!(static HOST: RefCell<Option<Host>> = const { RefCell::new(None) });
 static WINDOW: AtomicIsize = AtomicIsize::new(0);
@@ -647,7 +662,7 @@ unsafe extern "system" fn tasks_proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> L
     }
     if m == OVERLAY {
         // The icon belongs to the program and may be gone once it has its answer.
-        let image = if l.0 != 0 && badges_wanted() { image::from_hicon(HICON(l.0 as _)) } else { None };
+        let image = if l.0 != 0 { image::from_hicon(HICON(l.0 as _)) } else { None };
         badges(|all| put_badge(all, w.0 as isize, image));
     }
     real_tasks().map_or(LRESULT(0), |real| pass(real, m, w, l))
@@ -662,12 +677,6 @@ fn badges(change: impl FnOnce(&mut Badges) -> bool) {
         post(Event::Badges(all));
     }
 }
-/// "Show badges on taskbar apps" in the settings of Windows.
-pub(crate) fn badges_wanted() -> bool {
-    use windows::Win32::System::Registry::HKEY_CURRENT_USER;
-    crate::util::reg_u32(HKEY_CURRENT_USER, r"Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced", "TaskbarBadges") != Some(0)
-}
-
 const RAISE: usize = 1;
 const CALL: usize = 2;
 /// Not every program hears the first call, above all while Windows is still starting. Seconds between the ones after it.
@@ -675,8 +684,7 @@ const CALLS: [u32; 3] = [3, 12, 40];
 /// Somebody looks at the icons, and one may be missing.
 const LOOK: usize = 3;
 
-/// Windows of other programs that may have an icon. Many keep it in a window that only takes messages, which no broadcast
-/// reaches. Explorer has none that we would miss.
+/// Windows that may have an icon. Many programs keep it in one that only takes messages, which no broadcast reaches.
 fn owners() -> Vec<isize> {
     let mut all = crate::wins::all();
     let mut last = None;
@@ -688,8 +696,7 @@ fn owners() -> Vec<isize> {
             break;
         }
     }
-    let shell = explorer().map(crate::wins::pid);
-    all.into_iter().filter(|h| Some(crate::wins::pid(*h)) != shell).map(id).collect()
+    all.into_iter().map(id).collect()
 }
 /// Ask programs to add their icon again. Posted, so one that hangs cannot hold us up.
 fn call(owners: Vec<isize>) {
@@ -740,7 +747,7 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT
                             if adopt(&mut host.icons, &r, image, crate::wins::exists) {
                                 events.push((host.post.clone(), Event::Icons(host.icons.clone())));
                             }
-                            if r.hwnd != 0 && host.asked.confirmed_missing(r.hwnd, Instant::now()) {
+                            if r.hwnd != 0 && asked.confirmed_missing(r.hwnd, Instant::now()) {
                                 ask.push(r.hwnd);
                             }
                         }
@@ -760,7 +767,6 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT
                 ok
             }
             WM_TIMER if w.0 == CALL => {
-                let windows = owners();
                 let ask = HOST.with_borrow_mut(|host| {
                     let host = host.as_mut()?;
                     host.calls += 1;
@@ -768,14 +774,13 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT
                         Some(s) => SetTimer(Some(h), CALL, s * 1000, None) != 0,
                         None => KillTimer(Some(h), CALL).is_ok(),
                     };
-                    Some(host.asked.missing(windows, &host.icons, window_pid))
+                    Some(host.missing())
                 });
                 call(ask.unwrap_or_default());
                 LRESULT(0)
             }
             WM_TIMER if w.0 == LOOK => {
-                let windows = owners();
-                call(HOST.with_borrow_mut(|host| host.as_mut().map(|host| host.asked.missing(windows, &host.icons, window_pid))).unwrap_or_default());
+                call(HOST.with_borrow_mut(|host| host.as_mut().map(Host::missing)).unwrap_or_default());
                 LRESULT(0)
             }
             WM_TIMER => {
@@ -806,7 +811,7 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT
                     }
                     ask = host.restart.tick(bar, first == Some(h), &host.icons, window_pid);
                     if back {
-                        let more = host.asked.missing(owners(), &host.icons, window_pid);
+                        let more = host.missing();
                         ask.extend(more.into_iter().filter(|w| !ask.contains(w)).collect::<Vec<_>>());
                     }
                     (n != host.icons.len()).then(|| (host.post.clone(), host.icons.clone()))
@@ -1216,18 +1221,19 @@ mod tests {
         };
         let img = Some(Pixels { w: 1, h: 1, bgra: vec![255; 4] }.into());
         let icon = Icon { hwnd: 2, image: img.clone(), ..Default::default() };
-        assert_eq!(without_icon(1..=5, &[icon], owner), [3, 4]);
+        assert_eq!(without_icon(1..=5, std::slice::from_ref(&icon), who(0, owner)), [3, 4]);
         // A hidden or image-less placeholder icon must not silence re-asking its process.
         let hidden = Icon { hwnd: 2, image: img, hidden: true, ..Default::default() };
         assert_eq!(without_icon(1..=5, &[hidden], owner), [1, 2, 3, 4]);
         let blank = Icon { hwnd: 2, ..Default::default() };
-        assert_eq!(without_icon(1..=5, &[blank], owner), [1, 2, 3, 4]);
-        assert_eq!(without_icon(1..=5, &[], owner), [1, 2, 3, 4]);
+        assert_eq!(without_icon(1..=5, &[blank], who(0, owner)), [1, 2, 3, 4]);
+        assert_eq!(without_icon(1..=5, &[], who(0, owner)), [1, 2, 3, 4]);
+        assert_eq!(without_icon(1..=5, &[icon], who(7, owner)), [1, 3, 4], "in Explorer, the icon of one window says nothing about another");
     }
     #[test]
     fn nobody_is_asked_for_an_icon_forever() {
         let mut asked = Asked::default();
-        let owner = |h| h as u32 + 1_000_000;
+        let owner = |h| (h as u32 + 1_000_000, 0);
         for _ in 0..TRIES {
             assert_eq!(asked.missing(vec![1, 2], &[], owner), [1, 2]);
         }
