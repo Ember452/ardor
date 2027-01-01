@@ -879,13 +879,16 @@ impl App {
         self.expect();
         self.close_popover(false);
         self.starts(&id);
-        let profile = self.st.profile(&id).cloned();
+        let profile = self.st.profile(self.st.stands_for(&id)).cloned();
+        // A pin that stands for more than a program starts through its shortcut, which is where the arguments
+        // are: Hyper-V Manager is one console file of many in mmc.exe, and only the shortcut names it.
+        let target = if admin { id } else { ardor_core::tasks::pin_file(&id, &self.st.shortcuts).to_string() };
         util::thread("launch", move || {
             if let Some(p) = profile {
                 let (program, args) = p.start();
                 util::run(&program, &args, admin);
             } else {
-                apps::launch(&id, admin);
+                apps::launch(&target, admin);
             }
         });
     }

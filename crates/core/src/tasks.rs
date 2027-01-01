@@ -390,6 +390,13 @@ pub fn own_shortcut<'a>(aumid: &str, shortcuts: &'a [Shortcut], apps: &[(&str, &
     (s.program.is_empty() && !s.file.is_empty() && !apps.iter().any(|a| a.0.eq_ignore_ascii_case(aumid))).then_some(&s.file)
 }
 
+/// Where a pin that stands for more than a program goes: the shortcut. A console file sits in the program that
+/// shows it, so the icon is in the shortcut, and so are the arguments — Hyper-V Manager is one console file of many
+/// in mmc.exe.
+pub fn pin_file<'a>(id: &'a str, shortcuts: &'a [Shortcut]) -> &'a str {
+    shortcuts.iter().find(|s| s.id == id).filter(|s| s.program.is_empty() && !s.file.is_empty()).map_or(id, |s| &s.file)
+}
+
 /// Whether an id is that of one profile of the browser `app`: they add the profile to their own id, after a dot. The first
 /// profile goes by the id of the browser.
 pub fn is_profile(id: &str, app: &str) -> bool {
@@ -785,6 +792,18 @@ mod tests {
         assert_eq!([1, 3].map(|active| playing("In another tab", &all, active)), [Some(1), Some(3)]);
         assert_eq!((playing(" ", &all, 9), playing("Northern Lights", &[], 1)), (Some(1), None));
     }
+    #[test]
+    fn a_pin_with_arguments_goes_by_its_shortcut() {
+        // Hyper-V Manager is a console file in mmc.exe: the icon and the arguments are both in the shortcut.
+        let shortcuts = [
+            Shortcut { id: r"C://Windows//System32//mmc.exe".into(), program: String::new(), file: r"C://Pins//Hyper-V Manager.lnk".into() },
+            Shortcut { id: r"C://Pins//Editor.exe".into(), program: r"C://Pins//Editor.exe".into(), file: r"C://Pins//Editor.lnk".into() },
+        ];
+        assert_eq!(pin_file(&shortcuts[0].id, &shortcuts), r"C://Pins//Hyper-V Manager.lnk");
+        assert_eq!(pin_file(&shortcuts[1].id, &shortcuts), r"C://Pins//Editor.exe", "a program of its own starts as it is");
+        assert_eq!(pin_file("gone", &shortcuts), "gone", "nothing known about it");
+    }
+
     #[test]
     fn whose_window() {
         let apps = [

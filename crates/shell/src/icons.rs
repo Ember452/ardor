@@ -83,10 +83,12 @@ pub fn load(key: &str, window: Option<isize>) -> Option<Pixels> {
     if key.contains(":\\") && ["png", "jpg", "jpeg", "ico", "webp", "bmp"].contains(&ext.as_str()) {
         return image::load(key, SIZE.load(Relaxed).max(96) as u32).ok().map(round);
     }
-    // Without an icon in the program Windows would only give a blank one.
-    let own = window.filter(|_| matches!(ext.as_str(), "exe" | "lnk") && !apps::has_icon(key)).and_then(wins::icon);
-    let app = || apps::icon(key, SIZE.load(Relaxed), LIGHT.load(Relaxed));
-    own.or_else(app).or_else(|| apps::sender_icon(key)).or_else(|| window.and_then(wins::icon)).map(round)
+    // A program that hosts others, as the one of the consoles does, shows an icon of its own in every
+    // window; without an icon in the program itself Windows would only give a blank one.
+    let own = window.filter(|_| ext == "exe").and_then(wins::icon).filter(image::shows);
+    let app = apps::icon(key, SIZE.load(Relaxed), LIGHT.load(Relaxed));
+    let own = own.filter(|own| !apps::has_icon(key) || app.as_ref().is_none_or(|app| image::differs(app, own)));
+    own.or(app).or_else(|| apps::sender_icon(key)).map(round)
 }
 
 #[cfg(test)]

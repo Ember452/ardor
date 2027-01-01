@@ -1177,7 +1177,8 @@ fn apps(f: &mut Flow, st: &State, ctx: Ctx) {
                 _ => String::new(),
             };
             let icon = place(r, icon, edge);
-            let draw = match st.app_icon(&t.id) {
+            // A pin that stands for more than a program, as one of the consoles, shows the icon of its shortcut.
+            let draw = match st.app_icon(st.task_icon(t)) {
                 Some(b) => Drawn::Icon(b, 1.0),
                 None => Drawn::Letter(name),
             };

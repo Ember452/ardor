@@ -1205,6 +1205,11 @@ impl State {
     pub fn app(&self, id: &str) -> Option<&os::apps::App> {
         self.apps.iter().find(|a| a.id == id)
     }
+    /// The picture of a task button. A pin that stands for more than a program, as one of the consoles
+    /// does, shows the icon of its shortcut, which is the one Windows shows as well.
+    pub fn task_icon<'a>(&'a self, t: &'a Task) -> &'a str {
+        ardor_core::tasks::pin_file(&t.id, &self.shortcuts)
+    }
     /// The profile of a browser that a button stands for, if it is one without a shortcut on the taskbar.
     pub fn profile(&self, id: &str) -> Option<&Profile> {
         self.profiles.get(id).or_else(|| self.cfg.bar.profiles.get(id))
