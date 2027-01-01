@@ -171,7 +171,7 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
             st.timer = Some(Timer { total: 1500, ends: Instant::now() + std::time::Duration::from_secs(1112), paused: None, focus: true });
             return Some(vec![]);
         }
-        "settings-focus" => What::Settings(Page::Focus),
+        "settings-focus" => What::Settings(Page::Alerts),
         "bar-stacked" => {
             st.tasks[0].windows.push(2);
             return Some(vec![]);
@@ -585,7 +585,7 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
         }
         "settings-town" => {
             st.cfg.weather.town = None;
-            What::Settings(Page::Feeds)
+            What::Settings(Page::Islands)
         }
         "menu-sender" => What::Menu(Menu::Sender("Notes".into(), "Notes".into(), true)),
         "menu-tray" => {
@@ -654,6 +654,7 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
         "welcome1" => What::Welcome(1),
         "welcome2" => What::Welcome(2),
         _ => match name.split_once('-') {
+            // The page of the pill, with players to leave out and words of its own.
             Some(("settings", "pill")) => {
                 (st.cfg.pill.at_rest, st.cfg.pill.words) = (AtRest::Words, "Back at two".into());
                 st.bright = Some(70);
@@ -661,8 +662,7 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
                 st.players = vec![player(1, "MSEdge"), player(2, "Spotify.exe")];
                 st.cfg.pill.quiet = vec!["MSEdge".into()];
                 st.drafts.insert(Field::Words, TextBox::new("Back at two"));
-                st.drafts.insert(Field::Find, TextBox::new(tr("Pill")));
-                What::Settings(Page::Islands)
+                What::Settings(Page::Pill)
             }
             Some(("settings", p)) => {
                 // `settings-bar-screen`: for one screen alone.

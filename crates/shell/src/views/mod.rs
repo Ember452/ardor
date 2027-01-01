@@ -139,7 +139,8 @@ pub fn topics(w: &What) -> u32 {
         What::Tip(_) => 0,
         What::Note => NOTES | ICONS,
         What::Level => PILL | SOUND | POWER | ICONS,
-        What::Settings(Page::Focus) => VIEW | EDIT | ICONS | UPDATE | APPS,
+        // The alerts list the apps that focus may show, so they change with the apps.
+        What::Settings(Page::Alerts) => VIEW | EDIT | ICONS | UPDATE | APPS,
         What::Settings(_) | What::Welcome(_) => VIEW | EDIT | ICONS | UPDATE | PLAYERS,
     }
 }

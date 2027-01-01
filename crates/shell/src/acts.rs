@@ -460,6 +460,10 @@ impl App {
                 self.st.only = key;
                 self.dirty |= topic::VIEW;
             }
+            Act::Fold(id, open) => {
+                self.st.folds.insert(id, open);
+                self.dirty |= topic::VIEW;
+            }
             Act::Paste(id) => self.paste(id),
             Act::StashCopy(id) => self.copy_item(id),
             Act::Words(path) => {

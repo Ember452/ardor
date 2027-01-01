@@ -150,42 +150,28 @@ pub enum Menu {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Page {
-    General,
     Look,
     Bar,
     /// What the islands are and show.
     Islands,
+    /// The pill on its own, with the music in it.
+    Pill,
     /// Their icons on the bar, their windows and the switching between them.
     Apps,
-    Home,
-    Focus,
-    Quick,
     Search,
+    Home,
+    Quick,
+    /// Notifications, and the focus that quiets them.
     Alerts,
+    /// The keys taken over from Windows, and what Win+V shows.
     Keys,
     Ai,
-    Feeds,
-    Privacy,
+    General,
     About,
 }
 impl Page {
-    pub const ALL: [Page; 15] = [
-        Page::General,
-        Page::Look,
-        Page::Bar,
-        Page::Islands,
-        Page::Apps,
-        Page::Home,
-        Page::Focus,
-        Page::Quick,
-        Page::Search,
-        Page::Alerts,
-        Page::Keys,
-        Page::Ai,
-        Page::Feeds,
-        Page::Privacy,
-        Page::About,
-    ];
+    /// In the order of the navigation, where About stands apart at the bottom.
+    pub const ALL: [Page; 13] = [Page::Look, Page::Bar, Page::Islands, Page::Pill, Page::Apps, Page::Search, Page::Home, Page::Quick, Page::Alerts, Page::Keys, Page::Ai, Page::General, Page::About];
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -382,6 +368,8 @@ pub enum Act {
     Tab(Tab),
     /// Change the settings for this screen, or for all.
     Only(Option<String>),
+    /// Open or close a folded part of the settings, by its name.
+    Fold(&'static str, bool),
     /// Copy it and put it where the user was writing.
     Paste(u64),
     StashCopy(u64),
@@ -958,6 +946,9 @@ pub struct State {
     pub settings_at: (f32, f32),
     /// The settings page shown last, so reopening returns to it.
     pub settings_page: Page,
+    /// Whether a folded part of the settings is open or closed, as somebody last left it, by its name. A part that is not in
+    /// here is open while something in it is not as it was at first, or while something is looked for, and closed otherwise.
+    pub folds: BTreeMap<&'static str, bool>,
 }
 
 /// A screen, as the settings list it.
@@ -1161,7 +1152,9 @@ impl State {
             autostart: false,
             installed: false,
             settings_at: (0.0, 0.0),
-            settings_page: Page::General,
+            // The first page of the navigation, so that the first look starts at the top of it.
+            settings_page: Page::Look,
+            folds: BTreeMap::new(),
         }
     }
     /// Whether things move, or are where they belong at once.
