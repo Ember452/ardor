@@ -661,7 +661,13 @@ pub fn launch(id: &str, admin: bool) -> bool {
         }
         return crate::util::run(&format!("shell:AppsFolder\\{id}"), "", true);
     }
-    crate::util::run(&if direct { id.to_string() } else { format!("shell:AppsFolder\\{id}") }, "", admin) || id == EXPLORER && crate::util::run(&crate::util::explorer(), "", admin)
+    let target = if direct { id.to_string() } else { format!("shell:AppsFolder\\{id}") };
+    if id == EXPLORER {
+        // Explorer already has the desktop environment; keep the existing fallback for its own entry.
+        crate::util::run(&target, "", admin) || crate::util::run(&crate::util::explorer(), "", admin)
+    } else {
+        crate::util::run_app(&target, "", admin)
+    }
 }
 
 /// Whether files can be handed to it. A game of Steam is a link, and Explorer shows files but opens none itself.
@@ -1183,6 +1189,43 @@ mod tests {
         assert_eq!(source(w!(r"C:\Windows\not there.exe")), None, "Windows would give a blank one");
         std::fs::remove_file(&file).unwrap();
         assert_eq!(icon_source(&id), None);
+    }
+    #[test]
+    #[ignore = "requires an interactive, non-elevated Windows desktop with Explorer"]
+    fn app_launch_uses_desktop_environment() {
+        use std::process::Command;
+        use std::time::{Duration, Instant};
+        const PROBE: &str = "ARDOR_TEST_APP_LAUNCH_ENV_2190";
+        if std::env::var_os(PROBE).is_none() {
+            // Set a marker on the child test process only, never in the registry or this process.
+            let status =
+                Command::new(std::env::current_exe().unwrap()).args(["--exact", "apps::tests::app_launch_uses_desktop_environment", "--ignored"]).env(PROBE, "stale-parent-value").status().unwrap();
+            assert!(status.success());
+            return;
+        }
+        assert_eq!(std::env::var(PROBE).as_deref(), Ok("stale-parent-value"));
+        unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) }.ok().unwrap();
+        let out = std::env::temp_dir().join(format!("ardor-launch-env-{}.txt", std::process::id()));
+        let shortcut = out.with_extension("lnk");
+        let _ = std::fs::remove_file(&out);
+        let path = out.to_string_lossy().replace('\'', "''");
+        let args = format!(r#"-NoProfile -NonInteractive -Command "[IO.File]::WriteAllText('{path}', '[' + [string]$env:{PROBE} + ']')"#);
+        write_link(&shortcut, &crate::util::system(r"WindowsPowerShell\v1.0\powershell.exe"), &args, "Ardor environment probe").unwrap();
+        assert!(launch(&shortcut.to_string_lossy(), false));
+        let until = Instant::now() + Duration::from_secs(15);
+        let value = loop {
+            if let Ok(value) = std::fs::read_to_string(&out) {
+                if value.ends_with(']') {
+                    break value;
+                }
+            }
+            assert!(Instant::now() < until, "launched app did not produce its environment");
+            std::thread::sleep(Duration::from_millis(50));
+        };
+        let _ = std::fs::remove_file(&out);
+        let _ = std::fs::remove_file(&shortcut);
+        unsafe { CoUninitialize() };
+        assert_eq!(value, "[]", "app inherited the stale caller's environment");
     }
     #[test]
     fn a_document_is_forgotten_but_not_deleted() {
