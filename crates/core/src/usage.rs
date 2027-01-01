@@ -184,10 +184,12 @@ fn moment(v: &Value) -> Option<i64> {
         let seconds = if s.as_bytes().get(16) == Some(&b':') { part(17..19)? } else { 0 };
         t += part(11..13)? * 3600 + part(14..16)? * 60 + seconds;
     }
-    // `+02:00` at the end.
-    let zone = s.len().checked_sub(6).and_then(|i| s.get(i..)).filter(|z| s.len() > 19 && z.starts_with(['+', '-']) && z.as_bytes()[3] == b':');
+    // `+02:00` at the end, or `+0200`, which is what `strftime` writes, or `+02`. The end of a day alone, `-02`, is none.
+    let end = |n: usize| s.len().checked_sub(n).and_then(|i| s.get(i..)).filter(|z| s.len() > 18 && z.starts_with(['+', '-']));
+    let zone = end(6).filter(|z| z.as_bytes()[3] == b':').or_else(|| end(5).or_else(|| end(3)).filter(|z| z.bytes().skip(1).all(|b| b.is_ascii_digit())));
     if let Some(z) = zone {
-        let away = z.get(1..3)?.parse::<i64>().ok()? * 3600 + z.get(4..6)?.parse::<i64>().ok()? * 60;
+        let minutes = if z.len() > 3 { z.get(z.len() - 2..)?.parse::<i64>().ok()? } else { 0 };
+        let away = z.get(1..3)?.parse::<i64>().ok()? * 3600 + minutes * 60;
         t -= if z.starts_with('-') { -away } else { away };
     }
     Some(t)
@@ -294,9 +296,11 @@ pub fn codex(jsonl: &str, seen: i64) -> Option<Plan> {
         let mut windows = vec![];
         for k in ["primary", "secondary"] {
             let Some(w) = limits.get(k).filter(|w| w.is_object()) else { continue };
+            // One unavailable window does not make the other reading stale.
+            let Some(used) = percentage(w, &["used_percent", "usedPercent"]) else { continue };
             let long = num(w, &["window_minutes"]).map(|m| length(Some(m))).unwrap_or(if k == "primary" { 5 * 3600 } else { 7 * DAY });
             let resets_at = num(w, &["resets_at", "resetsAt", "reset_at"]).map(secs).or_else(|| num(w, &["resets_in_seconds"]).map(|t| seen + secs(t))).unwrap_or(0);
-            windows.push(Window { label: String::new(), used: percentage(w, &["used_percent", "usedPercent"])?, resets_at, length: long, worth: None });
+            windows.push(Window { used, resets_at, length: long, ..Default::default() });
         }
         (!windows.is_empty()).then(|| Plan { id: "codex".into(), name: "Codex".into(), maker: "Codex".into(), windows, seen, ..Default::default() })
     })
@@ -369,6 +373,10 @@ pub fn own(json: &str, from: &str, seen: i64) -> Vec<Plan> {
     let plan = |v: &Value| {
         let text = |k: &str| v.get(k).and_then(Value::as_str).filter(|t| !t.is_empty()).map(String::from);
         let name = text("name")?;
+        // An optional, source-local identifier lets a name change without losing its place on the bar.
+        let id = text("id")
+            .filter(|id| id.len() <= 128 && id.bytes().all(|c| c.is_ascii_alphanumeric() || matches!(c, b'-' | b'_')))
+            .map_or_else(|| format!("{from}#{name}"), |id| format!("own-id:{from}#{id}"));
         let one = |w: &Value| {
             let of = num(w, &["of"]).filter(|o| *o > 0.0);
             Some(Window {
@@ -383,7 +391,7 @@ pub fn own(json: &str, from: &str, seen: i64) -> Vec<Plan> {
         let balance = Money::read(v, "balance");
         let seen = v.get("seen").and_then(moment).unwrap_or(seen);
         let any = !windows.is_empty() || balance.is_some();
-        any.then(|| Plan { id: format!("{from}#{name}"), maker: text("maker").unwrap_or_else(|| name.clone()), name, windows, balance, seen, spare: 0 })
+        any.then(|| Plan { id, maker: text("maker").unwrap_or_else(|| name.clone()), name, windows, balance, seen, spare: 0 })
     };
     list.iter().filter_map(plan).collect()
 }
@@ -391,6 +399,39 @@ pub fn own(json: &str, from: &str, seen: i64) -> Vec<Plan> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn custom_account_names_can_change_without_losing_their_place() {
+        let read = |name| own(&format!(r#"{{"id":"work-1","name":"{name}","maker":"Codex","windows":[{{"used":42}}]}}"#), "local.json", 1).remove(0);
+        let before = read("Old name");
+        let after = read("New name");
+        assert_eq!(before.id, after.id);
+        assert_eq!(after.name, "New name");
+        let mut cfg = Ai::default();
+        cfg.accounts.insert(before.id, Showing::Hidden);
+        assert_eq!(seats(&cfg, &[after]), [Showing::Hidden]);
+    }
+    #[test]
+    fn custom_account_ids_are_distinct_and_local_to_the_source() {
+        let json = r#"[{"id":"one","name":"Work","windows":[{"used":1}]},{"id":"two","name":"Work","windows":[{"used":2}]},{"name":"one","windows":[{"used":3}]}]"#;
+        let all = own(json, "local.json", 1);
+        assert_eq!(merge(all.clone()).len(), 3);
+        assert_eq!(all[2].id, "local.json#one");
+        let other = own(json, "other.json", 1);
+        assert_ne!(all[0].id, other[0].id);
+        let mut both = all.clone();
+        both.extend(own(json, "local.json", 2));
+        let merged = merge(both);
+        assert_eq!(merged.len(), 3);
+        assert!(merged.iter().all(|p| p.seen == 2));
+    }
+    #[test]
+    fn invalid_or_missing_custom_ids_keep_the_existing_name_based_identity() {
+        for id in ["null".into(), "42".into(), r#""""#.into(), r#""bad#id""#.into(), format!("\"{}\"", "x".repeat(129))] {
+            let json = format!(r#"{{"id":{id},"name":"Work","windows":[{{"used":42}}]}}"#);
+            assert_eq!(own(&json, "local.json", 1)[0].id, "local.json#Work");
+        }
+        assert_eq!(own(r#"{"name":"Work","windows":[{"used":42}]}"#, "local.json", 1)[0].id, "local.json#Work");
+    }
     fn win(used: f32, resets_at: i64, length: i64) -> Window {
         Window { used, resets_at, length, ..Default::default() }
     }
@@ -492,6 +533,26 @@ mod tests {
         assert_eq!(codex(f, 100).unwrap().windows, [win(46.0, 99, 18000), win(61.0, 110, 7 * DAY)]);
     }
     #[test]
+    fn one_unavailable_codex_window_does_not_hide_the_other() {
+        let old =
+            r#"{"timestamp":100,"type":"event_msg","payload":{"type":"token_count","rate_limits":{"primary":{"used_percent":10,"resets_at":500},"secondary":{"used_percent":20,"resets_at":1000}}}}"#;
+        let current =
+            r#"{"timestamp":200,"type":"event_msg","payload":{"type":"token_count","rate_limits":{"primary":{"used_percent":91,"resets_at":600},"secondary":{"used_percent":null,"resets_at":1000}}}}"#;
+        let lines = format!("{old}\n{current}");
+        let expected = [win(91.0, 600, 18000)];
+        let plan = codex(&lines, 300).unwrap();
+        assert_eq!((plan.seen, plan.windows.as_slice()), (200, &expected[..]));
+        let plan = newest_codex(&[(300, lines)], Some(150), |s| Some(s.as_bytes().to_vec())).unwrap();
+        assert_eq!((plan.seen, plan.windows.as_slice()), (200, &[win(91.0, 600, 18000)][..]));
+        assert_eq!(turn(10.0, plan.windows[0].used), Some(Turn::NearlyOut));
+        let current = r#"{"timestamp":200,"type":"event_msg","payload":{"type":"token_count","rate_limits":{"primary":{"used_percent":"NaN"},"secondary":{"used_percent":53,"resets_at":1000}}}}"#;
+        assert_eq!(codex(&format!("{old}\n{current}"), 300).unwrap().windows, [win(53.0, 1000, 7 * DAY)]);
+        let no_reading = current.replace("53", "null");
+        let plan = codex(&format!("{old}\n{no_reading}"), 300).unwrap();
+        assert_eq!((plan.seen, plan.windows.as_slice()), (100, &[win(10.0, 500, 18000), win(20.0, 1000, 7 * DAY)][..]));
+        assert!(codex(&no_reading, 300).is_none());
+    }
+    #[test]
     fn a_newer_reading_counts_even_in_a_file_that_looks_older() {
         let line = |at: i64, used: i64| format!(r#"{{"timestamp":{at},"payload":{{"type":"token_count","rate_limits":{{"primary":{{"used_percent":{used},"resets_at":700}}}}}}}}"#);
         let files = [(300, line(100, 10)), (50, line(200, 20))];
@@ -575,6 +636,11 @@ mod tests {
         assert_eq!(p[0].main(Number::Fullest, 0), None);
     }
     #[test]
+    fn balance_unit_is_understood_as_currency() {
+        let p = own(r#"{"name":"DDP","balance":3.3189,"unit":"USD"}"#, "f", 0);
+        assert_eq!(p[0].balance, Money::new(3.3189, "USD"));
+    }
+    #[test]
     fn reads_what_services_say_about_a_balance() {
         let purses =
             own(r#"{"is_available":true,"balance_infos":[{"currency":"CNY","total_balance":"11.20","granted_balance":"2.00"},{"currency":"USD","total_balance":"0.5"},{"currency":"USD"}]}"#, "f", 5);
@@ -609,6 +675,15 @@ mod tests {
         assert_eq!(m("1970-01-01T05:30+05:30"), Some(0));
         assert_eq!(m("1969-12-31T16:00-08:00"), Some(0));
         assert_eq!(m("1970-01-01T05:30:07+05:30"), Some(7));
+        // What `strftime("%z")` writes.
+        assert_eq!(m("1970-01-01T05:30:00+0530"), Some(0));
+        assert_eq!(m("1969-12-31T16:00-0800"), Some(0));
+        assert_eq!(m("1970-01-01T05:30:07+0530"), Some(7));
+        // Whole hours, as PostgreSQL writes them.
+        assert_eq!(m("1970-01-01T05:00:07+05"), Some(7));
+        assert_eq!(m("1969-12-31 16:00:00.250-08"), Some(0));
+        assert_eq!(m("1969-12-31T16:00-08"), Some(0));
+        assert_eq!((m("1970-01-02"), m("1970-01-01T00:00:09")), (Some(DAY), Some(9)));
         assert_eq!(m("1970-01-01T00:01Z"), Some(60));
         assert_eq!(m("1970-01-01T00:00:05.250Z"), Some(5));
         assert_eq!(moment(&serde_json::json!(1_700_000_000_000i64)), Some(1_700_000_000));
