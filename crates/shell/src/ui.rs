@@ -461,17 +461,30 @@ impl<'a, 'p> Ui<'a, 'p> {
         s
     }
     pub fn segments(&mut self, r: Rect, items: &[(String, bool, Act)]) {
+        // Nothing to share out.
+        if items.is_empty() {
+            return;
+        }
         self.plate(r, 12.0, self.c.well);
         let (back, ink) = if self.c.edge.is_some() { (self.c.accent, self.c.on_accent) } else { (self.c.raised, self.c.text) };
-        // Equal parts, unless one of the texts needs more. Then the others give of what they have to spare.
+        // Equal parts, unless one of the texts needs more. Then the others give of what they have to spare; where even that is
+        // not enough, each gives way in proportion to what it needs, so that a short one is not cut for the room a long one lacks.
         let mut left = r.inset(3.0, 3.0);
         let need: Vec<f32> = items.iter().map(|i| self.p.measure(&i.0, 12.5, 600) + 10.0).collect();
         let n = items.len() as f32;
-        let even = (left.w - 3.0 * (n - 1.0)) / n;
-        let spare = even - need.iter().sum::<f32>() / n;
-        let fair = spare < 0.0 || need.iter().all(|w| *w <= even);
+        let total = left.w - 3.0 * (n - 1.0);
+        let even = total / n;
+        let sum: f32 = need.iter().sum();
+        let spare = even - sum / n;
+        let fair = need.iter().all(|w| *w <= even);
         for ((label, on, act), need) in items.iter().zip(need) {
-            let cell = left.cut_left(if fair { even } else { need + spare });
+            let cell = left.cut_left(if spare < 0.0 {
+                need * total / sum
+            } else if fair {
+                even
+            } else {
+                need + spare
+            });
             left.cut_left(3.0);
             if *on {
                 self.p.fill(cell, 9.5, back);
@@ -821,6 +834,25 @@ pub mod tests {
         // An input method is not done with the word.
         st.drafts.get_mut(&Field::Agenda).unwrap().preedit = Some(Preedit { text: "に".into(), cursor: 1 });
         assert_eq!(adds(&st, g::ADD), [false, false]);
+    }
+    #[test]
+    fn segments_share_by_need_once_there_is_no_room() {
+        let easel = Easel::new();
+        let labels = ["On", "A much longer name"];
+        let need: Vec<f32> = labels.iter().map(|l| easel.gfx.shared.measure(l, 12.5, 600, None).0 + 10.0).collect();
+        let widths = |w: f32| {
+            let items: Vec<_> = labels.iter().map(|l| (l.to_string(), false, Act::None)).collect();
+            let out = easel.draw(&state(), screen(1080.0), (w, 40.0), |ui| ui.segments(rect(0.0, 0.0, w, 40.0), &items));
+            out.spots.iter().map(|s| s.r.w).collect::<Vec<_>>()
+        };
+        // Room enough: equal parts.
+        let wide = widths(400.0);
+        assert!((wide[0] - wide[1]).abs() < 0.5, "{wide:?}");
+        // Not enough: each gives way in proportion to what it needs, and together they still fill the whole.
+        let narrow = widths(120.0);
+        assert!(narrow[1] > narrow[0], "{narrow:?}");
+        assert!((narrow[0] / narrow[1] - need[0] / need[1]).abs() < 0.01, "{narrow:?} {need:?}");
+        assert!((narrow.iter().sum::<f32>() - (120.0 - 9.0)).abs() < 0.5, "{narrow:?}");
     }
     #[test]
     fn from_right_to_left_all_is_where_it_is_seen() {
