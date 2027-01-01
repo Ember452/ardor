@@ -477,7 +477,11 @@ impl Overlay {
                 self.wall = Some(l);
                 Backdrop::Wallpaper(brush)
             }
-            None => Backdrop::Live,
+            None => match st.cfg.look.glass {
+                ardor_core::config::Glass::Frosted => Backdrop::Frosted(22.0 * self.scale),
+                ardor_core::config::Glass::Liquid => Backdrop::Liquid(12.0 * self.scale),
+                _ => Backdrop::Live,
+            },
         };
         self.style = GlassStyle::new(&self.gfx, backdrop, self.scale, Self::shadow(st), self.edge.inward(-1.0))?;
         self.feel(st)?;
@@ -1479,11 +1483,10 @@ impl Overlay {
         let r = self.edge.place(self.whole_screen(), Seat { at: at * self.scale, ..Default::default() });
         let _ = self.touch.at(r.x, r.y, time);
     }
-    /// An island rises to meet the pointer. A pill that is to be level with the others stays where it is.
+    /// An island rises to meet the pointer when hover lift is enabled.
     pub fn lift(&self, st: &State, i: Island, up: bool, motion: Motion) {
-        let Some(s) = self.surface(Slot::Bar(i)).filter(|s| i != Island::Apps && (!up || matches!(s.what, What::Island(_)))) else { return };
-        let level = i == Island::Pill && st.cfg.pill.level;
-        let by = if up && !motion.reduced && !level { (3.0 * self.scale).round() } else { 0.0 };
+        let Some(s) = self.surface(Slot::Bar(i)).filter(|s| !up || matches!(s.what, What::Island(_))) else { return };
+        let by = if up && st.cfg.bar.hover_lift && !motion.reduced { (3.0 * self.scale).round() } else { 0.0 };
         let _ = s.glass.lift(self.edge.inward(by), motion.follow());
     }
     /// Would something of this size show here, with the pointer there on the desktop?

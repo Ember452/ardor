@@ -1173,7 +1173,12 @@ impl State {
             return;
         }
         let look = &self.cfg.look;
-        self.pal = Palette::new(dark, accent, look.tint);
+        let mode = match look.glass {
+            Glass::Frosted => ardor_core::color::GlassMode::Frosted,
+            Glass::Liquid => ardor_core::color::GlassMode::Liquid,
+            _ => ardor_core::color::GlassMode::Normal,
+        };
+        self.pal = Palette::styled(dark, accent, look.tint, look.preset.scheme(), mode);
         let line = match look.border {
             Border::Normal => return,
             Border::Clear if dark => Color::WHITE.alpha(0.45),

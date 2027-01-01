@@ -42,7 +42,7 @@ pub fn body(ui: &mut Ui, id: u32) {
         for (i, t) in row.iter().enumerate() {
             let menu = Act::Open(What::Menu(Menu::App(t.id.clone())));
             let r = rect(from + i as f32 * APP_W, line.y, APP_W, APP_H);
-            super::widgets::app_tile(ui, r, t, &st.app_name(&t.id), Act::App(t.id.clone()), menu);
+            super::widgets::app_tile(ui, r, t, &st.app_name(&t.id), Act::App(t.id.clone()), menu).drag = Some(t.id.clone());
         }
     }
 }

@@ -254,9 +254,8 @@ fn more_apps(ui: &mut Ui) {
 }
 
 /// An app that is not on the bar itself, with its name.
-pub fn app_tile(ui: &mut Ui, r: Rect, t: &ardor_core::tasks::Task, name: &str, act: Act, menu: Act) {
+pub fn app_tile<'a>(ui: &'a mut Ui, r: Rect, t: &ardor_core::tasks::Task, name: &str, act: Act, menu: Act) -> &'a mut Spot {
     let (st, c, r) = (ui.st, ui.c, r.inset(2.0, 2.0));
-    ui.spot(r, name, 14.0, act).alt = menu;
     let icon = rect(r.cx() - 18.0, r.y + 12.0, 36.0, 36.0);
     draw_sprite(ui.p, &c, &super::bar::picture(st, t, name), icon);
     if let Some(b) = st.badge(t) {
@@ -267,6 +266,9 @@ pub fn app_tile(ui: &mut Ui, r: Rect, t: &ardor_core::tasks::Task, name: &str, a
         let col = if st.alert(t) { c.warn } else { c.accent };
         ui.p.fill(rect(r.cx() - 3.0, r.y + 51.0, 6.0, 3.0), 1.5, col);
     }
+    let s = ui.spot(r, name, 14.0, act);
+    s.alt = menu;
+    s
 }
 
 /// The place of the graphics card that is shown.

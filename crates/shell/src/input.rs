@@ -53,6 +53,8 @@ pub enum Grab {
     Scroll(Slot, f32),
     /// An app being moved along the bar, by its picture.
     App(String, isize),
+    /// An app being dragged out of a bar folder popup.
+    FolderApp { app: String, outside: bool },
     /// A tile of Start, and its picture once it moves.
     Start {
         win: isize,
@@ -240,6 +242,14 @@ impl App {
                         self.grab = Grab::App(key, h);
                         self.drag_app(n, at);
                     }
+                    (Slot::Pop, Some(app)) if far > APP_DRAG && !self.st.cfg.bar.locked && matches!(self.panel(), Some(What::BarFolder(_))) => {
+                        let place = *place;
+                        self.hide_tip();
+                        self.feel(n, Slot::Pop, place, None);
+                        self.point(n, None);
+                        self.grab = Grab::FolderApp { app, outside: false };
+                        self.drag_folder_app(n, x, y);
+                    }
                     (slot, Some(key)) if far > APP_DRAG && *slot != Slot::Bar(Island::Apps) && !self.st.cfg.bar.locked => {
                         let (slot, place) = (*slot, *place);
                         self.hide_tip();
@@ -286,6 +296,7 @@ impl App {
                 self.scroll_to(n, slot, y - d);
             }
             Grab::App(..) => self.drag_app(n, at),
+            Grab::FolderApp { .. } => self.drag_folder_app(n, x, y),
             Grab::Start { .. } => self.drag_pin(n, x, y),
             Grab::Rim(i, px, py) => {
                 if (x - px).hypot(y - py) > ISLAND_DRAG && self.can_drag(n, *i) {
@@ -734,7 +745,7 @@ impl App {
     fn press(&mut self, h: isize, button: Button, sx: i32, sy: i32) {
         let Some(n) = self.index(h) else { return };
         self.dropping = false;
-        if matches!(self.grab, Grab::Window | Grab::Tray | Grab::Start { .. }) {
+        if matches!(self.grab, Grab::Window | Grab::Tray | Grab::Start { .. } | Grab::FolderApp { .. }) {
             // Any other button means "never mind".
             win::capture(None);
             return self.let_go();
@@ -889,7 +900,7 @@ impl App {
     fn release(&mut self, h: isize, button: Button, sx: i32, sy: i32) {
         let Some(n) = self.index(h) else { return };
         // A fast drag can arrive as a press and a release without an intervening move.
-        if matches!(self.grab, Grab::Window | Grab::Tray | Grab::Start { .. } | Grab::Press { pin: Some(_), button: Button::Left, .. }) {
+        if matches!(self.grab, Grab::Window | Grab::Tray | Grab::Start { .. } | Grab::FolderApp { .. } | Grab::Press { pin: Some(_), button: Button::Left, .. } | Grab::Press { slot: Slot::Pop, drag: Some(_), button: Button::Left, .. }) {
             self.moved(h, sx, sy);
         }
         let (x, y) = self.screens[n].desktop_point(sx, sy);
@@ -949,6 +960,7 @@ impl App {
             }
             Grab::Slide(s, ..) => self.slide_end(&s),
             Grab::App(id, _) => self.drop_app(n, &id),
+            Grab::FolderApp { app, outside } => self.drop_folder_app(&app, outside),
             Grab::Start { win, .. } => {
                 self.cancel(Tick::StartGroup);
                 self.dirty |= topic::SEARCH;
@@ -990,6 +1002,7 @@ impl App {
                     self.drop_app(n, &id);
                 }
             }
+            Grab::FolderApp { .. } => self.cancel_folder_drag(),
             Grab::Start { win, .. } => {
                 self.cancel(Tick::StartGroup);
                 self.st.pin_drag = None;
@@ -1310,6 +1323,38 @@ impl App {
         if let (Some(app), Some(onto)) = (app, onto) {
             self.group_on_bar(&app, &onto, self.screens[n].m.id);
         }
+    }
+    /// Drag an app out of an open bar folder popup, carrying its icon under the pointer.
+    fn drag_folder_app(&mut self, n: usize, x: f32, y: f32) {
+        let Grab::FolderApp { app, outside } = &mut self.grab else { return };
+        let app = app.clone();
+        *outside = self.screens[n].surface(Slot::Pop).is_none_or(|s| !s.rect.contains(x, y));
+        if let Some(b) = self.st.icon(&app) {
+            let size = self.st.cfg.bar.icon();
+            for s in &mut self.screens {
+                let _ = s.hold(self.motion, &b, (size, size), self.last, 0.0);
+            }
+        }
+    }
+    fn cancel_folder_drag(&mut self) {
+        for s in &mut self.screens {
+            s.let_go(self.motion, true);
+        }
+    }
+    fn drop_folder_app(&mut self, app: &str, outside: bool) {
+        self.cancel_folder_drag();
+        if !outside {
+            return;
+        }
+        let mut all = self.st.cfg.bar.folders.clone();
+        folders::take_out(&mut all, &mut self.st.order, app);
+        let (sx, sy) = self.last;
+        if let Some(s) = self.screens.iter().find(|s| (s.m.x..s.m.x + s.m.w).contains(&sx) && (s.m.y..s.m.y + s.m.h).contains(&sy)) {
+            if let Some(after) = s.app_drop(&self.st, s.desktop_point(sx, sy), app) {
+                ardor_core::tasks::put(&mut self.st.order, &[app.to_string()], after.as_deref());
+            }
+        }
+        self.regroup(all);
     }
     /// Can this island be dragged now? The settings may stay open meanwhile: they are what says that it can.
     fn can_drag(&self, n: usize, i: Island) -> bool {
@@ -1776,7 +1821,7 @@ impl App {
     fn key_down(&mut self, k: u16, again: bool) {
         let k = VIRTUAL_KEY(k);
         self.key_used = false;
-        if matches!(self.grab, Grab::Start { .. }) {
+        if matches!(self.grab, Grab::Start { .. } | Grab::FolderApp { .. }) {
             self.key_used = true;
             if k == VK_ESCAPE {
                 win::capture(None);

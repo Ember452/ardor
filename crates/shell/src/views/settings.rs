@@ -554,6 +554,7 @@ fn keys_of(p: Page) -> &'static [&'static str] {
         Page::General => &["general.language", "general.size", "general.replace_taskbar", "games.step_aside", "tools.task_manager", "tools.file_manager", "tools.settings"],
         Page::Look => &[
             "look.theme",
+            "look.preset",
             "look.glass",
             "look.tint",
             "look.shadows",
@@ -573,6 +574,7 @@ fn keys_of(p: Page) -> &'static [&'static str] {
             "bar.screens",
             "bar.apps_on",
             "bar.floating_panels",
+            "bar.hover_lift",
             "bar.hide",
             "bar.edge_glow",
             "bar.edge_glow_apps",
@@ -830,13 +832,14 @@ fn look(l: &mut List) {
         l.note(tr("A contrast theme is switched on in Windows, so its colours are used here too."));
     } else {
         l.pick(tr("Theme"), "", picks!(cfg.look.theme, look.theme; tr("Dark") => Theme::Dark, tr("Light") => Theme::Light, tr("Like Windows") => Theme::Auto));
+        presets(l);
         if st.look.transparency {
             l.pick(
                 tr("Background"),
                 tr("Live blurs what is behind; wallpaper costs less"),
-                picks!(cfg.look.glass, look.glass; tr("Live") => Glass::Live, tr("Wallpaper") => Glass::Wallpaper, tr("Solid") => Glass::Solid),
+                picks!(cfg.look.glass, look.glass; tr("Live") => Glass::Live, tr("Frosted") => Glass::Frosted, tr("Liquid") => Glass::Liquid, tr("Wallpaper") => Glass::Wallpaper, tr("Solid") => Glass::Solid),
             );
-            if cfg.look.glass == Glass::Live && st.saving() {
+            if matches!(cfg.look.glass, Glass::Live | Glass::Frosted | Glass::Liquid) && st.saving() {
                 l.note(tr("Power is being saved, so the glass is made from the wallpaper for now."));
             }
         } else {
@@ -987,6 +990,7 @@ fn bar(l: &mut List) {
     if st.has_horizontal_bar() {
         l.toggle(tr("Floating panels"), tr("Open panels without moving the icons on the bar"), cfg.bar.floating_panels, |c| c.bar.floating_panels ^= true);
     }
+    l.toggle(tr("Hover lift"), tr("Islands rise slightly under the pointer"), cfg.bar.hover_lift, |c| c.bar.hover_lift ^= true);
     l.pick(tr("Mouse wheel over the bar"), "", picks!(cfg.bar.scrolling, bar.scrolling; tr("Volume") => Scrolling::Volume, tr("Switch desktops") => Scrolling::Desktops));
     l.under_value(cfg.bar.scrolling == Scrolling::Volume, tr("Mouse wheel over the bar"), tr("Volume"), |l| {
         l.pick(
@@ -1864,6 +1868,52 @@ fn about(l: &mut List) {
 
 /// Limits from anywhere, in the format of `usage::own`.
 const EXAMPLE: &str = r#"{"name": "Budget", "windows": [{"label": "Tokens", "used": 40, "of": 200, "resets_at": "2027-02-01", "minutes": 43200}]}"#;
+
+fn presets(l: &mut List) {
+    if !l.wanted(tr("Colour scheme"), "") {
+        return;
+    }
+    let Some(r) = l.cut(118.0) else { return };
+    let st = l.ui.st;
+    let cur = st.cfg.look.preset;
+    let c = l.ui.c;
+    let q = r.inset(ROW_PAD, 0.0);
+    l.ui.text(tr("Colour scheme"), rect(q.x, q.y + 8.0, q.w, 20.0), 13.5, 400, c.text);
+    let gap = 8.0;
+    let cw = (q.w - gap * 2.0) / 3.0;
+    let ch = 34.0;
+    let y0 = q.y + 34.0;
+    for (i, &preset) in Preset::ALL.iter().enumerate() {
+        let col = (i % 3) as f32;
+        let row = (i / 3) as f32;
+        let card = rect(q.x + col * (cw + gap), y0 + row * (ch + gap), cw, ch);
+        let on = preset == cur;
+        l.ui.p.fill(card, 9.0, if on { c.raised } else { c.well });
+        if on {
+            l.ui.p.stroke(card, 9.0, 1.5, c.accent);
+        } else {
+            l.ui.p.stroke(card, 9.0, 1.0, c.line);
+        }
+        let (base, acc) = preset.scheme().swatch(c.dark, st.accent);
+        let bx = card.x + 16.0;
+        let by = card.cy();
+        l.ui.p.circle(bx, by, 7.5, base);
+        l.ui.p.ring(bx, by, 7.5, 1.0, 1.0, c.faint, c.faint);
+        l.ui.p.circle(bx + 10.0, by, 5.0, acc);
+        let label = match preset {
+            Preset::Default => tr("Default"),
+            Preset::Catppuccin => "Catppuccin",
+            Preset::TokyoNight => "Tokyo Night",
+            Preset::Nord => "Nord",
+            Preset::RosePine => "Rosé Pine",
+            Preset::Oled => tr("OLED"),
+        };
+        l.ui.text(label, rect(card.x + 34.0, card.y, card.w - 42.0, card.h), 12.5, if on { 600 } else { 400 }, c.text);
+        let s = l.ui.spot(card, label, 9.0, Act::Set(Rc::new(move |cfg| cfg.look.preset = preset)));
+        s.role = Role::Radio(on);
+        s.detail = tr("Colour scheme").into();
+    }
+}
 
 fn accent(l: &mut List) {
     let st = l.ui.st;

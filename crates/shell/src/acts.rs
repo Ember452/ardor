@@ -1148,7 +1148,7 @@ impl App {
         }
     }
     /// Other folders on the bar. What is in one is pinned.
-    fn regroup(&mut self, all: Vec<Folder>) {
+    pub(crate) fn regroup(&mut self, all: Vec<Folder>) {
         let st = &self.st;
         let inside = |id: &String| folders::holding(&all, id).is_some();
         let pins = st.order.iter().filter(|o| st.pins().contains(o) || inside(o)).cloned().collect();

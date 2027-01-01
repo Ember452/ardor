@@ -2322,6 +2322,7 @@ impl App {
             Theme::Auto => sys.dark,
         };
         let accent = match cfg.look.accent.as_str() {
+            "" => cfg.look.preset.scheme().default_accent(dark),
             "windows" => sys.accent.map(|c| ardor_core::color::readable(ardor_core::color::rgb(c))),
             // The file can say any colour, also one that would be lost on dark glass.
             c => Color::parse(c).map(|c| if dark { ardor_core::color::readable(c) } else { c }),
@@ -2345,7 +2346,8 @@ impl App {
         self.tray_pictures();
     }
     fn wallpaper_glass(&self) -> bool {
-        self.st.cfg.look.glass == Glass::Wallpaper || (self.st.cfg.look.glass == Glass::Live && (!util::live_glass() || self.st.saving()))
+        let live = matches!(self.st.cfg.look.glass, Glass::Live | Glass::Frosted | Glass::Liquid);
+        self.st.cfg.look.glass == Glass::Wallpaper || (live && (!util::live_glass() || self.st.saving()))
     }
     pub fn restyle(&mut self) {
         let solid = self.st.solid_glass();
@@ -3183,7 +3185,7 @@ impl App {
 
     /// Open a panel. `from`: what it belongs to; found out when not given.
     pub fn open(&mut self, what: What, monitor: Option<isize>, from: Option<Rect>) {
-        if matches!(self.grab, crate::input::Grab::Start { .. }) {
+        if matches!(self.grab, crate::input::Grab::Start { .. } | crate::input::Grab::FolderApp { .. }) {
             win::capture(None);
             self.let_go();
         }
@@ -3433,7 +3435,7 @@ impl App {
     /// Close what is open. `back`: return the keyboard to whoever had it.
     pub fn close(&mut self, back: bool) {
         self.end_peek();
-        if matches!(self.grab, crate::input::Grab::Start { .. }) {
+        if matches!(self.grab, crate::input::Grab::Start { .. } | crate::input::Grab::FolderApp { .. }) {
             win::capture(None);
             self.let_go();
         }
