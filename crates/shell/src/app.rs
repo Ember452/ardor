@@ -1116,7 +1116,7 @@ impl App {
             Tick::Regain => {
                 // It did not come back, so the panel would stay open without it.
                 let front = wins::foreground();
-                if self.shown.panel.is_some() && !self.soft && !self.panel().is_some_and(in_the_middle) && !self.screens.iter().any(|s| s.input == front) {
+                if self.shown.panel.is_some() && !self.soft && !self.panel().is_some_and(stays_in_the_middle) && !self.screens.iter().any(|s| s.input == front) {
                     self.close(false);
                 }
             }
@@ -1366,8 +1366,9 @@ impl App {
                 }
                 // Clicking anywhere else closes what is open. If it is on another screen, the keyboard has only gone there.
                 let here = |p: &Option<Panel>| p.as_ref().is_some_and(|p| self.screen(p.monitor).is_none_or(|s| s.input == h));
-                // What is in the middle of the screen is a window of its own, and stays next to the others.
-                if !on && !self.soft && here(&self.shown.panel) && !self.panel().is_some_and(in_the_middle) {
+                // The first steps and the switcher are in the middle of the screen and stay next to the others. Settings
+                // gives way as a window that is minimised does, and is back at its page when it is opened again.
+                if !on && !self.soft && here(&self.shown.panel) && !self.panel().is_some_and(stays_in_the_middle) {
                     // Only once: a game that wants the keyboard back must get it.
                     let opened = self.took_from_game.take().map(|t| t.elapsed());
                     if lost_to_nobody(opened, wins::minimized(self.before), clicked()) {
@@ -4568,6 +4569,11 @@ fn expire_toast(st: &mut State, hovered: Option<(isize, Slot)>, now: Instant) {
 pub fn keeps_open_on_bar(panel: Option<&What>) -> bool {
     matches!(panel, Some(What::Settings(_)))
 }
+/// Whether a panel in the middle of the screen stays while another program comes to the front. The settings do not: they
+/// would stand over that program until closed, and hold the bar up with them.
+fn stays_in_the_middle(w: &What) -> bool {
+    matches!(w, What::Welcome(_) | What::Switcher)
+}
 
 fn keeps_tray_menu(stays: bool, in_menu: bool) -> bool {
     !stays || in_menu
@@ -4825,6 +4831,9 @@ mod tests {
         assert!(!keeps_open_on_bar(Some(&What::Windows("Notes".into()))));
         assert!(!keeps_open_on_bar(Some(&What::Switcher)));
         assert!(!keeps_open_on_bar(None));
+        // But it gives way when another program comes to the front; the first steps and the switcher stay.
+        assert!(!stays_in_the_middle(&What::Settings(Page::General)));
+        assert!(stays_in_the_middle(&What::Welcome(1)) && stays_in_the_middle(&What::Switcher));
     }
 
     #[test]
