@@ -273,7 +273,8 @@ pub fn as_url(q: &str) -> Option<String> {
             return None;
         }
         let ip = if let Some(address) = rest.strip_suffix(']') { address.parse::<std::net::Ipv6Addr>().ok()? } else { *host.parse::<std::net::SocketAddrV6>().ok()?.ip() };
-        let near = ip.is_loopback() || ip.is_unique_local() || ip.is_unicast_link_local();
+        let mapped_near = ip.to_ipv4_mapped().is_some_and(|v4| v4.is_loopback() || v4.is_private() || v4.is_link_local());
+        let near = ip.is_loopback() || ip.is_unique_local() || ip.is_unicast_link_local() || mapped_near;
         return Some(format!("{}://{q}", if near { "http" } else { "https" }));
     }
     let (host, port) = host.split_once(':').unwrap_or((host, "443"));
@@ -428,6 +429,15 @@ mod tests {
         assert_eq!(as_url("notes.txt"), None);
         for q in ["localhost", "LocalHost:3000/app", "127.0.0.1:8080", "192.168.1.1", "10.0.0.2/admin", "[::1]:3000/app", "[fd00::1]/admin", "[fe80::1]"] {
             assert_eq!(as_url(q), Some(format!("http://{q}")), "{q}");
+        }
+        for q in ["[::1]", "[::1]:3000/app", "[fd00::1]", "[fe80::1]:8080", "[::ffff:192.168.1.1]"] {
+            assert_eq!(as_url(q), Some(format!("http://{q}")), "{q}");
+        }
+        for q in ["[2606:4700:4700::1111]", "[2606:4700:4700::1111]:8443/x"] {
+            assert_eq!(as_url(q), Some(format!("https://{q}")), "{q}");
+        }
+        for q in ["[::1", "[::1]:", "[::1]:99999", "[::1]abc", "[gg::1]", "[::1]:x"] {
+            assert_eq!(as_url(q), None, "{q}");
         }
         assert_eq!(as_url("1.1.1.1").as_deref(), Some("https://1.1.1.1"));
         assert_eq!(as_url("[2001:db8::1]:8443").as_deref(), Some("https://[2001:db8::1]:8443"));
