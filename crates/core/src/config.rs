@@ -683,8 +683,9 @@ impl Bar {
         if self.left.is_empty() && self.right.iter().all(|i| *i == Island::ShowDesktop) {
             return Some(Layout::Middle);
         }
-        let at = [Island::Apps, Island::Pill, Island::Status].map(|i| self.zone(i));
-        (at == [Some(Zone::Left), Some(Zone::Middle), Some(Zone::Right)]).then_some(Layout::Windows)
+        let at = [(Island::Apps, Zone::Left), (Island::Pill, Zone::Middle), (Island::Status, Zone::Right)];
+        let windows = self.left.iter().all(|i| *i == Island::Apps) && at.iter().any(|(i, _)| self.zone(*i).is_some()) && at.iter().all(|(i, z)| self.zone(*i).is_none_or(|x| x == *z));
+        windows.then_some(Layout::Windows)
     }
     /// Put the islands that are there into the places of a ready-made layout. Nothing changes if it is this one already.
     pub fn arrange(&mut self, to: Layout) {
@@ -730,10 +731,10 @@ impl Bar {
         (self.left, self.order, self.right) = match to {
             Layout::Middle => {
                 // As at the beginning: the limits come after the apps, all the others before the clock.
-                let row = widgets().filter(|i| *i != Ai).chain(status).chain([Pill, Apps]).chain(widgets().filter(|i| *i == Ai));
-                (vec![], row.collect(), [ShowDesktop].into_iter().filter(is).collect())
+                let row = widgets().filter(|i| *i != Ai).chain(status).chain([Pill, Apps].into_iter().filter(is)).chain(widgets().filter(|i| *i == Ai));
+                (vec![], row.collect(), show_desktop_row.collect())
             }
-            Layout::Windows => (vec![Apps], vec![Pill], widgets().chain(status).chain([ShowDesktop]).collect()),
+            Layout::Windows => ([Apps].into_iter().filter(is).collect(), [Pill].into_iter().filter(is).collect(), widgets().chain(status).chain(show_desktop_row).collect()),
         };
     }
     /// The islands of the beginning in their places. What was pinned to the bar stays pinned.
@@ -1832,6 +1833,7 @@ mod tests {
         let mut b = Bar::default();
         assert_eq!(b.layout(), Some(Layout::Middle));
         b.put(Github, Some(Zone::Middle));
+        b.put(ShowDesktop, Some(Zone::Right));
         b.toggle_tray_pin("app:chat:1");
         b.arrange(Layout::Windows);
         assert_eq!((&b.left[..], &b.order[..], &b.right[..]), (&[Apps][..], &[Pill][..], &[Disk, Memory, Cpu, Ai, Github, Tray, Status, ShowDesktop][..]));
@@ -1845,6 +1847,106 @@ mod tests {
         assert_eq!(b.layout(), None);
         b.reset_layout();
         assert_eq!((&b.left[..], &b.order[..], &b.right[..]), (&[][..], &[Disk, Memory, Cpu, Tray, Status, Pill, Apps, Ai][..], &[][..]));
+    }
+    #[test]
+    fn a_hidden_desktop_button_stays_hidden_in_the_windows_layout() {
+        use Island::*;
+        let mut b = Bar::default();
+        assert_eq!(b.zone(ShowDesktop), None);
+        b.arrange(Layout::Windows);
+        assert_eq!(b.zone(ShowDesktop), None, "the ready-made layout adds only what is already on the bar");
+        b.put(ShowDesktop, Some(Zone::Middle));
+        b.arrange(Layout::Middle);
+        b.arrange(Layout::Windows);
+        assert_eq!(b.zone(ShowDesktop), Some(Zone::Right), "one that is on the bar goes to its corner");
+        // Turning it off while another layout is in use keeps it off on the way back.
+        b.put(ShowDesktop, None);
+        b.arrange(Layout::Middle);
+        assert_eq!(b.zone(ShowDesktop), None);
+    }
+    #[test]
+    fn a_middle_layout_survives_a_trip_through_the_windows_layout() {
+        use Island::*;
+        let mut b = Bar::default();
+        b.put(Memory, None);
+        b.put(Ai, None);
+        // Apps in front, the status before the pill, and a meter on its other side.
+        b.order = vec![Apps, Status, Pill, Cpu, Disk];
+        let before = b.order.clone();
+        b.arrange(Layout::Windows);
+        assert_eq!((&b.left[..], &b.order[..], &b.right[..]), (&[Apps][..], &[Pill][..], &[Cpu, Disk, Status][..]));
+        // The choice is saved with the configuration as well.
+        let c = Config { bar: b.clone(), ..Default::default() };
+        let mut c = Config::parse(&toml::to_string_pretty(&c).unwrap());
+        assert_eq!(c.bar.layout(), Some(Layout::Windows));
+        c.bar.arrange(Layout::Middle);
+        assert_eq!(c.bar.order, before);
+        b.arrange(Layout::Middle);
+        assert_eq!((&b.left[..], &b.order[..], &b.right[..]), (&[][..], &before[..], &[][..]));
+    }
+    #[test]
+    fn a_middle_layout_keeps_later_choices_of_what_is_on() {
+        use Island::*;
+        let mut b = Bar::default();
+        b.put(Memory, None);
+        b.arrange(Layout::Windows);
+        // While Windows is in use one island is turned off and another turned on.
+        b.put(Disk, None);
+        b.put(Github, Some(Zone::Right));
+        b.arrange(Layout::Middle);
+        assert_eq!(b.order, [Cpu, Github, Status, Pill, Apps, Ai], "the new one joins before the clock; the old places stay");
+        assert_eq!((b.zone(Memory), b.zone(Disk), b.zone(ShowDesktop)), (None, None, None));
+        assert_eq!(b.zone(Github), Some(Zone::Middle));
+    }
+    #[test]
+    fn arranging_a_layout_keeps_hidden_islands_hidden() {
+        use Island::*;
+        // Default bar has ShowDesktop, Tray, and extra widgets hidden: Middle -> Windows -> Middle keeps them hidden.
+        let mut b = Bar::default();
+        b.arrange(Layout::Windows);
+        assert_eq!(b.layout(), Some(Layout::Windows));
+        assert_eq!((&b.left[..], &b.order[..], &b.right[..]), (&[Apps][..], &[Pill][..], &[Disk, Memory, Cpu, Ai, Status][..]));
+        b.arrange(Layout::Middle);
+        assert_eq!(b.layout(), Some(Layout::Middle));
+        assert_eq!((&b.left[..], &b.order[..], &b.right[..]), (&[][..], &[Disk, Memory, Cpu, Status, Pill, Apps, Ai][..], &[][..]));
+
+        // Windows -> Middle -> Windows preserves hidden islands as well.
+        b.arrange(Layout::Windows);
+        b.put(Disk, None);
+        b.put(Ai, None);
+        b.arrange(Layout::Middle);
+        assert_eq!((b.layout(), &b.left[..], &b.order[..], &b.right[..]), (Some(Layout::Middle), &[][..], &[Memory, Cpu, Status, Pill, Apps][..], &[][..]));
+        b.arrange(Layout::Windows);
+        assert_eq!((b.layout(), &b.left[..], &b.order[..], &b.right[..]), (Some(Layout::Windows), &[Apps][..], &[Pill][..], &[Memory, Cpu, Status][..]));
+
+        // Hiding Apps, Pill, Status, Tray, ShowDesktop, or widgets keeps them hidden and preserves layout classification.
+        for hidden in [Apps, Pill, Status] {
+            let mut b = Bar::default();
+            b.put(hidden, None);
+            assert_eq!(b.layout(), Some(Layout::Middle), "{hidden:?}");
+            b.arrange(Layout::Windows);
+            assert_eq!((b.layout(), b.zone(hidden), b.zone(ShowDesktop), b.zone(Tray)), (Some(Layout::Windows), None, None, None), "{hidden:?}");
+            b.arrange(Layout::Middle);
+            assert_eq!((b.layout(), b.zone(hidden), b.zone(ShowDesktop), b.zone(Tray)), (Some(Layout::Middle), None, None, None), "{hidden:?}");
+            b.arrange(Layout::Windows);
+            assert_eq!((b.layout(), b.zone(hidden)), (Some(Layout::Windows), None), "{hidden:?}");
+        }
+
+        // Custom layouts still report None.
+        let mut custom = Bar::default();
+        custom.put(Apps, Some(Zone::Left));
+        assert_eq!(custom.layout(), None);
+        let mut custom = Bar::default();
+        custom.put(Apps, None);
+        custom.put(Status, Some(Zone::Right));
+        custom.put(Disk, Some(Zone::Left));
+        assert_eq!(custom.layout(), None);
+        let mut custom = Bar::default();
+        for fixed in [Apps, Pill, Status] {
+            custom.put(fixed, None);
+        }
+        custom.put(Disk, Some(Zone::Left));
+        assert_eq!(custom.layout(), None);
     }
     #[test]
     fn a_bar_on_some_screens() {
