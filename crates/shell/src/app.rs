@@ -2580,7 +2580,8 @@ impl App {
         // From here on the others do not exist.
         owner.retain(|h, _| list.iter().any(|w| w.hwnd == *h));
         st.away = list.iter().map(|w| w.hwnd).filter(|h| !on_bar && wins::elsewhere(*h)).collect();
-        let pairs: Vec<(isize, String)> = list.iter().filter(|w| !st.away.contains(&w.hwnd)).map(|w| (w.hwnd, owner[&w.hwnd].clone())).collect();
+        // Always-on-top windows that are no tasks are for the switcher, not for a button.
+        let pairs: Vec<(isize, String)> = list.iter().filter(|w| !w.topmost && !st.away.contains(&w.hwnd)).map(|w| (w.hwnd, owner[&w.hwnd].clone())).collect();
         if st.cfg.bar.pins.is_none() && self.pins_were != pins {
             // The taskbar's pins arrive after the first look at the windows, and again with better ids. An arrangement
             // of one's own is in the settings.
@@ -2721,6 +2722,12 @@ impl App {
         // The settings stay open next to other windows, but not on top of a video.
         if self.shown.panel.as_ref().is_some_and(|p| matches!(p.what, What::Settings(_)) && self.covered.contains(&p.monitor) && wins::fullscreen(front) == Some(p.monitor)) {
             self.close(false);
+        }
+        if self.tray_menu.is_none() {
+            let capture = wins::capture_overlay(front);
+            for s in &mut self.screens {
+                s.make_way(if capture == Some(s.m.id) { front } else { 0 });
+            }
         }
         self.aside();
     }
@@ -4121,7 +4128,7 @@ mod tests {
 
     #[test]
     fn a_game_behind_the_desktop_covers_nothing() {
-        let win = |hwnd, minimized| wins::Win { hwnd, title: String::new(), aumid: String::new(), exe: String::new(), pid: 1, minimized, monitor: 1 };
+        let win = |hwnd, minimized| wins::Win { hwnd, title: String::new(), aumid: String::new(), exe: String::new(), pid: 1, minimized, monitor: 1, topmost: false };
         let all = [win(1, true), win(2, false), win(3, false)];
         let seen = |behind: &[isize]| in_sight(&all, behind).map(|w| w.hwnd).collect::<Vec<_>>();
         assert_eq!((seen(&[]), seen(&[2])), (vec![2, 3], vec![3]));

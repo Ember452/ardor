@@ -37,6 +37,8 @@ pub struct Win {
     pub pid: u32,
     pub minimized: bool,
     pub monitor: isize,
+    /// Not a taskbar window: included only because it is always on top, for Alt+Tab.
+    pub topmost: bool,
 }
 
 #[derive(Clone)]
@@ -81,9 +83,13 @@ pub fn all_desktops() -> (bool, bool) {
     (all("VirtualDesktopTaskbarFilter"), all("VirtualDesktopAltTabFilter"))
 }
 pub fn title(h: isize) -> String {
-    let mut b = [0u16; 512];
-    let n = unsafe { GetWindowTextW(hwnd(h), &mut b) };
-    String::from_utf16_lossy(&b[..n.max(0) as usize])
+    unsafe {
+        let w = hwnd(h);
+        let need = GetWindowTextLengthW(w).max(0) as usize;
+        let mut b = vec![0u16; need.saturating_add(1).clamp(64, 4096)];
+        let n = GetWindowTextW(w, &mut b);
+        String::from_utf16_lossy(&b[..n.max(0) as usize])
+    }
 }
 
 /// A transparent window that lets clicks through.
@@ -109,6 +115,23 @@ pub fn front_is_locked() -> bool {
 fn set_aside(h: HWND) -> bool {
     let ask = || unsafe { CoCreateInstance::<_, IVirtualDesktopManager>(&VirtualDesktopManager, None, CLSCTX_INPROC_SERVER).and_then(|m| m.IsWindowOnCurrentVirtualDesktop(h)) };
     store_app_above(h) && ask().is_ok_and(|here| here.as_bool())
+}
+
+/// Whether the style alone lets Alt+Tab show it: always on top, and neither a tool window,
+/// nor one that takes no activation, nor one clicks pass through.
+fn alt_tab_style(ex: WINDOW_EX_STYLE) -> bool {
+    ex.contains(WS_EX_TOPMOST) && !click_through(ex) && !ex.contains(WS_EX_TOOLWINDOW) && !ex.contains(WS_EX_NOACTIVATE)
+}
+/// Would Alt+Tab show it, though the taskbar would not? An owned always-on-top dialog is the
+/// usual case (#1454): no taskbar button, but the switcher can still reach it.
+fn alt_tab_only(h: HWND) -> bool {
+    unsafe {
+        if !IsWindowVisible(h).as_bool() || cloaked(h) || pid(h) == GetCurrentProcessId() {
+            return false;
+        }
+        let ex = WINDOW_EX_STYLE(GetWindowLongW(h, GWL_EXSTYLE) as u32);
+        alt_tab_style(ex) && !matches!(class(h).as_str(), "Progman" | "WorkerW" | "Shell_TrayWnd" | "Shell_SecondaryTrayWnd" | "Shell_SystemDialogProxy" | "ArdorShell" | "ArdorShellHost")
+    }
 }
 
 /// A window that is there to stay, and not a menu or the like?
@@ -227,8 +250,12 @@ impl Lister {
         self.away.borrow_mut().retain(|h| elsewhere(*h));
         let out: Vec<(Win, Option<Aside>)> = windows
             .into_iter()
-            .filter_map(|h| Some((h, on_taskbar(h, || all_desktops && self.away(h))?)))
-            .filter_map(|(h, aside)| {
+            .filter_map(|h| match on_taskbar(h, || all_desktops && self.away(h)) {
+                Some(aside) => Some((h, aside, false)),
+                // No taskbar place, but Alt+Tab reaches it: always on top, on this desktop.
+                None => alt_tab_only(h).then_some((h, None, true)),
+            })
+            .filter_map(|(h, aside, topmost)| {
                 let t = title(id(h));
                 let untitled = t.trim().is_empty();
                 if untitled && !untitled_app_window(h) {
@@ -239,7 +266,7 @@ impl Lister {
                     return None;
                 }
                 let monitor = monitor_of(id(h));
-                Some((Win { hwnd: id(h), title: t, aumid: o.aumid, exe: o.exe, pid: o.pid, minimized: minimized(id(h)), monitor }, aside))
+                Some((Win { hwnd: id(h), title: t, aumid: o.aumid, exe: o.exe, pid: o.pid, minimized: minimized(id(h)), monitor, topmost }, aside))
             })
             .collect();
         let live: std::collections::HashSet<isize> = out.iter().map(|w| w.0.hwnd).collect();
@@ -662,6 +689,35 @@ pub fn behind_desktop() -> Vec<isize> {
     std::iter::successors(desktop, below).skip(1).take(1000).map(id).collect()
 }
 
+/// A full-screen topmost tool window (such as Snipaste or other screenshot capture overlays).
+fn is_capture_overlay(ex: WINDOW_EX_STYLE, r: RECT, q: RECT) -> bool {
+    ex.contains(WS_EX_TOPMOST | WS_EX_TOOLWINDOW) && !ex.contains(WS_EX_APPWINDOW) && !click_through(ex) && r.left <= q.left && r.top <= q.top && r.right >= q.right && r.bottom >= q.bottom
+}
+
+/// The monitor covered by a full-screen topmost tool overlay (e.g. screenshot capture).
+pub fn capture_overlay(h: isize) -> Option<isize> {
+    unsafe {
+        let w = hwnd(h);
+        if h == 0 || !IsWindowVisible(w).as_bool() || cloaked(w) {
+            return None;
+        }
+        let mut pid = 0;
+        GetWindowThreadProcessId(w, Some(&mut pid));
+        if pid == GetCurrentProcessId() {
+            return None;
+        }
+        let ex = WINDOW_EX_STYLE(GetWindowLongW(w, GWL_EXSTYLE) as u32);
+        let mut r = RECT::default();
+        GetWindowRect(w, &mut r).ok()?;
+        let m = MonitorFromWindow(w, MONITOR_DEFAULTTONULL);
+        let mut i = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
+        if !GetMonitorInfoW(m, &mut i).as_bool() {
+            return None;
+        }
+        is_capture_overlay(ex, r, i.rcMonitor).then_some(m.0 as isize)
+    }
+}
+
 /// The monitor a window covers completely, taskbar area included.
 pub fn fullscreen(h: isize) -> Option<isize> {
     unsafe {
@@ -684,6 +740,9 @@ pub fn fullscreen(h: isize) -> Option<isize> {
         let m = MonitorFromWindow(w, MONITOR_DEFAULTTONULL);
         let mut i = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
         if !GetMonitorInfoW(m, &mut i).as_bool() {
+            return None;
+        }
+        if is_capture_overlay(ex, r, i.rcMonitor) {
             return None;
         }
         let style = WINDOW_STYLE(GetWindowLongW(w, GWL_STYLE) as u32);
@@ -1124,6 +1183,16 @@ pub fn says(exe: &str, what: &str) -> Option<String> {
 mod tests {
     use super::*;
 
+    #[test]
+    fn only_an_always_on_top_window_without_tool_or_click_through_style_is_for_alt_tab() {
+        let style = |bits: u32| WINDOW_EX_STYLE(bits);
+        assert!(alt_tab_style(style(WS_EX_TOPMOST.0)));
+        assert!(alt_tab_style(style(WS_EX_TOPMOST.0 | 0x00080000))); // WS_EX_DLGMODALFRAME, as dialogs carry
+        assert!(!alt_tab_style(style(0)), "not always on top");
+        assert!(!alt_tab_style(style(WS_EX_TOPMOST.0 | WS_EX_TOOLWINDOW.0)));
+        assert!(!alt_tab_style(style(WS_EX_TOPMOST.0 | WS_EX_NOACTIVATE.0)));
+        assert!(!alt_tab_style(style(WS_EX_TOPMOST.0 | WS_EX_TRANSPARENT.0 | WS_EX_LAYERED.0)), "clicks go through it");
+    }
     #[test]
     fn a_banner_is_wider_than_the_notification_centre() {
         // As measured at 175 %.
