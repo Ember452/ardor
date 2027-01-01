@@ -140,12 +140,26 @@ choice!(
     /// The date on the bar: `Thu 14`, the short one of Windows, or that one with the day of the week in front.
     DateShows { Day, Windows, Full, Off }
 );
-choice!(Glass { Live, Wallpaper, Solid });
+choice!(Glass { Live, Frosted, Liquid, Wallpaper, Solid });
 choice!(
     /// The thin line around the glass.
     Border { Normal, Clear, Off }
 );
 choice!(Theme { Dark, Light, Auto });
+choice!(Preset { Default, Catppuccin, TokyoNight, Nord, RosePine, Oled });
+impl Preset {
+    pub fn scheme(self) -> ardor_shapes::color::Scheme {
+        use ardor_shapes::color::Scheme;
+        match self {
+            Self::Default => Scheme::Default,
+            Self::Catppuccin => Scheme::Catppuccin,
+            Self::TokyoNight => Scheme::TokyoNight,
+            Self::Nord => Scheme::Nord,
+            Self::RosePine => Scheme::RosePine,
+            Self::Oled => Scheme::Oled,
+        }
+    }
+}
 choice!(
     /// Whether things move: as Windows is told to, in any case, or not at all.
     Animations { Windows, On, Off }
@@ -472,6 +486,7 @@ pub struct Switcher {
 #[serde(default)]
 pub struct Look {
     pub theme: Theme,
+    pub preset: Preset,
     pub glass: Glass,
     /// 0.3 (clear) – 0.95 (nearly solid).
     pub tint: f32,
@@ -513,6 +528,8 @@ pub struct Bar {
     pub apps_on: AppsOn,
     /// Open panels beside the bar without moving its islands.
     pub floating_panels: bool,
+    /// Islands rise slightly towards the pointer on hover.
+    pub hover_lift: bool,
     pub hide: Hide,
     /// The edge lights up under the pointer that calls the bar.
     pub edge_glow: bool,
@@ -1350,6 +1367,7 @@ impl Default for Look {
     fn default() -> Self {
         Self {
             theme: Theme::Auto,
+            preset: Preset::Default,
             glass: Glass::Live,
             tint: 0.62,
             shadows: 100.0,
@@ -1380,6 +1398,7 @@ impl Default for Bar {
             screens: BTreeMap::new(),
             apps_on: AppsOn::Everywhere,
             floating_panels: false,
+            hover_lift: true,
             hide: Hide::Never,
             edge_glow: true,
             edge_glow_apps: false,

@@ -198,20 +198,107 @@ pub struct Palette {
     pub bad: Color,
 }
 
+/// Built-in colour schemes for `Palette::styled`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Scheme {
+    #[default]
+    Default,
+    Catppuccin,
+    TokyoNight,
+    Nord,
+    RosePine,
+    Oled,
+}
+
+/// Glass surface character affecting tint opacity and rim highlights.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum GlassMode {
+    #[default]
+    Normal,
+    Frosted,
+    Liquid,
+}
+
+impl Scheme {
+    /// Signature accent colour for this scheme, or `None` to follow the wallpaper.
+    pub fn default_accent(self, dark: bool) -> Option<Color> {
+        match (self, dark) {
+            (Self::Default, _) => None,
+            (Self::Catppuccin, true) => Some(rgb(0xcba6f7)),
+            (Self::Catppuccin, false) => Some(rgb(0x8839ef)),
+            (Self::TokyoNight, true) => Some(rgb(0x7aa2f7)),
+            (Self::TokyoNight, false) => Some(rgb(0x2e7de9)),
+            (Self::Nord, true) => Some(rgb(0x88c0d0)),
+            (Self::Nord, false) => Some(rgb(0x5e81ac)),
+            (Self::RosePine, true) => Some(rgb(0xc4a7e7)),
+            (Self::RosePine, false) => Some(rgb(0x907aa9)),
+            (Self::Oled, true) => Some(rgb(0x60a5fa)),
+            (Self::Oled, false) => Some(rgb(0x2563eb)),
+        }
+    }
+    /// Preview swatch `(surface, accent)` for the settings picker.
+    pub fn swatch(self, dark: bool, fallback_accent: Color) -> (Color, Color) {
+        let base = match (self, dark) {
+            (Self::Default, true) => rgb(0x181a20),
+            (Self::Default, false) => rgb(0xf3f5f9),
+            (Self::Catppuccin, true) => rgb(0x1e1e2e),
+            (Self::Catppuccin, false) => rgb(0xeff1f5),
+            (Self::TokyoNight, true) => rgb(0x1a1b26),
+            (Self::TokyoNight, false) => rgb(0xe1e2e7),
+            (Self::Nord, true) => rgb(0x2e3440),
+            (Self::Nord, false) => rgb(0xeceff4),
+            (Self::RosePine, true) => rgb(0x191724),
+            (Self::RosePine, false) => rgb(0xfaf4ed),
+            (Self::Oled, true) => rgb(0x050507),
+            (Self::Oled, false) => rgb(0xfcfcfd),
+        };
+        (base, self.default_accent(dark).unwrap_or(fallback_accent))
+    }
+}
+
 impl Palette {
     pub fn new(dark: bool, accent: Color, strength: f32) -> Self {
+        Self::styled(dark, accent, strength, Scheme::Default, GlassMode::Normal)
+    }
+    pub fn styled(dark: bool, accent: Color, strength: f32, scheme: Scheme, mode: GlassMode) -> Self {
         let (h, _, _) = accent.hsl();
-        let strength = strength.clamp(0.3, 0.95);
+        let raw_strength = strength.clamp(0.3, 0.95);
+        let eff_strength = match mode {
+            GlassMode::Liquid if dark => (raw_strength * 0.56).clamp(0.18, 0.58),
+            GlassMode::Liquid => (raw_strength * 0.62).clamp(0.24, 0.64),
+            _ => raw_strength,
+        };
         let on_accent = if accent.contrast(rgb(0x101014)) >= accent.contrast(Color::WHITE) { rgb(0x101014) } else { Color::WHITE };
+        let (base, deep, solid, text, good, warn, bad) = match (scheme, dark) {
+            (Scheme::Default, true) => (Color::from_hsl(h, 0.16, 0.075), Color::from_hsl(h, 0.20, 0.055), Color::from_hsl(h, 0.10, 0.09), Color::WHITE, rgb(0x4ade80), rgb(0xfbbf24), rgb(0xf87171)),
+            (Scheme::Default, false) => {
+                let b = Color::from_hsl(h, 0.30, 0.97);
+                (b, b.mix(Color::from_hsl(h, 0.35, 0.9), 0.6), Color::from_hsl(h, 0.16, 0.95), Color::BLACK, rgb(0x16a34a), rgb(0xb45309), rgb(0xdc2626))
+            }
+            (Scheme::Catppuccin, true) => (rgb(0x1e1e2e), rgb(0x181825), rgb(0x1e1e2e), rgb(0xcdd6f4), rgb(0xa6e3a1), rgb(0xf9e2af), rgb(0xf38ba8)),
+            (Scheme::Catppuccin, false) => (rgb(0xeff1f5), rgb(0xe6e9ef), rgb(0xeff1f5), rgb(0x4c4f69), rgb(0x40a02b), rgb(0xdf8e1d), rgb(0xd20f39)),
+            (Scheme::TokyoNight, true) => (rgb(0x1a1b26), rgb(0x16161e), rgb(0x1a1b26), rgb(0xc0caf5), rgb(0x9ece6a), rgb(0xe0af68), rgb(0xf7768e)),
+            (Scheme::TokyoNight, false) => (rgb(0xe1e2e7), rgb(0xd5d6db), rgb(0xe1e2e7), rgb(0x343b58), rgb(0x587539), rgb(0x8c6c3e), rgb(0xf52a65)),
+            (Scheme::Nord, true) => (rgb(0x2e3440), rgb(0x242933), rgb(0x2e3440), rgb(0xeceff4), rgb(0xa3be8c), rgb(0xebcb8b), rgb(0xbf616a)),
+            (Scheme::Nord, false) => (rgb(0xeceff4), rgb(0xe5e9f0), rgb(0xeceff4), rgb(0x2e3440), rgb(0x4c7a48), rgb(0xb07d2b), rgb(0xbf616a)),
+            (Scheme::RosePine, true) => (rgb(0x191724), rgb(0x1f1d2e), rgb(0x191724), rgb(0xe0def4), rgb(0x9ccfd8), rgb(0xf6c177), rgb(0xeb6f92)),
+            (Scheme::RosePine, false) => (rgb(0xfaf4ed), rgb(0xf2e9e1), rgb(0xfaf4ed), rgb(0x575279), rgb(0x286983), rgb(0xea9d34), rgb(0xb4637a)),
+            (Scheme::Oled, true) => (rgb(0x050507), rgb(0x000000), rgb(0x040406), rgb(0xffffff), rgb(0x4ade80), rgb(0xfbbf24), rgb(0xf87171)),
+            (Scheme::Oled, false) => (rgb(0xfcfcfd), rgb(0xf3f4f6), rgb(0xffffff), rgb(0x111114), rgb(0x16a34a), rgb(0xb45309), rgb(0xdc2626)),
+        };
         if dark {
-            let base = Color::from_hsl(h, 0.16, 0.075);
-            let deep = Color::from_hsl(h, 0.20, 0.055);
+            let rim = match mode {
+                GlassMode::Liquid => (Color::WHITE.alpha(0.34), Color::WHITE.alpha(0.11)),
+                GlassMode::Frosted => (Color::WHITE.alpha(0.24), Color::WHITE.alpha(0.07)),
+                GlassMode::Normal if scheme == Scheme::Oled => (Color::WHITE.alpha(0.22), Color::WHITE.alpha(0.08)),
+                GlassMode::Normal => (Color::WHITE.alpha(0.16), Color::WHITE.alpha(0.048)),
+            };
             Self {
                 dark,
-                text: rgb(0xf6f6f8),
-                dim: Color::WHITE.alpha(0.66),
-                faint: Color::WHITE.alpha(0.48),
-                card: Color::WHITE.alpha(0.065),
+                text,
+                dim: text.alpha(0.72),
+                faint: text.alpha(0.52),
+                card: Color::WHITE.alpha(if mode == GlassMode::Liquid { 0.085 } else { 0.065 }),
                 track: Color::WHITE.alpha(0.12),
                 well: Color::WHITE.alpha(0.065),
                 raised: Color::WHITE.alpha(0.17),
@@ -219,28 +306,32 @@ impl Palette {
                 line: Color::WHITE.alpha(0.09),
                 accent,
                 on_accent,
-                tint: (base.alpha(strength), deep.alpha((strength + 0.08).min(0.97))),
-                solid: Color::from_hsl(h, 0.10, 0.09),
-                rim: (Color::WHITE.alpha(0.16), Color::WHITE.alpha(0.048)),
+                tint: (base.alpha(eff_strength), deep.alpha((eff_strength + 0.08).min(0.97))),
+                solid,
+                rim,
                 edge: None,
-                good: rgb(0x4ade80),
-                warn: rgb(0xfbbf24),
-                bad: rgb(0xf87171),
+                good,
+                warn,
+                bad,
             }
         } else {
             // White glass needs more body than black, or a dark wallpaper makes it look dirty.
-            let strength = 1.0 - (1.0 - strength) * 0.62;
-            let base = Color::from_hsl(h, 0.30, 0.97);
+            let body = if mode == GlassMode::Liquid { eff_strength } else { 1.0 - (1.0 - eff_strength) * 0.62 };
             let mut accent = accent;
             while accent.contrast(Color::WHITE) < 4.5 {
                 accent = accent.mix(Color::BLACK, 0.06);
             }
+            let rim = match mode {
+                GlassMode::Liquid => (Color::WHITE.alpha(0.90), Color::WHITE.alpha(0.38)),
+                GlassMode::Frosted => (Color::WHITE.alpha(0.80), Color::WHITE.alpha(0.28)),
+                GlassMode::Normal => (Color::WHITE.alpha(0.70), Color::WHITE.alpha(0.21)),
+            };
             Self {
                 dark,
-                text: rgb(0x16161a),
-                dim: Color::BLACK.alpha(0.68),
-                faint: Color::BLACK.alpha(0.56),
-                card: Color::WHITE.alpha(0.46),
+                text: text.alpha(0.92),
+                dim: text.alpha(0.72),
+                faint: text.alpha(0.58),
+                card: Color::WHITE.alpha(if mode == GlassMode::Liquid { 0.36 } else { 0.46 }),
                 track: Color::BLACK.alpha(0.08),
                 well: Color::BLACK.alpha(0.055),
                 raised: Color::WHITE.alpha(0.88),
@@ -248,13 +339,13 @@ impl Palette {
                 line: Color::BLACK.alpha(0.08),
                 accent,
                 on_accent: Color::WHITE,
-                tint: (base.alpha(strength), base.mix(Color::from_hsl(h, 0.35, 0.9), 0.6).alpha((strength + 0.06).min(0.97))),
-                solid: Color::from_hsl(h, 0.16, 0.95),
-                rim: (Color::WHITE.alpha(0.7), Color::WHITE.alpha(0.21)),
+                tint: (base.alpha(body), deep.alpha((body + 0.06).min(0.97))),
+                solid,
+                rim,
                 edge: None,
-                good: rgb(0x16a34a),
-                warn: rgb(0xb45309),
-                bad: rgb(0xdc2626),
+                good,
+                warn,
+                bad,
             }
         }
     }

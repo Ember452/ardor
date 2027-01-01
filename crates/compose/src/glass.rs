@@ -35,6 +35,10 @@ pub fn span(d: Duration) -> TimeSpan {
 pub enum Backdrop {
     /// What is behind the window, blurred live by the compositor.
     Live,
+    /// Stronger frosted Gaussian blur over what is behind the window.
+    Frosted(f32),
+    /// Vivid, crisp liquid-glass blur with elevated saturation.
+    Liquid(f32),
     /// The wallpaper, blurred once. Placed at the origin of the overlay.
     Wallpaper(CompositionBrush),
     Solid,
@@ -224,24 +228,34 @@ impl Glass {
 
     pub fn style(&self, s: &GlassStyle, p: &Palette) -> Result<()> {
         let c = &self.gfx.compositor;
-        match &s.backdrop {
-            Backdrop::Live => {
-                if let Ok(behind) = c.CreateHostBackdropBrush() {
-                    // Raw blur washes colours out; put some life back.
-                    let src = CompositionEffectSourceParameter::Create(h!("behind"))?;
-                    let fx = Effect::saturation(src.cast::<IGraphicsEffectSource>()?, if p.dark { 1.55 } else { 1.35 });
-                    let brush = c.CreateEffectFactory(&fx)?.CreateBrush()?;
+        let set_live = |sigma: Option<f32>, sat: f32| -> Result<()> {
+            if let Ok(behind) = c.CreateHostBackdropBrush() {
+                let src = CompositionEffectSourceParameter::Create(h!("behind"))?;
+                let base: IGraphicsEffectSource = match sigma {
+                    Some(sig) if sig > 0.0 => Effect::blur(src.cast::<IGraphicsEffectSource>()?, sig).cast()?,
+                    _ => src.cast()?,
+                };
+                let fx = Effect::saturation(base, sat);
+                if let Ok(brush) = c.CreateEffectFactory(&fx).and_then(|f| f.CreateBrush()) {
                     brush.SetSourceParameter(h!("behind"), &behind)?;
                     self.backdrop.SetBrush(&brush)?;
-                } else {
-                    self.backdrop.SetBrush(&c.CreateColorBrushWithColor(ui_color(p.solid))?)?;
+                    return Ok(());
                 }
+                self.backdrop.SetBrush(&behind)?;
+            } else {
+                self.backdrop.SetBrush(&c.CreateColorBrushWithColor(ui_color(p.solid))?)?;
             }
+            Ok(())
+        };
+        match &s.backdrop {
+            Backdrop::Live => set_live(None, if p.dark { 1.55 } else { 1.35 })?,
+            Backdrop::Frosted(sigma) => set_live(Some(*sigma), if p.dark { 1.45 } else { 1.25 })?,
+            Backdrop::Liquid(sigma) => set_live(Some(*sigma), if p.dark { 1.85 } else { 1.65 })?,
             Backdrop::Wallpaper(b) => self.backdrop.SetBrush(b)?,
             Backdrop::Solid => self.backdrop.SetBrush(&c.CreateColorBrushWithColor(ui_color(p.solid))?)?,
         }
         if let Some(f) = &*self.frost.borrow() {
-            let live = matches!(s.backdrop, Backdrop::Live);
+            let live = matches!(s.backdrop, Backdrop::Live | Backdrop::Frosted(_) | Backdrop::Liquid(_));
             if live {
                 let src = CompositionEffectSourceParameter::Create(h!("below"))?;
                 let brush = c.CreateEffectFactory(&Effect::blur(src.cast::<IGraphicsEffectSource>()?, s.shadow_reach * 0.6))?.CreateBrush()?;
