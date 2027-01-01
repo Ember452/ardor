@@ -3,6 +3,7 @@
 use crate::gfx::{Gfx, Layer};
 use crate::glass::{fade, go, put, single, span, ui_color};
 use crate::painter::TextStyle;
+use crate::springs::swing;
 use ardor_motion::Spring;
 use ardor_shapes::color::Color;
 use ardor_shapes::{rect, Rect};
@@ -44,7 +45,7 @@ pub fn push(v: &impl Interface, y: f32, speed: f32, s: Spring) -> Result<()> {
     a.SetPeriod(span(s.period()))?;
     a.SetInitialVelocity(speed)?;
     a.SetFinalValue(&single(y)?)?;
-    v.StartAnimation(h!("Offset.Y"), &a)
+    swing(&v, h!("Offset.Y"), &a, s, y, Duration::ZERO)
 }
 
 /// A rounded outline or highlight that glides from place to place.
