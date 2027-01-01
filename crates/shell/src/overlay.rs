@@ -615,6 +615,11 @@ impl Overlay {
                 p.1 = edge.slide(p.1, (at - len / 2.0).clamp(0.0, (all - len).max(0.0)));
             }
         }
+        let pill = places.iter().find(|p| p.0 == Island::Pill && self.side == Side::Pill).map(|p| p.1);
+        let card = self.card(st).map(|c| {
+            let size = views::size(st, &sh, self.ctx, &What::Note);
+            Panel { what: What::Note, monitor: self.m.id, from: layout::corner(st, self.ctx, c, size, self.side == Side::Here, pill) }
+        });
         self.depth = layout::strip(st);
         if self.whole(st) {
             let (x, y) = edge.inward(-layout::sink(st));
