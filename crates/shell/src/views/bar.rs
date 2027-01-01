@@ -45,10 +45,12 @@ struct Flow<'u, 'a, 'p> {
     x: f32,
     h: f32,
     down: bool,
+    #[cfg(test)]
+    drawn: Vec<Rect>,
 }
-impl<'a, 'p> Flow<'_, 'a, 'p> {
+impl<'u, 'a, 'p> Flow<'u, 'a, 'p> {
     /// An island that runs down is as wide as others are high, so texts have a line each.
-    fn new<'u>(ui: Option<&'u mut Ui<'a, 'p>>, sh: &'u Shared, st: &State, ctx: Ctx, i: Island) -> Flow<'u, 'a, 'p> {
+    fn new(ui: Option<&'u mut Ui<'a, 'p>>, sh: &'u Shared, st: &State, ctx: Ctx, i: Island) -> Flow<'u, 'a, 'p> {
         let down = st.cfg.bar.edge.upright() && (i != Island::Pill || !st.pill_lies(ctx.monitor));
         let h = match i {
             Island::Pill if down => {
@@ -61,7 +63,19 @@ impl<'a, 'p> Flow<'_, 'a, 'p> {
             Island::Pill => pill_height(st, ctx.monitor),
             _ => H,
         };
-        Flow { ui, sh, c: st.pal, x: 0.0, h, down }
+        Flow { ui, ..Flow::plain(sh, st.pal, h, down) }
+    }
+    fn plain(sh: &'u Shared, c: Palette, h: f32, down: bool) -> Flow<'u, 'a, 'p> {
+        Flow {
+            ui: None,
+            sh,
+            c,
+            x: 0.0,
+            h,
+            down,
+            #[cfg(test)]
+            drawn: vec![],
+        }
     }
     fn size(&self) -> (f32, f32) {
         if self.down {
@@ -80,6 +94,8 @@ impl<'a, 'p> Flow<'_, 'a, 'p> {
     }
     fn add(&mut self, w: f32, f: impl FnOnce(&mut Ui<'a, 'p>, Rect)) {
         let r = if self.down { rect(0.0, self.x, self.h, w) } else { rect(self.x, 0.0, w, self.h) };
+        #[cfg(test)]
+        self.drawn.push(r);
         if let Some(ui) = &mut self.ui {
             f(ui, r);
         }
@@ -894,6 +910,7 @@ fn island(f: &mut Flow, st: &State, ctx: Ctx, i: Island) {
                 let ringed = !windows.is_empty();
                 match i {
                     0 if quiet && ringed => f.x = edge,
+                    0 if !f.down && !ringed => f.x = 12.0,
                     0 => f.gap(if f.down { 3.0 } else { 0.0 }),
                     _ => f.gap(if quiet && ringed { 8.0 } else { 12.0 }),
                 }
@@ -923,6 +940,10 @@ fn island(f: &mut Flow, st: &State, ctx: Ctx, i: Island) {
             }
             if quiet && all.last().is_some_and(|x| !x.1.is_empty()) {
                 f.x += edge;
+                return;
+            }
+            if !f.down && !all.is_empty() && all.iter().all(|x| x.1.is_empty()) {
+                f.gap(12.0);
                 return;
             }
         }
@@ -1112,7 +1133,13 @@ fn apps(f: &mut Flow, st: &State, ctx: Ctx) {
                 ui.p.fill(line, 0.5, c.track);
             }
             if title > 0.0 {
-                ui.text(&name, rect(r.right() - 2.0, r.y, title - 6.0, r.h), 12.5, if on { 600 } else { 400 }, if on { c.text } else { c.dim });
+                ui.out.sprites.push(Sprite {
+                    key: format!("title:{key}"),
+                    r: rect(r.right() - 2.0, r.y, title - 6.0, r.h),
+                    draw: Drawn::Label(name.clone(), if on { 600 } else { 400 }, if on { c.text } else { c.dim }),
+                    badge: None,
+                    magnify: false,
+                });
             }
             let alert = st.alert(t);
             let open = if t.windows.is_empty() || key != t.id { String::new() } else { comma().to_string() + &plural(t.windows.len() as u64, "window", "windows") };
@@ -1279,7 +1306,7 @@ fn sung(ui: &mut Ui, st: &State, t: &ardor_platform::media::Track, r: Rect) {
 fn pill(f: &mut Flow, st: &State, ctx: Ctx) {
     let now = st.pill(ctx.monitor);
     let wide = if matches!(now, Pill::Volume | Pill::Light | Pill::Hint) {
-        let mut below = Flow { ui: None, sh: f.sh, c: f.c, x: 0.0, h: f.h, down: false };
+        let mut below = Flow::plain(f.sh, f.c, f.h, false);
         says(&mut below, st, ctx, st.pill_below(ctx.monitor), 0.0);
         below.x.ceil()
     } else {
@@ -2081,9 +2108,87 @@ mod tests {
         assert_eq!(look(8, false, false, true), (g::SAVER[1], c.bad), "nearly empty counts for more");
     }
     #[test]
+    fn app_titles_move_as_keyed_label_sprites() {
+        use super::*;
+        let easel = crate::ui::tests::Easel::new();
+        let mut st = State::new(Default::default(), plain());
+        st.cfg.bar.titles = true;
+        st.cfg.bar.several = Several::Apart;
+        st.active = 1;
+        st.wins = vec![
+            ardor_platform::wins::Win { hwnd: 1, title: "Alpha".into(), aumid: String::new(), exe: String::new(), pid: 1, minimized: false, monitor: 0, topmost: false },
+            ardor_platform::wins::Win { hwnd: 2, title: "Beta".into(), aumid: String::new(), exe: String::new(), pid: 2, minimized: false, monitor: 0, topmost: false },
+        ];
+        st.tasks = vec![ardor_core::tasks::Task { id: "a".into(), windows: vec![1], ..Default::default() }, ardor_core::tasks::Task { id: "b".into(), windows: vec![2], ..Default::default() }];
+        let ctx = Ctx { apps: 2, monitor: 0, w: 1920.0, h: 1080.0 };
+        let sh = ardor_compose::Gfx::fonts().unwrap();
+        let (w, h) = size(&st, &sh, ctx, Island::Apps);
+        let out = easel.draw(&st, ctx, (w, h), |ui| draw(ui, Island::Apps));
+        for (id, hwnd, title) in [("a", 1, "Alpha"), ("b", 2, "Beta")] {
+            let key = st.icon_of(id, hwnd);
+            assert!(out.sprites.iter().any(|s| s.key == key), "missing icon sprite for {title}");
+            assert!(out.sprites.iter().any(|s| s.key == format!("title:{key}") && !s.magnify && matches!(&s.draw, Drawn::Label(t, _, _) if t == title)), "missing label sprite for {title}");
+        }
+    }
+    #[test]
     fn codes_are_split_in_half() {
         assert_eq!(super::spaced("482913"), "482 913");
         assert_eq!(super::spaced("1234"), "1234");
         assert_eq!(super::spaced("AB-12-CD"), "AB-12-CD");
+    }
+
+    #[test]
+    fn marks_count_the_windows_up_to_three() {
+        use super::*;
+        let icon = 26.0;
+        // Dots: one separate dot per window, centred under the icon, never past three.
+        assert_eq!(mark_spans(Marks::Dots, 1, icon), [(-2.0, DOT)]);
+        assert_eq!(mark_spans(Marks::Dots, 2, icon), [(-5.5, DOT), (1.5, DOT)]);
+        assert_eq!(mark_spans(Marks::Dots, 7, icon), [(-9.0, DOT), (-2.0, DOT), (5.0, DOT)]);
+        for n in 0..=9 {
+            let spans = mark_spans(Marks::Dots, n, icon);
+            assert_eq!(spans.len(), n.min(3), "{n} windows");
+            let (first, last) = (spans.first().map(|s| s.0), spans.last().map(|s| s.0 + s.1));
+            if let (Some(a), Some(b)) = (first, last) {
+                assert!((a + b).abs() < 0.01, "{n} windows are centred: {spans:?}");
+                assert!(b - a <= icon, "{n} windows fit under the icon: {spans:?}");
+            }
+            assert!(spans.windows(2).all(|w| w[0].0 + w[0].1 <= w[1].0), "{n} windows do not run together: {spans:?}");
+        }
+        // Lines: one line that grows with the windows, to the icon's width at three.
+        assert_eq!(mark_spans(Marks::Lines, 1, icon), [(-6.5, 13.0)]);
+        assert_eq!(mark_spans(Marks::Lines, 2, icon), [(-9.75, 19.5)]);
+        assert_eq!(mark_spans(Marks::Lines, 3, icon), [(-13.0, 26.0)]);
+        assert_eq!(mark_spans(Marks::Lines, 9, icon), mark_spans(Marks::Lines, 3, icon));
+        // Off: the mark a call for attention gets is still the full line, whatever the count.
+        assert_eq!(mark_spans(Marks::None, 1, icon), [(-13.0, 26.0)]);
+        assert_eq!(mark_spans(Marks::None, 5, icon), [(-13.0, 26.0)]);
+    }
+    #[test]
+    fn a_balance_only_ai_pill_is_padded_evenly() {
+        use super::*;
+        let sh = ardor_compose::Gfx::fonts().unwrap();
+        let ctx = Ctx { apps: 0, monitor: 0, w: 1920.0, h: 1080.0 };
+        let mut st = State::new(Default::default(), plain());
+        let pad = |st: &State| {
+            let mut f = Flow::new(None, &sh, st, ctx, Island::Ai);
+            island(&mut f, st, ctx, Island::Ai);
+            let w = f.size().0;
+            let x_min = f.drawn.iter().map(|r| r.x).fold(f32::INFINITY, f32::min);
+            let x_max = f.drawn.iter().map(|r| r.right()).fold(0.0_f32, f32::max);
+            (x_min, w - x_max)
+        };
+        st.accounts = vec![Plan { id: "openrouter".into(), name: "OpenRouter".into(), maker: "OpenRouter".into(), balance: ardor_core::usage::Money::new(12.4, "USD"), ..Default::default() }];
+        for detail in Detail::ALL {
+            st.cfg.ai.detail = *detail;
+            assert_eq!(pad(&st), (12.0, 12.0), "{detail:?}");
+        }
+        st.accounts =
+            vec![Plan { id: "claude".into(), name: "Claude".into(), maker: "Claude".into(), windows: vec![Window { used: 42.0, length: 5 * 3600, ..Default::default() }], ..Default::default() }];
+        st.cfg.ai.detail = Detail::Rings;
+        let edge = (H - 23.5) / 2.0;
+        assert_eq!(pad(&st), (edge, edge));
+        st.cfg.ai.detail = Detail::Numbers;
+        assert_eq!(pad(&st), (10.0, 14.0));
     }
 }
