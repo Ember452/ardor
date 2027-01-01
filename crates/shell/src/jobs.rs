@@ -9,7 +9,7 @@ use ardor_core::i18n::tr;
 use ardor_core::ics::{self, Event};
 use ardor_core::lyrics::{self, Song};
 use ardor_core::removal::Remove;
-use ardor_core::stash::{is_shot, read_text, Picture, StashKind};
+use ardor_core::stash::{is_shot, picture_sum, read_text, Picture, StashKind};
 use ardor_core::usage::{self, Plan};
 use ardor_platform as os;
 use ardor_platform::image::Pixels;
@@ -275,7 +275,7 @@ pub const BIG: u32 = 720;
 fn keep_picture(p: &Pixels, png: Option<&[u8]>, shot: bool) -> Option<Copied> {
     let dir = data_dir().join("stash");
     // The same picture gets the same name, so copying it twice keeps it once.
-    let sum = p.bgra.as_chunks::<8>().0.iter().fold(p.w as u64 * 31 + p.h as u64, |h, c| (h.rotate_left(5) ^ u64::from_le_bytes(*c)).wrapping_mul(0x517c_c1b7_2722_0a95));
+    let sum = picture_sum(p.w, p.h, &p.bgra);
     let own = dir.join(format!("{sum:016x}"));
     // Versions before 0.4 had no folders.
     let old = own.with_extension("png");
