@@ -965,13 +965,11 @@ impl App {
             }
             Tick::Pill => {
                 let now = Instant::now();
-                // A card stays while it is pointed at.
-                if let (Some(t), Some((_, Slot::Note, _))) = (&mut self.st.toast, self.hover) {
-                    t.until = t.until.max(now + Duration::from_secs(1));
-                }
-                if self.st.toast.as_ref().is_some_and(|t| t.until <= now) {
-                    self.st.toast = None;
-                }
+                let hovered = self.hover.and_then(|(w, slot, _)| {
+                    let s = self.screens.iter().find(|s| s.input == w)?;
+                    s.surface(slot).is_some_and(|f| matches!(f.what, What::Island(Island::Pill) | What::Note)).then_some((s.m.id, slot))
+                });
+                expire_toast(&mut self.st, hovered, now);
                 if self.st.code.as_ref().is_some_and(|c| c.until <= now) {
                     self.st.code = None;
                     if self.soft && self.panel() == Some(&What::Code) {
@@ -4071,5 +4069,136 @@ mod tests {
         assert!(!power_source_changed(base, Some(bat(80, true, false, false, Some(240)))));
         assert!(!power_source_changed(base, Some(bat(81, true, false, false, None))));
         assert!(!power_source_changed(None, None));
+    }
+
+    #[test]
+    fn tray_input_focuses_on_panel_or_right_click_when_unfocused() {
+        assert!(should_focus_tray_input(false, true, false));
+        assert!(!should_focus_tray_input(false, false, false));
+        assert!(should_focus_tray_input(true, false, false));
+        assert!(!should_focus_tray_input(true, true, true));
+        assert!(!should_focus_tray_input(false, true, true));
+    }
+
+    #[test]
+    fn flash_ignores_active_window_and_owned_modal_dialogs() {
+        // An owned modal dialog flashing while its owner is active.
+        assert_eq!(flash_action(20, 10, 10, 20, 10, Some("app"), Some("app")), FlashAction::Ignore);
+        // The owner flashing while its owned modal dialog is in front, even before `st.active` updates.
+        assert_eq!(flash_action(10, 10, 99, 20, 10, Some("app"), Some("app")), FlashAction::Ignore);
+        // An unowned warning dialog flashing while already in front, before `st.active` updates.
+        assert_eq!(flash_action(20, 20, 10, 20, 20, Some("app"), Some("app")), FlashAction::Ignore);
+        // Another window of the same active app (e.g. unowned warning dialog) does not trigger a pill notice.
+        assert_eq!(flash_action(20, 20, 10, 10, 10, Some("app"), Some("app")), FlashAction::MarkOnly);
+        // A different background app still notifies normally.
+        assert_eq!(flash_action(30, 30, 10, 10, 10, Some("other"), Some("app")), FlashAction::Notify);
+        // When the desktop is in front (`active_app == None`), a background app flash still notifies.
+        assert_eq!(flash_action(10, 10, 99, 99, 99, Some("app"), None), FlashAction::Notify);
+    }
+
+    #[test]
+    fn active_app_id_resolves_new_unowned_dialogs_without_matching_desktop() {
+        let mut st = State::new(Config::default(), util::SystemLook { dark: true, transparency: true, animations: true, h24: true, language: "en", accent: None });
+        st.wins.push(wins::Win { hwnd: 10, title: "Editor".into(), aumid: String::new(), exe: String::new(), pid: 4242, minimized: false, monitor: 1, topmost: false });
+        st.owner.insert(10, "editor".into());
+        st.active = 10;
+
+        // Owned dialog whose root owner is in `st.owner`.
+        assert_eq!(active_app_id(&st, 20, 10, false, 0).as_deref(), Some("editor"));
+        // Brand-new unowned dialog not yet in `st.owner`, matched via its process ID.
+        assert_eq!(active_app_id(&st, 21, 21, false, 4242).as_deref(), Some("editor"));
+        // Desktop / shell foreground (`front_pid == 0`) does not fall back to stale `st.active`.
+        assert_eq!(active_app_id(&st, 30, 30, false, 0), None);
+        // Ardor's own overlay window falls back to `st.active`.
+        assert_eq!(active_app_id(&st, 40, 40, true, 0).as_deref(), Some("editor"));
+    }
+
+    fn test_state_with_toast(until: Instant) -> State {
+        let mut st = State::new(Config::default(), util::SystemLook { dark: true, transparency: true, animations: true, h24: true, language: "en", accent: None });
+        let note = notify::Note { id: 1, app: "Mail".into(), aumid: String::new(), title: "Hi".into(), body: "Body".into(), at: 0, face: None, click: None, source: None, tray: None, asks: false };
+        st.toast = Some(Toast { note, until, to: To::Sender });
+        st
+    }
+
+    #[test]
+    fn pill_toast_stays_while_pill_is_pointed_at() {
+        let now = Instant::now();
+        let mut st = test_state_with_toast(now + Duration::from_secs(5));
+        // Hovering early does not shorten the remaining duration.
+        expire_toast(&mut st, Some((1, Slot::Bar(Island::Pill))), now);
+        assert_eq!(st.toast.as_ref().map(|t| t.until), Some(now + Duration::from_secs(5)));
+
+        // At timeout, hovering the pill keeps the notification visible.
+        let at_end = now + Duration::from_secs(5);
+        expire_toast(&mut st, Some((1, Slot::Bar(Island::Pill))), at_end);
+        assert_eq!(st.toast.as_ref().map(|t| t.until), Some(at_end + Duration::from_secs(1)));
+
+        // Moving to another island or leaving lets it dismiss once time is up.
+        let after = at_end + Duration::from_secs(1);
+        expire_toast(&mut st, Some((1, Slot::Bar(Island::Apps))), after);
+        assert!(st.toast.is_none());
+    }
+
+    #[test]
+    fn toast_hover_matches_screen_mode_and_shot_priority() {
+        let now = Instant::now();
+
+        // Multi-monitor: only a screen showing the toast holds it open.
+        let mut st = test_state_with_toast(now);
+        st.told_on = Some(1);
+        expire_toast(&mut st, Some((1, Slot::Bar(Island::Pill))), now);
+        assert!(st.toast.is_some());
+        expire_toast(&mut st, Some((2, Slot::Bar(Island::Pill))), now + Duration::from_secs(1));
+        assert!(st.toast.is_none());
+
+        // Corner card mode: hovering the pill does not hold the card, hovering the card does.
+        let mut st = test_state_with_toast(now);
+        st.cfg.alerts.card = Corner::TopRight;
+        st.told_on = Some(1);
+        expire_toast(&mut st, Some((1, Slot::Note)), now);
+        assert!(st.toast.is_some());
+        expire_toast(&mut st, Some((1, Slot::Bar(Island::Pill))), now + Duration::from_secs(1));
+        assert!(st.toast.is_none());
+
+        // A newer screenshot covering the pill lets the hidden toast expire.
+        let mut st = test_state_with_toast(now);
+        st.shot = Some(Shot { id: 1, until: now + Duration::from_secs(5), away: false });
+        expire_toast(&mut st, Some((1, Slot::Bar(Island::Pill))), now);
+        assert!(st.toast.is_none());
+
+        // An older screenshot behind the toast does not prevent holding the toast.
+        let mut st = test_state_with_toast(now);
+        st.shot = Some(Shot { id: 2, until: now, away: false });
+        expire_toast(&mut st, Some((1, Slot::Bar(Island::Pill))), now);
+        assert!(st.toast.is_some());
+    }
+    #[test]
+    fn settings_stays_open_for_bar_actions_while_popovers_close() {
+        assert!(keeps_open_on_bar(Some(&What::Settings(Page::General))));
+        assert!(keeps_open_on_bar(Some(&What::Settings(Page::Bar))));
+        assert!(!keeps_open_on_bar(Some(&What::Start)));
+        assert!(!keeps_open_on_bar(Some(&What::Home)));
+        assert!(!keeps_open_on_bar(Some(&What::Quick(Quick::Main))));
+        assert!(!keeps_open_on_bar(Some(&What::Windows("Notes".into()))));
+        assert!(!keeps_open_on_bar(Some(&What::Switcher)));
+        assert!(!keeps_open_on_bar(None));
+    }
+
+    #[test]
+    fn tray_menu_helpers_distinguish_popups_from_regular_windows() {
+        assert!(keeps_tray_menu(false, false));
+        assert!(keeps_tray_menu(true, true));
+        assert!(!keeps_tray_menu(true, false));
+
+        assert!(!tray_click_closes(true, false, false));
+        assert!(!tray_click_closes(false, true, false));
+        assert!(!tray_click_closes(false, false, true));
+        assert!(tray_click_closes(false, false, false));
+
+        assert!(tray_wait_settled(MenuFocus::Waiting, Foreground::Elsewhere, false, true));
+        assert!(!tray_wait_settled(MenuFocus::Waiting, Foreground::Elsewhere, false, false));
+        assert!(!tray_wait_settled(MenuFocus::Waiting, Foreground::Panel, false, true));
+        assert!(!tray_wait_settled(MenuFocus::App, Foreground::Elsewhere, false, true));
+        assert!(tray_wait_settled(MenuFocus::App, Foreground::Elsewhere, true, true));
     }
 }
