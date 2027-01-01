@@ -495,7 +495,10 @@ unsafe fn answer_appbar(w: WPARAM, c: &COPYDATASTRUCT) -> LRESULT {
     if answer.0 == 0 || c.lpData.is_null() || c.cbData as usize != size_of::<AppBarMsg>() || !crate::taskbar::hidden() {
         return answer;
     }
-    told(&unsafe { std::ptr::read_unaligned(c.lpData as *const AppBarMsg) }, answer, crate::taskbar::explorer_bars)
+    match unsafe { appbar(c) } {
+        Some(msg) => told(&msg, answer, crate::taskbar::explorer_bars),
+        None => answer,
+    }
 }
 /// The answer of Explorer without its hidden taskbar. Bars of other programs that hide are a different matter.
 fn told(msg: &AppBarMsg, answer: LRESULT, bars: impl Fn() -> Vec<HWND>) -> LRESULT {
@@ -700,6 +703,9 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT
     unsafe {
         match m {
             WM_COPYDATA => {
+                if l.0 == 0 {
+                    return LRESULT(0);
+                }
                 let c = &*(l.0 as *const COPYDATASTRUCT);
                 if c.dwData == 3 && !c.lpData.is_null() {
                     let bytes = std::slice::from_raw_parts(c.lpData as *const u8, c.cbData as usize);
@@ -933,11 +939,14 @@ fn wording(i: &Icon, msg: u32, x: i32, y: i32) -> (WPARAM, LPARAM) {
     }
 }
 fn tell(i: &Icon, msg: u32, x: i32, y: i32) {
+    if !(WM_USER..=0xBFFF).contains(&i.callback) {
+        return;
+    }
     let (w, l) = wording(i, msg, x, y);
     let _ = unsafe { SendNotifyMessageW(hwnd(i.hwnd), i.callback, w, l) };
 }
 fn reachable(i: &Icon) -> bool {
-    i.callback != 0 && crate::wins::exists(i.hwnd)
+    (WM_USER..=0xBFFF).contains(&i.callback) && crate::wins::exists(i.hwnd)
 }
 /// Tell the icon's owner that its message was clicked. False if there is nobody to tell.
 pub fn balloon_clicked(i: &Icon) -> bool {

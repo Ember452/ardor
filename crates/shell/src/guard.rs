@@ -69,6 +69,13 @@ pub fn watch(pid: u32) {
             (code, since.elapsed())
         })
     };
+    let Some((code, lived)) = end else { return };
+    let row = again(code, lived, before);
+    if let (Some(row), false, Ok(exe)) = (row, running(), std::env::current_exe()) {
+        if Command::new(exe).env(CRASHES, row.to_string()).spawn().is_ok() {
+            return;
+        }
+    }
     // The next copy may be there already, or come at any time. It looks after the taskbar itself.
     let put_back = || {
         if !running() {
@@ -83,11 +90,6 @@ pub fn watch(pid: u32) {
         ardor_platform::wins::peek(None);
     }
     put_back();
-    let row = end.and_then(|(code, lived)| again(code, lived, before));
-    if let (Some(row), false, Ok(exe)) = (row, running(), std::env::current_exe()) {
-        let _ = Command::new(exe).env(CRASHES, row.to_string()).spawn();
-        return;
-    }
     // Explorer itself may be down, or just starting. Wait until there is a taskbar to give back.
     for _ in 0..300 {
         if !taskbar::hidden() || running() {
