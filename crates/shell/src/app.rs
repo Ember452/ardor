@@ -428,6 +428,11 @@ fn written(path: &Path) -> Option<SystemTime> {
     path.metadata().ok()?.modified().ok()
 }
 
+/// The battery, with the energy saver as Windows last told us (`State::saver`). Newer versions of Windows can have it on
+/// while the flag that comes with the battery says it is off.
+fn with_saver(b: Option<power::Battery>, told: u8) -> Option<power::Battery> {
+    b.map(|b| power::Battery { saver: b.saver || told != 0, ..b })
+}
 fn power_source_changed(before: Option<power::Battery>, after: Option<power::Battery>) -> bool {
     before.map(|b| (b.plugged, b.saver)) != after.map(|b| (b.plugged, b.saver))
 }
@@ -592,10 +597,23 @@ impl App {
         crate::clips::sweep(&a.st.stash);
         a.look();
         a.windows();
-        a.build()?;
-        // take_over reserves space after asking Explorer to hide its bar. Reserving it
-        // in build would queue a strip helper per screen ahead of that request.
-        a.take_over();
+        // Not fatal: at boot the graphics may not be ready yet, and a bar that fails to build
+        // once must not be gone until the next logon. The display tick builds it again, and
+        // start_over takes over once it stands.
+        if a.build().is_ok() {
+            if !run.trial {
+                a.start_guard();
+            }
+            // take_over reserves space after asking Explorer to hide its bar. Reserving it
+            // in build would queue a strip helper per screen ahead of that request.
+            a.take_over();
+        } else {
+            if !run.trial {
+                a.pending_guard = true;
+            }
+            a.failed = 1;
+            a.after(Tick::Display, 2000);
+        }
         // Everything else arrives while the bar is already there.
         a.banners();
         wins::watch(a.link.post(Msg::Windows));
@@ -808,7 +826,8 @@ impl App {
             Some(What::Widget(i)) => Some(*i),
             _ => None,
         };
-        if let Some(ms) = measure_every(self.shows(Island::meter), widget.is_some_and(Island::meter), self.game, self.looks) {
+        // Nobody reads a panel while the screen is off, though it may still be open.
+        if let Some(ms) = measure_every(self.shows(Island::meter), self.visible && widget.is_some_and(Island::meter), self.game, self.looks) {
             if !self.waiting(Tick::Stats) {
                 self.after(Tick::Stats, ms);
             }
@@ -1320,6 +1339,9 @@ impl App {
                     self.restyle();
                     self.wallpaper();
                 }
+                if self.power() {
+                    self.refresh_power();
+                }
             }
             Ev::Plan => {
                 let _ = self.to.power.send(power::Pick::Refresh);
@@ -1803,6 +1825,10 @@ impl App {
                 } else {
                     views::bar::meters(st).iter().zip(&was).filter(|(now, was)| now != was).fold(views::bar::curves(st), |all, (m, _)| all | m.0)
                 };
+                // The next look is planned when something is painted, and numbers that say the same as before are not.
+                if self.dirty == 0 {
+                    self.demand();
+                }
             }
             Msg::Copied(c) => self.copied(c),
             Msg::Brought(all, text) => self.brought(all, text),
@@ -2214,10 +2240,10 @@ impl App {
         self.st.tray_drag = None;
         self.gfx.recover();
         if self.build().is_ok() {
-            if self.failed >= GIVE_BACK {
-                self.take_over();
-            } else {
-                self.reserve();
+            // Every time: a bar that stands must also be the one in charge, also when it
+            // took a few tries to stand at all. take_over reserves space as well.
+            if std::mem::take(&mut self.pending_guard) {
+                self.start_guard();
             }
             self.take_over();
             self.failed = 0;
@@ -2782,7 +2808,7 @@ impl App {
 
     fn power(&mut self) -> bool {
         let before = self.st.battery;
-        let b = power::battery();
+        let b = with_saver(power::battery(), self.st.saver);
         if b != before {
             self.st.battery = b;
             self.dirty |= topic::POWER;
@@ -3013,6 +3039,8 @@ impl App {
             }
             What::Widget(i) if i.meter() => {
                 self.st.top.clear();
+                // How hard each program works needs two looks, as the processor's load does.
+                self.looks = 0;
                 self.later(Tick::Stats, 0);
             }
             What::Settings(_) => {
@@ -4145,6 +4173,20 @@ mod tests {
 
         assert!(power_source_changed(None, dc));
         assert!(power_source_changed(dc, None));
+    }
+
+    #[test]
+    fn battery_shows_the_saver_that_only_a_notification_tells() {
+        let off = Some(bat(80, false, false, false, Some(240)));
+        let on = Some(bat(80, false, false, true, Some(240)));
+        assert_eq!(with_saver(off, 0), off);
+        // 1 is the older notification, 2 the newer one, see `Ev::Saver`.
+        for told in 1..=3 {
+            assert_eq!(with_saver(off, told), on);
+            assert!(power_source_changed(off, with_saver(off, told)));
+        }
+        assert_eq!(with_saver(on, 0), on);
+        assert_eq!(with_saver(None, 2), None);
     }
 
     #[test]
