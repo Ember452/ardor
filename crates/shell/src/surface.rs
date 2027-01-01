@@ -119,6 +119,11 @@ struct Body {
     ring: Option<Frame>,
     focus: Option<Frame>,
     caret: Option<Caret>,
+    /// Pictures the rows declared that keep their identity between drawings, so that they glide: the knob of a switch,
+    /// the chosen part of a segmented control.
+    sprites: HashMap<String, Live>,
+    /// On their way out: from where to take them, and when.
+    gone: Vec<(ContainerVisual, Visual, Instant)>,
     /// The mark that shows how far down the list is.
     thumb: SpriteVisual,
     /// Gives it round ends.
@@ -178,6 +183,8 @@ impl Body {
             ring: None,
             focus: None,
             caret: None,
+            sprites: HashMap::new(),
+            gone: vec![],
             thumb,
             ends,
             held: false,
@@ -241,6 +248,7 @@ impl Body {
         if !self.pins.is_empty() || !self.out.pin_cells.is_empty() && cx.st.pin_drag.is_some() {
             self.moving_pins(cx, w)?;
         }
+        self.sprites(cx)?;
         match self.out.ring {
             Some((r, q)) => {
                 if self.ring.is_none() {
@@ -271,6 +279,81 @@ impl Body {
             }
         }
         Ok(())
+    }
+    /// Match the pictures the rows declared with the ones on screen, as the page does for its own: they move, change,
+    /// come and go.
+    fn sprites(&mut self, cx: &Cx) -> Result<()> {
+        let k = cx.scale;
+        let follow = cx.motion.follow();
+        let kids = self.scroller.Children()?;
+        let list = std::mem::take(&mut self.out.sprites);
+        let first = self.sprites.is_empty();
+        let mut old = std::mem::take(&mut self.sprites);
+        for s in &list {
+            let r = px(s.r, k);
+            let was = old.remove(&s.key);
+            let fresh = was.is_none();
+            let mut live = was.unwrap_or(Live { sprite: s.clone(), pic: None, dot: None, badge: None });
+            match &s.draw {
+                Drawn::Dot(col) => {
+                    if live.dot.is_none() {
+                        // As large as all that scrolls: the frame puts its shape where the list says, inside itself.
+                        let f = Frame::new(cx.gfx, (self.area.w * k, self.total * k), 0.0, *col)?;
+                        kids.InsertAtTop(&f.visual)?;
+                        live.dot = Some(f);
+                    }
+                    let d = live.dot.as_ref().unwrap();
+                    if live.sprite.draw != s.draw {
+                        d.color(cx.gfx, *col)?;
+                    }
+                    d.go(r, r.h.min(r.w) / 2.0, follow, cx.motion.content_in())?;
+                }
+                _ => {
+                    let changed = live.sprite.draw != s.draw || live.sprite.r.w != s.r.w || live.sprite.r.h != s.r.h;
+                    if live.pic.is_none() {
+                        let (holder, l) = (cx.gfx.compositor.CreateContainerVisual()?, cx.gfx.layer()?);
+                        holder.Children()?.InsertAtTop(&l.visual)?;
+                        kids.InsertAtTop(&holder)?;
+                        live.pic = Some((holder, l));
+                    }
+                    let (holder, l) = live.pic.as_ref().unwrap();
+                    if fresh || changed || l.stale() {
+                        l.paint(s.r.w, s.r.h, k, |p| draw_sprite(p, &cx.st.pal, &s.draw, p.area()))?;
+                        l.stretch()?;
+                        l.visual.SetSize(Vector2 { X: r.w, Y: r.h })?;
+                        holder.SetSize(Vector2 { X: r.w, Y: r.h })?;
+                    }
+                    glide(holder, r.x, r.y, follow.filter(|_| !fresh))?;
+                    if fresh && !first {
+                        fade(holder, Some(0.0), 1.0, cx.motion.content_in(), Duration::ZERO)?;
+                    }
+                }
+            }
+            live.sprite = s.clone();
+            self.sprites.insert(s.key.clone(), live);
+        }
+        let out = cx.motion.popover();
+        for (_, l) in old {
+            let v: Visual = match (&l.pic, &l.dot) {
+                (Some((holder, _)), _) => holder.cast()?,
+                (_, Some(d)) => d.visual.cast()?,
+                _ => continue,
+            };
+            fade(&v, None, 0.0, out, Duration::ZERO)?;
+            self.gone.push((self.scroller.clone(), v, Instant::now() + out));
+        }
+        self.out.sprites = list;
+        Ok(())
+    }
+    /// Take away what has faded out. Says when the next one is ready, if any is on its way.
+    fn tick(&mut self, now: Instant) -> Option<Instant> {
+        self.gone.retain(|(host, v, t)| {
+            if now >= *t {
+                let _ = host.Children().and_then(|c| c.Remove(v));
+            }
+            now < *t
+        });
+        self.gone.iter().map(|g| g.2).min()
     }
     /// Keep in the middle what belongs there. A list that has only just come begins with it.
     fn middle(&mut self, cx: &Cx, w: &What) -> Result<()> {
@@ -518,6 +601,15 @@ fn ring_spring(follow: Option<Spring>, has_thumbs: bool) -> Option<Spring> {
     follow.filter(|_| !has_thumbs)
 }
 
+/// Whether the list under the chrome is another one now, and so is laid out anew and cross-fades in: a folded part of
+/// the settings that opened or closed is too, only that list keeps the place it was scrolled to.
+#[derive(Clone, Copy, PartialEq)]
+enum Swap {
+    No,
+    List,
+    Fold,
+}
+
 impl Page {
     fn new(cx: &Cx, glass: &Glass) -> Result<Page> {
         let c = &cx.gfx.compositor;
@@ -564,21 +656,21 @@ impl Page {
     }
     /// Put a scrolled part where the chrome has left room for it. It stays where it was scrolled to,
     /// unless it shows something else now.
-    fn lay(&mut self, cx: &Cx, w: &What, was: Option<Body>, room: Option<(Rect, f32)>, day: Option<Date>, swap: bool) -> Result<Option<Body>> {
+    fn lay(&mut self, cx: &Cx, w: &What, was: Option<Body>, room: Option<(Rect, f32)>, day: Option<Date>, swap: Swap) -> Result<Option<Body>> {
         let Some((area, total)) = room else {
             match was {
-                Some(b) if swap => self.retire(cx, b)?,
+                Some(b) if swap != Swap::No => self.retire(cx, b)?,
                 Some(b) => self.drop_part(&b.clip),
                 None => {}
             }
             return Ok(None);
         };
         let mut b = match was {
-            Some(b) if !swap && b.area == area && b.total == total && b.day == day => b,
+            Some(b) if swap == Swap::No && b.area == area && b.total == total && b.day == day => b,
             was => {
                 let mut b = Body::new(cx, &self.root, area, total, day)?;
-                if swap {
-                    b.scroll = 0.0;
+                if swap != Swap::No {
+                    b.scroll = if swap == Swap::Fold { was.as_ref().map_or(0.0, |old| old.scroll.clamp(0.0, b.limit())) } else { 0.0 };
                     fade(&b.clip, Some(0.0), 1.0, cx.motion.content_in(), Duration::ZERO)?;
                     if let Some(old) = was {
                         self.retire(cx, old)?;
@@ -608,7 +700,7 @@ impl Page {
 
     /// `at`: the glass' target in units of the interface. `swap`: another list under the same
     /// chrome, so the list cross-fades and starts at its top, however alike the two lists are.
-    fn paint(&mut self, cx: &Cx, glass: &Glass, w: &What, at: Rect, swap: bool) -> Result<()> {
+    fn paint(&mut self, cx: &Cx, glass: &Glass, w: &What, at: Rect, swap: Swap) -> Result<()> {
         let k = cx.scale;
         let p = px(at, k);
         if (p.w, p.h) != (self.size.w, self.size.h) {
@@ -621,7 +713,7 @@ impl Page {
             }
         }
         // An island a little different: the new picture is there before the old one goes, so what is in both does not move.
-        let soft = swap && matches!(w, What::Island(_)) && !cx.motion.content_in().is_zero();
+        let soft = swap == Swap::List && matches!(w, What::Island(_)) && !cx.motion.content_in().is_zero();
         if soft {
             let new = cx.gfx.layer()?;
             self.root.Children()?.InsertAbove(&new.visual, &self.chrome.visual)?;
@@ -640,8 +732,8 @@ impl Page {
         self.sprites(cx)?;
         let (body, day) = (self.body.take(), self.day.take());
         self.body = self.lay(cx, w, body, self.out.body, None, swap)?;
-        self.day = self.lay(cx, w, day, self.out.day, Some(cx.st.day), false)?;
-        if swap {
+        self.day = self.lay(cx, w, day, self.out.day, Some(cx.st.day), Swap::No)?;
+        if swap != Swap::No {
             // Places have new numbers: no frame may stay on the place it had.
             self.hover(cx, None)?;
             self.focus(cx, w, None)?;
@@ -1249,7 +1341,9 @@ impl Page {
             }
             now < *t
         });
-        self.gone.iter().map(|g| g.2).min()
+        let next = self.gone.iter().map(|g| g.2).min();
+        let lists = [self.body.as_mut(), self.day.as_mut()].into_iter().flatten().filter_map(|b| b.tick(now));
+        lists.chain(next).min()
     }
 }
 
@@ -1276,7 +1370,7 @@ impl Surface {
         glass.set_anchor(anchor.0, anchor.1)?;
         let mut s = Surface { what: what.clone(), key: views::key(cx.st, what, cx.ctx.monitor), swapped: false, page: Page::new(cx, &glass)?, glass, old: vec![], rect: r };
         s.glass.move_to(s.shape(cx, r), None)?;
-        s.page.paint(cx, &s.glass, what, r, false)?;
+        s.page.paint(cx, &s.glass, what, r, Swap::No)?;
         Ok(s)
     }
     fn shape(&self, cx: &Cx, r: Rect) -> Shape {
@@ -1327,9 +1421,10 @@ impl Surface {
         let sized = (px(r, cx.scale).w, px(r, cx.scale).h) != (self.page.size.w, self.page.size.h);
         if change == views::Change::Content {
             // The chrome is painted again where it stands; only the list cross-fades.
+            let swap = if views::refolded(&self.key, &key) { Swap::Fold } else { Swap::List };
             self.key = key;
             self.swapped = true;
-            self.page.paint(cx, &self.glass, what, r, true)?;
+            self.page.paint(cx, &self.glass, what, r, swap)?;
         } else if change == views::Change::Page {
             self.key = key;
             let ring = self.page.ring.as_ref().and_then(|f| f.at());
@@ -1345,7 +1440,7 @@ impl Surface {
                     self.glass.pin(&next.above, next.size.w, next.size.h)?;
                     next.ring = Some(f);
                 }
-                next.paint(cx, &self.glass, what, r, false)
+                next.paint(cx, &self.glass, what, r, Swap::No)
             };
             // Half a page must not stay behind.
             fill().inspect_err(|_| next.remove(&self.glass))?;
@@ -1357,7 +1452,7 @@ impl Surface {
             self.old.push((was, Instant::now() + out));
             entered.and(left)?;
         } else if sized || other || dirty & views::topics(what) != 0 {
-            self.page.paint(cx, &self.glass, what, r, false)?;
+            self.page.paint(cx, &self.glass, what, r, Swap::No)?;
         }
         self.rect = r;
         self.glass.move_to(self.shape(cx, r), spring)
@@ -1369,7 +1464,7 @@ impl Surface {
             p.remove(&self.glass);
         }
         let mut next = Page::new(cx, &self.glass)?;
-        next.paint(cx, &self.glass, &self.what, self.rect, false).inspect_err(|_| next.remove(&self.glass))?;
+        next.paint(cx, &self.glass, &self.what, self.rect, Swap::No).inspect_err(|_| next.remove(&self.glass))?;
         if let (Some(b), Some(old)) = (&mut next.body, &self.page.body) {
             b.resume(cx, &self.what, old.scroll).inspect_err(|_| next.remove(&self.glass))?;
         }
@@ -1487,7 +1582,7 @@ mod tests {
                 let glass = Glass::new(&easel.gfx, (1920.0, 1080.0)).unwrap();
                 let mut page = Page::new(&cx, &glass).unwrap();
                 let (w, h) = views::bar::size(&st, &easel.gfx.shared, cx.ctx, Island::Apps);
-                page.paint(&cx, &glass, &What::Island(Island::Apps), rect(0.0, 0.0, w, h), false).unwrap();
+                page.paint(&cx, &glass, &What::Island(Island::Apps), rect(0.0, 0.0, w, h), Swap::No).unwrap();
                 let light = page.spot(Place::Chrome(0)).unwrap().r;
                 page.hover(&cx, Some(Place::Chrome(0))).unwrap();
                 page.press(&cx, Place::Chrome(0), Some(light.center_point())).unwrap();
@@ -1496,6 +1591,43 @@ mod tests {
                 let light = light.offset((r.w / 2.0 - c.X) * more, (r.h / 2.0 - c.Y) * more);
                 assert!((r.h * 0.285 + 1.0) * (1.0 + more) < light.w.min(light.h) / 2.0, "{edge:?} {size} {growth}: the mark stays inside");
                 assert!(light.x >= 1.0 && light.y >= 1.0 && light.right() <= w - 1.0 && light.bottom() <= h - 1.0, "{edge:?} {size} {growth}: nothing is cut off");
+            }
+        }
+    }
+    #[test]
+    fn the_knobs_of_the_switches_in_a_list_are_on_screen() {
+        use crate::ui::tests::{screen, state, Easel};
+        use windows::Win32::UI::WindowsAndMessaging::*;
+        let easel = Easel::new();
+        let (st, lens) = (state(), Lens::new(&easel.gfx).unwrap());
+        let motion = Motion { style: Default::default(), speed: Default::default(), reduced: false };
+        for k in [1.0, 1.5, 1.75] {
+            let cx = Cx { gfx: &easel.gfx, st: &st, motion, ctx: screen(1080.0), scale: k, lens: &lens };
+            let glass = Glass::new(&easel.gfx, (1920.0, 1080.0)).unwrap();
+            let mut page = Page::new(&cx, &glass).unwrap();
+            let (w, h) = views::size(&st, &easel.gfx.shared, cx.ctx, &What::Settings(crate::state::Page::Keys));
+            page.paint(&cx, &glass, &What::Settings(crate::state::Page::Keys), rect(0.0, 0.0, w, h), Swap::No).unwrap();
+            let b = page.body.as_ref().unwrap();
+            let knobs: Vec<_> = b.sprites.iter().filter(|(key, _)| key.starts_with("toggle:")).collect();
+            eprintln!("scale {k}: {} sprites, {} knobs: {:?}", b.sprites.len(), knobs.len(), knobs.iter().map(|(k, _)| k.as_str()).collect::<Vec<_>>());
+            assert!(knobs.len() >= 3, "the switches of the page have knobs");
+            // The compositor only moves on while messages are handled.
+            let until = Instant::now() + Duration::from_secs(2);
+            while Instant::now() < until {
+                let mut m = MSG::default();
+                while unsafe { PeekMessageW(&mut m, None, 0, 0, PM_REMOVE) }.as_bool() {
+                    unsafe { DispatchMessageW(&m) };
+                }
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            for (key, l) in &knobs {
+                let d = l.dot.as_ref().unwrap();
+                let (o, size) = (d.visual.Opacity().unwrap(), d.visual.Size().unwrap());
+                let r = px(l.sprite.r, k);
+                // A frame puts its shape inside itself at the place the list names: only a frame as large as the list holds it.
+                eprintln!("scale {k} {key}: opacity {o}, frame {:?}, dot {:?}", (size.X, size.Y), r);
+                assert_eq!(o, 1.0, "{key} is seen");
+                assert!(size.X >= r.right() && size.Y >= r.bottom(), "{key}: the frame {:?} does not reach {r:?}", (size.X, size.Y));
             }
         }
     }

@@ -868,6 +868,7 @@ fn layers(gfx: &Rc<Gfx>, demo: impl Fn() -> State, mut icons: std::collections::
             let file = |k: &str| format!("{n}{}{k}.png", if whole { key.rsplit('/').next().unwrap_or("") } else { "" });
             let mut out = Out::default();
             // Twice: the first time finds out which pictures are needed.
+            let mut listed = Out::default();
             for _ in 0..2 {
                 st.icons.borrow_mut().extend(icons.clone());
                 let (w, h) = ((r.w * scale).ceil() as u32, (r.h * scale).ceil() as u32);
@@ -879,7 +880,11 @@ fn layers(gfx: &Rc<Gfx>, demo: impl Fn() -> State, mut icons: std::collections::
                     });
                     if let Some((a, h)) = out.body {
                         p.clip(a);
-                        p.inner(rect(a.x, a.y, a.w, h), |p| views::body(&mut Ui::new(p, &st, ctx), &what));
+                        p.inner(rect(a.x, a.y, a.w, h), |p| {
+                            let mut ui = Ui::new(p, &st, ctx);
+                            views::body(&mut ui, &what);
+                            listed = ui.done();
+                        });
                         p.unclip();
                     }
                     if let Some((a, h)) = out.day {
@@ -894,7 +899,7 @@ fn layers(gfx: &Rc<Gfx>, demo: impl Fn() -> State, mut icons: std::collections::
                 }
             }
             let mut sprites = vec![];
-            for (i, s) in out.sprites.iter().enumerate() {
+            for (i, s) in out.sprites.iter().chain(&listed.sprites).enumerate() {
                 let (w, h) = ((s.r.w * scale * 1.5).ceil() as u32, (s.r.h * scale * 1.5).ceil() as u32);
                 let bgra = gfx.offscreen(w, h, scale * 1.5, |p| draw_sprite(p, &st.pal, &s.draw, p.area()))?;
                 let name = file(&format!("-{i}"));
@@ -1017,6 +1022,9 @@ pub fn view(p: &mut Painter, st: &State, ctx: Ctx, w: &What, r: Rect, scroll: f3
                 }
                 if let Some(c) = o.caret {
                     p.fill(c, 0.8, st.pal.accent);
+                }
+                for s in &o.sprites {
+                    draw_sprite(p, &st.pal, &s.draw, s.r);
                 }
             });
             p.unclip();

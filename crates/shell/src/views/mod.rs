@@ -213,7 +213,7 @@ pub fn key(st: &State, w: &What, monitor: isize) -> Key {
         What::Start => (format!("start{}", st.draft(Field::Search).trim().is_empty()), st.apps_folder.clone().unwrap_or_default()),
         What::Update => (format!("update{:?}", std::mem::discriminant(&st.update.stage)), String::new()),
         What::Settings(_) if settings::finding(st) => ("settings".into(), "find".into()),
-        What::Settings(p) => ("settings".into(), format!("{p:?}")),
+        What::Settings(p) => ("settings".into(), format!("{p:?}{}", folded(st))),
         What::Tip(_) => ("tip".into(), String::new()),
         w => (format!("{w:?}"), String::new()),
     };
@@ -246,6 +246,17 @@ pub fn size(st: &State, sh: &Shared, ctx: Ctx, w: &What) -> (f32, f32) {
         What::Settings(_) => (settings::W.min(ctx.w - 24.0), settings::H.min(ctx.h - 90.0)),
         What::Welcome(_) => welcome::SIZE,
     }
+}
+
+/// What somebody opened or closed by hand among the folded parts of the settings, in an order that stays the same. So
+/// that the list is another one when it happens, and cross-fades instead of jumping.
+fn folded(st: &State) -> String {
+    st.folds.iter().map(|(id, open)| format!(" {id}{open}")).collect()
+}
+/// Whether from one list to the next only a folded part of the settings opened or closed: the same page, that keeps the
+/// place it was scrolled to.
+pub fn refolded(old: &Key, new: &Key) -> bool {
+    old.shell == new.shell && old.content.split(' ').next() == new.content.split(' ').next()
 }
 
 /// Whether one simply takes the place of the other, as colours under a moving pointer do.

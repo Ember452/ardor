@@ -112,6 +112,8 @@ fn nav_item(ui: &mut Ui, r: Rect, x: Page, on: bool, tint: Color) {
     let (gl, name) = page(x);
     if on {
         ui.out.ring = Some((r, 12.0));
+        // The mark of the page shown: a bar of the accent colour that glides from one page to the next.
+        ui.out.sprites.push(Sprite { key: "settings:nav".into(), r: rect(r.x + 3.0, r.cy() - 8.0, 3.0, 16.0), draw: Drawn::Dot(c.accent), badge: None, magnify: false });
     }
     ui.spot(r, name, 12.0, Act::Open(What::Settings(x))).role = Role::Radio(on);
     let mut q = r.inset(11.0, 0.0);

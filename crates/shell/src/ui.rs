@@ -297,6 +297,8 @@ pub struct Ui<'a, 'p> {
     pub c: Palette,
     pub out: Out,
     pub ctx: Ctx,
+    /// The keys given out to pictures so far, so that no two of them share one.
+    names: Vec<String>,
 }
 
 /// What depends on the screen the view is on.
@@ -319,7 +321,17 @@ pub enum Kind {
 impl<'a, 'p> Ui<'a, 'p> {
     pub fn new(p: &'a mut Painter<'p>, st: &'a State, ctx: Ctx) -> Self {
         p.mirror(st.rtl);
-        Ui { p, st, c: st.pal, out: Out::default(), ctx }
+        Ui { p, st, c: st.pal, out: Out::default(), ctx, names: Vec::new() }
+    }
+    /// The key of a picture that keeps its identity between drawings: `base` the first time, and a number after it.
+    fn key(&mut self, base: String) -> String {
+        let n = self.names.iter().filter(|k| **k == base).count();
+        self.names.push(base.clone());
+        if n == 0 {
+            base
+        } else {
+            format!("{base}#{n}")
+        }
     }
     /// What the view declared, where it really is on the page. Until then all places count from the side where one begins to
     /// read; whoever paints afterwards means the real ones too.
@@ -438,18 +450,17 @@ impl<'a, 'p> Ui<'a, 'p> {
     }
     /// The whole row is interactive. Padding positions only the switch itself.
     pub fn toggle(&mut self, r: Rect, pad: f32, radius: f32, on: bool, label: &str, act: Act) {
-        self.draw_toggle(r, pad, on);
-        self.spot(r, label, radius, act).role = Role::Toggle(on);
-    }
-    fn draw_toggle(&self, r: Rect, pad: f32, on: bool) {
         let t = rect(r.right() - pad - 42.0, r.cy() - 12.0, 42.0, 24.0);
         if on {
             self.p.fill(t, 12.0, self.c.accent);
         } else {
             self.plate(t, 12.0, self.c.track);
         }
+        // The knob is a picture of its own, so that it glides from one side to the other.
         let x = if on { t.right() - 12.0 } else { t.x + 12.0 };
-        self.p.circle(x, t.cy(), 8.5, if on { self.c.on_accent } else { self.c.dim });
+        let key = self.key(format!("toggle:{label}"));
+        self.out.sprites.push(Sprite { key, r: rect(x - 8.5, t.cy() - 8.5, 17.0, 17.0), draw: Drawn::Dot(if on { self.c.on_accent } else { self.c.dim }), badge: None, magnify: false });
+        self.spot(r, label, radius, act).role = Role::Toggle(on);
     }
     /// A thick slider with an icon inside.
     pub fn slider(&mut self, r: Rect, value: f32, glyph: Option<char>, label: &str, slide: Slide) -> &mut Spot {
@@ -484,21 +495,37 @@ impl<'a, 'p> Ui<'a, 'p> {
         let sum: f32 = need.iter().sum();
         let spare = even - sum / n;
         let fair = need.iter().all(|w| *w <= even);
-        for ((label, on, act), need) in items.iter().zip(need) {
-            let cell = left.cut_left(if spare < 0.0 {
-                need * total / sum
-            } else if fair {
-                even
-            } else {
-                need + spare
+        let cells: Vec<_> = items
+            .iter()
+            .zip(&need)
+            .map(|((label, on, act), need)| {
+                let cell = left.cut_left(if spare < 0.0 {
+                    need * total / sum
+                } else if fair {
+                    even
+                } else {
+                    need + spare
+                });
+                left.cut_left(3.0);
+                (cell, *on, label, act)
+            })
+            .collect();
+        // The chosen part is a picture of its own, which glides from one part to the next; the words are pictures above it.
+        let key = self.key(format!("segments:{}", items.iter().map(|i| i.0.as_str()).collect::<Vec<_>>().join("|")));
+        if let Some((cell, ..)) = cells.iter().find(|c| c.1) {
+            self.out.sprites.push(Sprite { key: key.clone(), r: *cell, draw: Drawn::Dot(back), badge: None, magnify: false });
+        }
+        for (cell, on, label, act) in cells {
+            let (weight, color) = if on { (600, ink) } else { (400, self.c.dim) };
+            let w = self.p.measure(label, 12.5, weight).min(cell.w - 8.0);
+            self.out.sprites.push(Sprite {
+                key: format!("{key}:{label}"),
+                r: rect(cell.cx() - w / 2.0, cell.y, w, cell.h),
+                draw: Drawn::Label(label.clone(), weight, color),
+                badge: None,
+                magnify: false,
             });
-            left.cut_left(3.0);
-            if *on {
-                self.p.fill(cell, 9.0, back);
-            }
-            self.center(label, cell.inset(4.0, 0.0), 12.5, if *on { 600 } else { 400 }, if *on { ink } else { self.c.dim });
-            let s = self.spot(cell, label, 9.0, act.clone());
-            s.role = Role::Radio(*on);
+            self.spot(cell, label, 9.0, act.clone()).role = Role::Radio(on);
         }
     }
     pub fn field(&mut self, r: Rect, f: Field, placeholder: &str, glyph: Option<char>, size: f32) {
@@ -709,7 +736,7 @@ pub fn draw_sprite(p: &Painter, c: &Palette, d: &Drawn, r: Rect) {
             p.image_fit(b, rect(r.x, r.bottom() - s, s, s), 1.0);
         }
         Drawn::Letter(n) => letter(p, c, n, r),
-        Drawn::Dot(col) => p.fill(r, r.h / 2.0, *col),
+        Drawn::Dot(col) => p.fill(r, r.h.min(r.w) / 2.0, *col),
         Drawn::Folder(apps) => {
             folder_plate(p, c, r, r.h * 0.28);
             let n = apps.len().min(4);
