@@ -13,7 +13,7 @@ use crate::views::{self, bar, topic};
 use crate::win::{self, Call, Ev};
 use ardor_compose::{Bitmap, Gfx};
 use ardor_core::agents::{Agent, Maker, Phase};
-use ardor_core::blink::{Blinks, REST};
+use ardor_core::blink::{Blinks, Flashes, REST};
 use ardor_core::color::Color;
 use ardor_core::config::{
     Agents, AppsAs, AppsOn, Backing, Config, Corner, DiskShows, Edge, Glass, GpuShows, Hide, Island, MotionSpeed, MotionStyle, Scrolling, Showing, Shows, StartButton, Symbol, TellOn, Theme, Tile,
@@ -297,6 +297,7 @@ pub struct App {
     /// The app whose message was clicked, and the window that was in front then.
     pub unanswered: Option<(String, isize)>,
     blinks: Blinks<(isize, u32)>,
+    flashing: Flashes<isize>,
     // The pointer and the keyboard.
     pub hover: Option<(isize, Slot, Option<Place>)>,
     /// Another program's file or text hangs on it, over our windows.
@@ -517,6 +518,7 @@ impl App {
             agents: Default::default(),
             unanswered: None,
             blinks: Default::default(),
+            flashing: Default::default(),
             hover: None,
             edge: None,
             dropping: false,
