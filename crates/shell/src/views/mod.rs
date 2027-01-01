@@ -164,7 +164,12 @@ pub fn key(st: &State, w: &What, monitor: isize) -> Key {
     let (shell, content) = match w {
         What::Island(I::Pill) => (
             match st.pill(monitor) {
-                Pill::Media => format!("m{}", st.track.as_ref().map_or("", |t| t.title.as_str())),
+                // Live sessions (calls, streams) report zero duration and update their title mid-session; key by app so updates stay in place.
+                Pill::Media => match &st.track {
+                    Some(t) if t.duration <= 0.0 => format!("live:{}", t.app),
+                    Some(t) => format!("m:{}", t.title),
+                    None => "m:".into(),
+                },
                 Pill::Shot => format!("s{}", st.shot.map_or(0, |s| s.id)),
                 Pill::Toast => st.toast.as_ref().map_or(String::new(), |t| format!("t{}{}", t.note.id, t.note.title)),
                 Pill::Hint => st.hint.as_ref().map_or(String::new(), |h| format!("h{}{}", h.what, h.how)),
