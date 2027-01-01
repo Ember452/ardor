@@ -10,7 +10,7 @@ checksum = "320119579fcad9c21884f5c4861d16174d0e06250625266f50fe6898340abefa"
 
 [[package]]
 name = "ardor-compose"
-version = "0.0.5"
+version = "0.0.6"
 dependencies = [
  "ardor-motion",
  "ardor-shapes",
@@ -21,7 +21,7 @@ dependencies = [
 
 [[package]]
 name = "ardor-core"
-version = "0.0.5"
+version = "0.0.6"
 dependencies = [
  "ardor-shapes",
  "miniz_oxide",
@@ -32,11 +32,11 @@ dependencies = [
 
 [[package]]
 name = "ardor-motion"
-version = "0.0.5"
+version = "0.0.6"
 
 [[package]]
 name = "ardor-platform"
-version = "0.0.5"
+version = "0.0.6"
 dependencies = [
  "ardor-core",
  "windows",
@@ -47,14 +47,14 @@ dependencies = [
 
 [[package]]
 name = "ardor-shapes"
-version = "0.0.5"
+version = "0.0.6"
 dependencies = [
  "serde",
 ]
 
 [[package]]
 name = "ardor-shell"
-version = "0.0.5"
+version = "0.0.6"
 dependencies = [
  "ardor-compose",
  "ardor-core",

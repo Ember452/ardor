@@ -3,6 +3,31 @@
 What is under a version here becomes the text of its release, and what the program shows before it updates. So it is written for
 those who use Ardor: what they will notice, in plain words.
 
+## 0.0.6
+
+### New
+
+- Two more kinds of glass, Frosted and Liquid, beside Live, Wallpaper and Solid: *Settings → Appearance → Background*.
+- Colour schemes with their own colours, Default, Catppuccin, Tokyo Night, Nord, Rosé Pine and OLED, as a row of swatches under *Settings → Appearance → Colour scheme*.
+- Islands rise a little towards the pointer. *Settings → Bar → Hover lift* switches it off.
+- Over a full screen that is not a game, the bar comes out when the pointer is held at the edge of the screen: *Settings → Bar → Reveal in full screen*, and *Edge hold delay* from 150 to 1000 ms, 350 by default.
+- The volume page of the quick settings has the master volume with a mute button on top, lists the apps that are playing first, and marks the ones that are muted. The menu of an app on the bar can mute it, and has a way to the volume mixer.
+- An app can be dragged out of an open folder on the bar and dropped where it should go on the bar.
+- A click on the language of the keyboard on the bar switches an input method with two modes, such as 中/英, between them. The menu of the layouts is a right click now.
+
+### Changed
+
+- A click on the clock opens the calendar, and a click on the music on the pill opens only the player, by default now. Both stay as they were where the setting is already made: *Settings → Islands → A click on the clock opens* and *Settings → Pill → The player on its own*.
+- A click on the pill opens what it shows: the player while music plays, the calendar while it shows what comes next, and Home otherwise.
+
+### Removed
+
+- The Emoji tab of Win+V, and with it the emoji catalogue.
+
+### Fixed
+
+- A to-do typed with a day goes to that day in the To do list while the calendar card of Home is switched off, instead of becoming an event of a calendar that is not shown.
+
 ## 0.0.5
 
 ### New
