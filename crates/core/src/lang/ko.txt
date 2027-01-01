@@ -950,3 +950,5 @@ km/h = km/h
 10 s = 10초
 20 s = 20초
 Auto = 자동
+Minimize = 최소화
+Where volume and brightness show = Where volume and brightness show

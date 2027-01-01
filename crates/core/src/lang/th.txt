@@ -953,3 +953,5 @@ km/h = กม./ชม.
 20 s = 20 วินาที
 Auto = อัตโนมัติ
 Every app = ทุกแอป
+Minimize = ย่อเล็กสุด
+Where volume and brightness show = Where volume and brightness show

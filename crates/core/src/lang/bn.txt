@@ -951,3 +951,5 @@ km/h = কিমি/ঘ
 20 s = 20 সে
 Auto = অটো
 Every app = প্রতিটি অ্যাপ
+Minimize = মিনিমাইজ
+Where volume and brightness show = Where volume and brightness show

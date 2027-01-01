@@ -957,3 +957,5 @@ km/h = km/h
 10 s = 10 ثانیه
 20 s = 20 ثانیه
 Auto = خودکار
+Minimize = کوچک‌کردن
+Where volume and brightness show = Where volume and brightness show
