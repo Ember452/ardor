@@ -67,8 +67,8 @@ pub enum Grab {
     Window,
     /// Pressed beside the switcher, which is gone. Whoever lies there is not to get the release alone.
     Beside,
-    /// The settings, taken where there is nothing to click: where the pointer was, and how far from the middle they were.
-    Sheet((f32, f32), (f32, f32)),
+    /// The settings, taken where there is nothing to click: cursor offset from the window's centre.
+    Sheet((f32, f32)),
 }
 
 /// Where something from another program can go when it rests on something of the bar.
@@ -291,9 +291,27 @@ impl App {
             Grab::Island(i, grip) => self.drag_island(n, *i, at - grip),
             Grab::Window | Grab::Beside => {}
             Grab::Tray => self.drag_tray(),
-            Grab::Sheet(from, was) => {
-                let by = (was.0 + x - from.0, was.1 + y - from.1);
-                self.st.settings_at = self.screens[n].move_settings(&self.st, self.motion, by);
+            Grab::Sheet(grip) => {
+                let grip = *grip;
+                let (sx, sy) = self.last;
+                let target = self
+                    .screens
+                    .iter()
+                    .position(|s| (s.m.x..s.m.x + s.m.w).contains(&sx) && (s.m.y..s.m.y + s.m.h).contains(&sy))
+                    .or_else(|| self.shown.panel.as_ref().and_then(|p| self.screens.iter().position(|s| s.m.id == p.monitor)))
+                    .unwrap_or(n);
+                let (tx, ty) = self.screens[target].desktop_point(sx, sy);
+                let target_id = self.screens[target].m.id;
+                let what = self.shown.panel.as_ref().map(|p| p.what.clone()).unwrap_or(What::Settings(Page::General));
+                let size = crate::views::size(&self.st, &self.gfx.shared, self.screens[target].ctx, &what);
+                let by = crate::layout::drag_offset((tx, ty), grip, self.screens[target].ctx, size);
+                if let Some(p) = self.shown.panel.as_mut().filter(|p| p.monitor != target_id && matches!(p.what, What::Settings(_))) {
+                    p.monitor = target_id;
+                    self.st.settings_at = crate::layout::aside(self.screens[target].ctx, size, by).1;
+                    self.dirty |= topic::VIEW;
+                } else {
+                    self.st.settings_at = self.screens[target].move_settings(&self.st, self.motion, by);
+                }
             }
         }
     }
@@ -623,7 +641,7 @@ impl App {
         }
         if let Some(t) = s.tip.filter(|t| !t.is_empty()) {
             // One inside it leaves it open, or nobody could reach its buttons.
-            if self.soft && slot != Slot::Pop {
+            if self.soft && !self.shown.panel.as_ref().is_some_and(|p| p.monitor == mon && inside(slot, own)) {
                 self.close(false);
             }
             self.shown.tip = Some(Panel { what: What::Tip(t), monitor: mon, from: r });
@@ -702,7 +720,8 @@ impl App {
                     self.keep_open(h);
                 }
                 win::capture(Some(h));
-                self.grab = Grab::Sheet((x, y), self.st.settings_at);
+                let grip = self.screens[n].surface(Slot::Sheet).map_or((0.0, 0.0), |s| (x - s.rect.cx(), y - s.rect.cy()));
+                self.grab = Grab::Sheet(grip);
                 return;
             }
             // On an empty part of the bar the right button still means the bar's menu.
@@ -1987,9 +2006,23 @@ impl App {
             }
             VK_BACK => self.st.drafts.entry(Field::Filter).or_default().delete(Move::Left),
             _ => {
-                let c = unsafe { char::from_u32(MapVirtualKeyW(k.0 as u32, MAPVK_VK_TO_CHAR) & 0xffff) };
-                let Some(c) = c.filter(|c| c.is_alphanumeric() || *c == ' ') else { return };
-                self.st.drafts.entry(Field::Filter).or_default().insert(&c.to_lowercase().to_string());
+                let mut state = [0u8; 256];
+                let mut buf = [0u16; 4];
+                let text = unsafe {
+                    let _ = GetKeyboardState(&mut state);
+                    // Alt is held during Alt+Tab; clear it unless Ctrl is down too (AltGr).
+                    if state[VK_CONTROL.0 as usize] & 0x80 == 0 {
+                        state[VK_MENU.0 as usize] = 0;
+                        state[VK_LMENU.0 as usize] = 0;
+                        state[VK_RMENU.0 as usize] = 0;
+                    }
+                    let scan = MapVirtualKeyW(k.0 as u32, MAPVK_VK_TO_VSC);
+                    // Flag 4 leaves Windows' dead-key state alone.
+                    let n = ToUnicode(k.0 as u32, scan, Some(&state), &mut buf, 4);
+                    (n > 0).then(|| String::from_utf16_lossy(&buf[..n as usize]))
+                };
+                let Some(s) = text.filter(|s| !s.is_empty() && s.chars().all(|c| c.is_alphanumeric() || c == ' ')) else { return };
+                self.st.drafts.entry(Field::Filter).or_default().insert(&s.to_lowercase());
             }
         }
         self.filter_switcher();
@@ -2365,6 +2398,11 @@ fn beside(open: Option<&What>, hit: Option<(Slot, Option<Place>)>) -> bool {
     open == Some(&What::Switcher) && !matches!(hit, Some((Slot::Sheet, _)))
 }
 
+/// Whether that is in the open panel: beside the bar, or in the island `own` that has grown into it.
+fn inside(slot: Slot, own: Option<Island>) -> bool {
+    slot == Slot::Pop || matches!(slot, Slot::Bar(i) if own == Some(i))
+}
+
 /// The window a button is about.
 fn window_of(act: &Act) -> Option<isize> {
     match act {
@@ -2415,6 +2453,17 @@ fn pointer_moved(origin: &mut Option<(i32, i32)>, at: (i32, i32)) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_button_in_what_opened_by_pointing_leaves_it_open() {
+        let look = ardor_platform::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, language: "en", accent: None };
+        let mut st = State::new(Default::default(), look);
+        let own = |st: &State| crate::overlay::grows_from(st, &What::Shot);
+        assert!(inside(Slot::Bar(Island::Pill), own(&st)), "the card has grown out of the pill");
+        assert!(!inside(Slot::Bar(Island::Status), own(&st)));
+        st.cfg.bar.floating_panels = true;
+        assert!(inside(Slot::Pop, own(&st)) && !inside(Slot::Bar(Island::Pill), own(&st)), "it is beside the pill");
+    }
 
     #[test]
     fn a_whole_window_shows_after_a_rest_and_changes_at_once() {
