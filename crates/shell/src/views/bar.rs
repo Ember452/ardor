@@ -294,6 +294,15 @@ pub fn part(used: u64, total: u64) -> f32 {
 pub fn percent(v: f32) -> String {
     ardor_core::i18n::percent((v.clamp(0.0, 1.0) * 100.0).round() as u32)
 }
+/// The same with a digit after the point next to nothing and next to all, so that a little is not taken for none.
+pub fn fine(v: f32) -> String {
+    let p = v.clamp(0.0, 1.0) as f64 * 100.0;
+    if p > 0.0 && p < 1.0 || p > 99.0 && p < 100.0 {
+        ardor_core::i18n::percent(tenths(p.clamp(0.1, 99.9)))
+    } else {
+        percent(v)
+    }
+}
 pub fn load_color(c: &Palette, v: f32) -> Color {
     if v > 0.92 {
         c.bad
@@ -320,7 +329,7 @@ pub fn words(ai: &Ai) -> &'static str {
 }
 /// How far a limit is used, in words.
 pub fn limit(ai: &Ai, used: f32) -> String {
-    words(ai).replace("{}", &percent(ai.shown(used / 100.0)))
+    words(ai).replace("{}", &fine(ai.shown(used / 100.0)))
 }
 /// Bytes in a second, told in bits if that is what is wanted.
 pub fn speed(bar: &Bar, v: f64) -> String {
@@ -891,7 +900,7 @@ fn island(f: &mut Flow, st: &State, ctx: Ctx, i: Island) {
                 for (i, w) in windows.iter().enumerate() {
                     f.step(if i > 0 { 6.0 } else { 0.0 });
                     // A limit changes every few minutes, not all the time like a load, so no room is kept for more digits.
-                    f.sized(&percent(cfg.shown(w.used / 100.0)), "", 13.0, 600, if i > 0 { c.dim } else { c.text });
+                    f.sized(&fine(cfg.shown(w.used / 100.0)), "", 13.0, 600, if i > 0 { c.dim } else { c.text });
                 }
                 if let Some(b) = p.balance.as_ref().filter(|_| !ringed) {
                     f.text(&b.text(), 13.0, 600, if b.amount > 0.0 { c.text } else { c.bad });
@@ -988,6 +997,29 @@ fn place(r: Rect, icon: f32, edge: Edge) -> Rect {
     let (x, y) = edge.inward(1.0);
     rect(r.cx() - icon / 2.0 + x, r.cy() - icon / 2.0 + y, icon, icon)
 }
+/// How long a dot is, and the gap between dots, in the Dots marks.
+const DOT: f32 = 4.0;
+const DOT_GAP: f32 = 3.0;
+
+/// The spans of the marks under an icon, from the middle out: where each begins, relative to the
+/// middle of the icon, and how long it is. Neither kind counts past three windows. Dots are dots —
+/// one per window, never joined — while Lines keeps one line that grows with the windows.
+fn mark_spans(marks: Marks, windows: usize, icon_w: f32) -> Vec<(f32, f32)> {
+    let n = windows.min(3);
+    match marks {
+        Marks::Lines => {
+            let w = icon_w * (0.5 + 0.25 * (n.saturating_sub(1) as f32));
+            vec![(-w / 2.0, w)]
+        }
+        Marks::Dots => {
+            let total = n as f32 * DOT + (n.saturating_sub(1) as f32) * DOT_GAP;
+            (0..n).map(|i| (-total / 2.0 + i as f32 * (DOT + DOT_GAP), DOT)).collect()
+        }
+        // Off shows a mark only for attention, and that one is the full line.
+        Marks::None => vec![(-icon_w / 2.0, icon_w)],
+    }
+}
+
 /// The place of a mark that begins there along the bar. Icons grow away from the edge of the screen, so it is on the side
 /// of the edge.
 fn mark(r: Rect, edge: Edge, from: f32, len: f32) -> Rect {
@@ -1107,13 +1139,6 @@ fn apps(f: &mut Flow, st: &State, ctx: Ctx) {
                 line(format!("dot:{key}"), (icon.w * p.percent as f32 / 100.0).max(4.0), col);
                 line(format!("line:{key}"), icon.w, c.faint.alpha(c.faint.a * 0.6));
             } else if !t.windows.is_empty() && (alert || st.cfg.bar.marks != Marks::None) {
-                let lines = st.cfg.bar.marks == Marks::Lines;
-                let w = match t.windows.len() {
-                    _ if lines => icon.w * if on || alert { 1.0 } else { 0.6 },
-                    _ if on || alert => 16.0,
-                    1 => 4.0,
-                    _ => 9.0,
-                };
                 let col = if alert {
                     c.warn
                 } else if on {
@@ -1121,7 +1146,11 @@ fn apps(f: &mut Flow, st: &State, ctx: Ctx) {
                 } else {
                     c.faint
                 };
-                ui.out.sprites.push(Sprite { key: format!("dot:{key}"), r: mark(r, edge, edge.turn(r.center_point()).0 - w / 2.0, w), draw: Drawn::Dot(col), badge: None, magnify: false });
+                let middle = edge.turn(r.center_point()).0;
+                for (i, (from, len)) in mark_spans(st.cfg.bar.marks, t.windows.len(), icon.w).into_iter().enumerate() {
+                    let key = if i == 0 { format!("dot:{key}") } else { format!("dot:{key}#{i}") };
+                    ui.out.sprites.push(Sprite { key, r: mark(r, edge, middle + from, len), draw: Drawn::Dot(col), badge: None, magnify: false });
+                }
             }
         });
     }
@@ -1187,9 +1216,10 @@ pub fn shot_place(st: &State) -> Option<Rect> {
     Some(rect(SHOT_GAP, (PILL_H - SHOT_H) / 2.0, w, SHOT_H))
 }
 
-/// How wide a key of the music is, and what is before the title.
+/// How wide a key of the music is, what is before the title, and the least of a title beside the keys.
 const KEY: f32 = 30.0;
 const COVER: f32 = 48.0;
+const TITLE: f32 = 40.0;
 
 fn song(ui: &mut Ui, st: &State, t: &ardor_platform::media::Track, r: Rect) {
     let c = ui.c;
@@ -1329,18 +1359,15 @@ fn says(f: &mut Flow, st: &State, ctx: Ctx, what: Pill, wide: f32) {
                 f.gap(16.0);
                 return;
             };
-            // The keys take the place of the wave, and what else they need from the title. If too little is left of that, all of it.
-            let room = keys.width - COVER;
-            let left = room - 3.0 * KEY - 14.0;
-            let step = if left >= 84.0 {
-                f.add(left, |ui, r| song(ui, st, t, r));
-                f.gap(6.0);
-                KEY
-            } else {
-                let step = ((room - 8.0) / 3.0).clamp(KEY, KEY + 10.0);
-                f.gap(((room - 8.0 - 3.0 * step) / 2.0).max(0.0));
-                step
-            };
+            // The keys take the place of the wave, and what else they need from the title. They end at the same place with every
+            // song, so that nobody has to look for them. A title with too little room for it is left out.
+            let left = (keys.width - COVER - 3.0 * KEY - 14.0).max(0.0);
+            f.add(left, |ui, r| {
+                if left >= TITLE {
+                    song(ui, st, t, r);
+                }
+            });
+            f.gap(6.0);
             let play = if t.playing { (g::PAUSE, tr("Pause")) } else { (g::PLAY, tr("Play")) };
             let mut all = [(t.can_prev, g::PREV, tr("Previous"), Cmd::Prev), (true, play.0, play.1, Cmd::Toggle), (t.can_next, g::NEXT, tr("Next"), Cmd::Next)];
             if st.rtl {
@@ -1348,7 +1375,7 @@ fn says(f: &mut Flow, st: &State, ctx: Ctx, what: Pill, wide: f32) {
                 all.reverse();
             }
             for (can, glyph, label, cmd) in all {
-                f.add(step, |ui, r| {
+                f.add(KEY, |ui, r| {
                     let r = r.center(30.0, 30.0);
                     if can {
                         ui.icon_button(r, glyph, label, Act::Media(cmd));
@@ -1955,6 +1982,25 @@ mod tests {
             let told = size(&st, &sh, ctx, Island::Pill);
             st.cfg.bar.edge = Edge::Bottom;
             assert_eq!(told, size(&st, &sh, ctx, Island::Pill));
+        }
+    }
+
+    #[test]
+    fn the_keys_of_the_music_end_at_the_same_place_with_every_song() {
+        use super::*;
+        use crate::ui::tests::{screen, state, Easel};
+        let (easel, ctx) = (Easel::new(), screen(1080.0));
+        let sh = ardor_compose::Gfx::fonts().unwrap();
+        let mut st = state();
+        for title in ["Lights", "Northern Lights", "Lights over the Harbour", "Northern Lights over the Old Harbour"] {
+            st.track = Some(ardor_platform::media::Track { title: title.into(), ..crate::state::tests::track("player", true) });
+            st.keys = None;
+            let width = pill_width(&st, &sh, ctx);
+            st.keys = Some(Keys { monitor: 0, width, hold: false });
+            assert_eq!(pill_width(&st, &sh, ctx), width, "{title}");
+            let out = easel.draw(&st, ctx, (width, PILL_H), |ui| draw(ui, Island::Pill));
+            let keys: Vec<f32> = out.spots.iter().filter(|s| matches!(s.act, Act::Media(_))).map(|s| width - s.r.right()).collect();
+            assert_eq!(keys, [68.0, 38.0, 8.0], "{title}");
         }
     }
 
