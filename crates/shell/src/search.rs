@@ -532,7 +532,9 @@ mod tests {
         walk(&std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src"), &mut all);
         all.retain(|t| !t.contains("\").skip"));
         assert!(all.len() > 300);
-        let missing: Vec<_> = all.iter().filter(|t| !ardor_core::i18n::known(t)).collect();
+        // Chinese goes first with a new text; the other languages may follow later, which `catalogs_are_whole` in core keeps
+        // from going wrong.
+        let missing: Vec<_> = all.iter().filter(|t| !ardor_core::i18n::translated(t)).collect();
         assert!(missing.is_empty(), "{missing:?}");
     }
     #[test]

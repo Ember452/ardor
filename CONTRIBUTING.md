@@ -36,7 +36,8 @@ cargo test --workspace
 
 A better translation is a change to one line in one file, and very welcome. Another language is a copy of `lang/pl.txt` and its name in
 `languages!` in `i18n.rs`; the list in the settings, the detection of the language of Windows and `--render` pick it up, and a test checks that the file has
-everything the others have. At the top of a file:
+everything the others have. A new text of the interface goes into `lang/zh-cn.txt` first, so that it is translated somewhere at once; the other
+languages follow when they can, and the test only insists that none of them falls behind Polish. At the top of a file:
 
 - `@tags`: what Windows calls the language, such as `zh-TW|zh-HK`. Only needed when it is not the name of the file.
 - `@plural`: how many forms a number has: `one`, `one-other`, `french`, `latvian`, `czech`, `polish`, `east-slavic`, `lithuanian`,

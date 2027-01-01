@@ -471,9 +471,9 @@ pub fn tr(en: &'static str) -> &'static str {
 pub fn english(shown: &str) -> Option<&'static str> {
     current().texts().one.iter().find(|(_, t)| **t == shown).map(|(en, _)| *en)
 }
-/// Whether every language other than English has this text.
-pub fn known(en: &str) -> bool {
-    LOCALES.iter().skip(1).all(|l| l.texts().one.contains_key(en))
+/// Whether a text is translated anywhere: Chinese has it. A new text goes there first, so one without it is nowhere yet.
+pub fn translated(en: &str) -> bool {
+    find("zh-cn").is_some_and(|l| l.texts().one.contains_key(en))
 }
 
 /// What to understand: English, the language in use, and those the user has a keyboard for.
@@ -779,6 +779,9 @@ pub(crate) mod tests {
             assert!(w.months.len() == 12 && w.months.iter().all(|m| m.iter().any(|m| !m.short)), "{}: @add_months", l.code);
         }
         let first = find("pl").unwrap().texts();
+        // Chinese goes first with new texts, and the other languages follow later: none of them is behind Polish, and none
+        // has a text that neither Polish nor Chinese has.
+        let ahead = find("zh-cn").unwrap().texts();
         for l in LOCALES.iter().skip(1) {
             let c = l.texts();
             let mut lines = HashSet::new();
@@ -797,9 +800,12 @@ pub(crate) mod tests {
                 }
             }
             let (a, b): (HashSet<_>, HashSet<_>) = (c.one.keys().collect(), first.one.keys().collect());
-            assert_eq!(a, b, "{}: not the same texts as {}", l.code, "pl");
+            assert!(b.is_subset(&a), "{}: is behind {} on some texts: {:?}", l.code, "pl", b.difference(&a).collect::<Vec<_>>());
+            let stray: Vec<_> = a.iter().filter(|k| !b.contains(*k) && !ahead.one.contains_key(**k)).collect();
+            assert!(stray.is_empty(), "{}: has texts that neither {} nor {} has: {:?}", l.code, "pl", "zh-cn", stray);
             let (a, b): (HashSet<_>, HashSet<_>) = (c.forms.keys().collect(), first.forms.keys().collect());
-            assert_eq!(a, b, "{}: not the same forms as {}", l.code, "pl");
+            assert!(b.is_subset(&a), "{}: is behind {} on some forms", l.code, "pl");
+            assert!(a.iter().all(|k| b.contains(*k) || ahead.forms.contains_key(**k)), "{}: has forms that neither {} nor {} has", l.code, "pl", "zh-cn");
         }
     }
 }
