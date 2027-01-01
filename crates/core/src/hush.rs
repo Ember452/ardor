@@ -28,9 +28,41 @@ impl Hush {
     }
 }
 
+/// Windows reports whether radios are enabled, the inverse of airplane mode.
+/// Individual radios may be on in airplane mode or all off outside it.
+pub fn airplane(request: Option<bool>, enabled: impl Fn() -> Option<bool>, set: impl FnOnce(bool) -> bool) -> Option<bool> {
+    let current = !enabled()?;
+    match request {
+        Some(on) if on != current => {
+            if !set(!on) {
+                return None;
+            }
+            Some(!enabled()?)
+        }
+        _ => Some(current),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn airplane_mode_uses_the_system_switch_and_reads_it_back() {
+        for on in [true, false] {
+            let radio = std::cell::Cell::new(on);
+            let set = |enabled| {
+                radio.set(enabled);
+                true
+            };
+            assert_eq!(airplane(Some(on), || Some(radio.get()), set), Some(on));
+            assert_eq!(radio.get(), !on);
+        }
+        assert_eq!(airplane(None, || Some(true), |_| panic!()), Some(false));
+        assert_eq!(airplane(Some(true), || Some(false), |_| panic!()), Some(true));
+        assert_eq!(airplane(Some(true), || None, |_| panic!()), None);
+        assert_eq!(airplane(Some(true), || Some(true), |_| false), None);
+        assert_eq!(airplane(Some(true), || Some(true), |_| true), Some(false));
+    }
     fn all(v: &[(&str, bool)]) -> Vec<(String, bool)> {
         v.iter().map(|(n, m)| (n.to_string(), *m)).collect()
     }

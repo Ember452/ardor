@@ -171,7 +171,7 @@ fn page(t: Tile) -> Act {
         Tile::Vpn => vpn::PAGE,
         Tile::NightLight => "ms-settings:nightlight",
         Tile::DarkMode => "ms-settings:personalization-colors",
-        Tile::Airplane => "ms-settings:network-airplanemode",
+        Tile::Airplane => ardor_platform::net::AIRPLANE_PAGE,
         Tile::Hotspot => ardor_platform::hotspot::PAGE,
         Tile::BatterySaver => "ms-settings:batterysaver",
         Tile::Project => "ms-settings:display",

@@ -523,16 +523,7 @@ impl App {
                 self.dirty |= topic::NET;
             }
             Act::RefreshWifi => self.after(Tick::Rescan, 0),
-            Act::Airplane(on) => {
-                self.st.net.airplane = Some(on);
-                if on {
-                    for x in [&mut self.st.net.wifi, &mut self.st.net.bluetooth] {
-                        *x = x.map(|_| false);
-                    }
-                }
-                self.switch(net::Cmd::Airplane(on));
-                self.dirty |= topic::NET;
-            }
+            Act::Airplane(on) => self.switch(net::Cmd::Airplane(on)),
             Act::Hotspot(on) => {
                 self.st.net.hotspot = Some(on);
                 self.switch(net::Cmd::Hotspot(on));
