@@ -1642,6 +1642,10 @@ impl App {
     pub fn type_with(&mut self, window: isize, id: isize) {
         self.ask_keyboard(keyboard::Ask::Choose(window, id));
     }
+    /// Toggle native / Latin input mode (e.g. 中/英) for a window's IME.
+    pub fn toggle_keyboard_mode(&mut self, window: isize) {
+        self.ask_keyboard(keyboard::Ask::ToggleMode(window));
+    }
     /// The next one for the window in front, or the one before.
     pub fn next_layout(&mut self, by: i32) {
         self.ask_keyboard(keyboard::Ask::Next(wins::foreground(), by));
@@ -3074,7 +3078,7 @@ impl App {
             }
             None => self.full_edge = None,
         }
-        self.after(Tick::FullEdge, 60);
+        self.after(Tick::FullEdge, 100);
     }
     /// Glow the hidden edge on one screen (or every screen with a bar), unless covered by fullscreen.
     fn glow_edge(&mut self, only: Option<isize>) {

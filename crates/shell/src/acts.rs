@@ -72,6 +72,7 @@ fn brings_nothing(a: &Act) -> bool {
             | Act::Only(_)
             | Act::RestartExplorer
             | Act::Keyboard(_)
+            | Act::KeyboardMode
     )
 }
 
@@ -175,6 +176,7 @@ impl App {
             Act::Close => self.close(true),
             // The menu has the keyboard at the moment.
             Act::Keyboard(id) => self.type_with(if self.before != 0 { self.before } else { wins::foreground() }, id),
+            Act::KeyboardMode => self.toggle_keyboard_mode(if self.before != 0 { self.before } else { wins::foreground() }),
 
             Act::App(id) if self.is_icon(at.slot) && self.st.cfg.bar.several == Several::Show && self.windows_of(&id, at.monitor).len() > 1 => {
                 let w = What::Windows(id);
@@ -383,7 +385,7 @@ impl App {
             }
             Act::Song(key) => {
                 let _ = self.to.media.send(media::Cmd::Pick(key));
-                let w = if self.st.cfg.pill.player { What::Player } else { What::Home };
+                let w = self.st.pill_panel(&Pill::Media);
                 if ![What::Player, What::Home].iter().any(|w| self.is_open(w, at.monitor)) {
                     self.open(w, Some(at.monitor), None);
                 }
@@ -1220,12 +1222,14 @@ impl App {
                         self.st.todos.push(Todo { text: e.title, done: false, day });
                         self.todos_changed();
                     }
+                    (Field::Todo, Some(_)) if !self.st.cfg.home.calendar => {
+                        self.st.todos.push(Todo { text: e.title, done: false, day });
+                        self.todos_changed();
+                    }
                     (_, m) => {
                         self.st.own.push(OwnEvent { title: e.title, start: day.at(m.unwrap_or(0)) });
                         self.events_changed();
-                        if f == Field::Todo {
-                            self.st.day = day;
-                        }
+                        self.st.day = day;
                         self.written = Some(self.st.own.len() - 1);
                     }
                 }

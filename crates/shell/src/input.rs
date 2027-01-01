@@ -1415,7 +1415,9 @@ impl App {
             _ => {}
         }
         let island = self.screens[n].surface(slot).and_then(|s| if let What::Island(i) = s.what { Some(i) } else { None });
-        let keyboard = place.and_then(|p| self.screens[n].spot(slot, p)).is_some_and(|(s, _)| matches!(s.act, Act::Open(What::Menu(Menu::Keyboard))));
+        let keyboard = place
+            .and_then(|p| self.screens[n].spot(slot, p))
+            .is_some_and(|(s, _)| matches!(s.act, Act::Open(What::Menu(Menu::Keyboard)) | Act::KeyboardMode));
         let pill_now = (island == Some(Island::Pill)).then(|| self.st.pill(self.screens[n].m.id));
         if matches!(pill_now, Some(Pill::Light | Pill::Volume)) {
             self.turned += turn.delta;
