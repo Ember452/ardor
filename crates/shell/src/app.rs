@@ -39,6 +39,7 @@ use std::sync::mpsc::{Receiver, Sender};
 use std::time::{Duration, Instant, SystemTime};
 use windows::core::Result;
 use windows::Win32::System::WinRT::*;
+use windows::Win32::UI::Input::KeyboardAndMouse::{VK_LBUTTON, VK_MBUTTON, VK_RBUTTON};
 use windows::Win32::UI::WindowsAndMessaging::*;
 
 /// Milliseconds until the computer is measured again; `None` when nobody would see it. `looks`: how often it was since somebody could see it.
@@ -53,6 +54,18 @@ fn measure_every(on_bar: bool, opened: bool, game: bool, looks: u32) -> Option<u
         _ if game => Some(5000),
         _ => Some(2000),
     }
+}
+
+/// A game in exclusive full screen minimizes itself when a panel takes its keyboard, and Windows then hands that to the next
+/// window. Nobody chose that window, so the panel may have the keyboard back. `opened`: how long ago the panel took it.
+fn lost_to_nobody(opened: Option<Duration>, game_minimized: bool, clicked: bool) -> bool {
+    opened.is_some_and(|t| t < Duration::from_millis(1500)) && game_minimized && !clicked
+}
+
+/// Whether a mouse button was pressed since this was last asked.
+fn clicked() -> bool {
+    // All of them are asked, so that none is remembered for the next time.
+    [VK_LBUTTON, VK_RBUTTON, VK_MBUTTON].map(util::pressed).contains(&true)
 }
 
 /// Things that happen at a time.
@@ -76,6 +89,8 @@ pub enum Tick {
     Rooms,
     /// The pointer has rested on the preview of a window.
     Peek,
+    /// Whether a panel got the keyboard back from the window after a game.
+    Regain,
     Tip,
     /// The pointer has rested on the music in the pill.
     Keys,
@@ -339,6 +354,8 @@ pub struct App {
     pub soft: bool,
     /// Whose keyboard it was before a panel took it.
     pub before: isize,
+    /// When a panel took the keyboard from a game, until it is lost again.
+    took_from_game: Option<Instant>,
     active: bool,
     tray_menu: Option<TrayMenu>,
     passing: Option<Passing>,
@@ -541,6 +558,7 @@ impl App {
             focus_name: String::new(),
             soft: false,
             before: 0,
+            took_from_game: None,
             passing: None,
             active: false,
             tray_menu: None,
@@ -1031,6 +1049,13 @@ impl App {
                 self.windows();
                 self.look_around();
             }
+            Tick::Regain => {
+                // It did not come back, so the panel would stay open without it.
+                let front = wins::foreground();
+                if self.shown.panel.is_some() && !self.soft && !self.panel().is_some_and(in_the_middle) && !self.screens.iter().any(|s| s.input == front) {
+                    self.close(false);
+                }
+            }
             Tick::Passing => {
                 if let Some(p) = self.passing.take() {
                     let ours = self.screens.iter().any(|s| s.input == p.holder);
@@ -1080,7 +1105,7 @@ impl App {
                 }
             }
             Tick::Unhover => {
-                if self.soft {
+                if self.soft && self.shown.menu.is_none() && matches!(self.grab, crate::input::Grab::None) {
                     self.close(false);
                 }
                 self.close_hover_preview();
@@ -1223,8 +1248,10 @@ impl App {
             }
             Tick::TrayClick => {
                 self.tray_click = None;
-                let ours = self.screens.iter().any(|s| s.input == wins::foreground());
-                if !ours && !self.soft && self.tray_menu.is_none() && self.panel().is_some_and(|p| matches!(p, What::Quick(_) | What::Widget(Island::Tray))) {
+                let front = wins::foreground();
+                let ours = self.screens.iter().any(|s| s.input == front);
+                let keeps = self.tray_menu.as_ref().is_some_and(|m| self.keeps_tray_menu(m.pid, front));
+                if tray_click_closes(ours, self.soft, keeps) && self.panel().is_some_and(|p| matches!(p, What::Quick(_) | What::Widget(Island::Tray))) {
                     self.close(false);
                 }
             }
@@ -1267,6 +1294,13 @@ impl App {
                 let here = |p: &Option<Panel>| p.as_ref().is_some_and(|p| self.screen(p.monitor).is_none_or(|s| s.input == h));
                 // What is in the middle of the screen is a window of its own, and stays next to the others.
                 if !on && !self.soft && here(&self.shown.panel) && !self.panel().is_some_and(in_the_middle) {
+                    // Only once: a game that wants the keyboard back must get it.
+                    let opened = self.took_from_game.take().map(|t| t.elapsed());
+                    if lost_to_nobody(opened, wins::minimized(self.before), clicked()) {
+                        win::focus(h);
+                        self.after(Tick::Regain, 500);
+                        return;
+                    }
                     self.close(false);
                 } else if !on {
                     if here(&self.shown.menu) {
@@ -2667,12 +2701,10 @@ impl App {
             if self.st.hide_on(s.m.id) == Hide::Covered && in_sight(&self.st.wins, &behind).any(reaches) {
                 self.reached.push(s.m.id);
             }
-            // What is in front on that screen decides, not only what has the keyboard.
-            let top = in_sight(&self.st.wins, &behind).find(|w| w.monitor == s.m.id).map(|w| w.hwnd);
-            if self.xbox
-                || scaled.contains(&s.m.id)
-                || [Some(front).filter(|h| !behind.contains(h)), top].into_iter().flatten().any(|h| wins::fullscreen(h) == Some(s.m.id) && !wins::lies_over(h, s.input))
-            {
+            // Only treat a screen as covered when the active foreground window itself is full screen there.
+            // Checking background `top` windows hid the bar and blocked edge-reveal on the desktop
+            // when a fullscreen app was open behind it.
+            if self.xbox || scaled.contains(&s.m.id) || Some(front).filter(|h| !behind.contains(h)).is_some_and(|h| wins::fullscreen(h) == Some(s.m.id) && !wins::lies_over(h, s.input)) {
                 covered.push(s.m.id);
             }
         }
@@ -3115,6 +3147,7 @@ impl App {
             self.hand_back();
         }
         self.before = 0;
+        self.took_from_game = None;
         self.leave_to_game();
     }
     /// Go to a window, and only then close what is open. Without our window a game would have the keyboard back in between, see
@@ -3394,7 +3427,21 @@ impl App {
         self.tray_menu = Some(TrayMenu { window, pid, input, focus: MenuFocus::Waiting });
         self.make_way(0);
         // On the bar nothing waits to be closed, so a slow program may take its time.
-        self.later(Tick::TrayMenu, if panel { 500 } else { 3000 });
+        self.later(Tick::TrayMenu, if panel { 1500 } else { 3000 });
+        if wins::pid(util::hwnd(wins::foreground())) == pid {
+            self.tray_foreground(false);
+        }
+    }
+
+    pub fn prepare_tray_click(&mut self, input: isize) {
+        self.clear_tray_menu();
+        if !self.run.hands_off && self.tray_in_panel() && wins::foreground() != input {
+            win::focus(input);
+        }
+    }
+
+    fn keeps_tray_menu(&self, pid: u32, front: isize) -> bool {
+        keeps_tray_menu(wins::stays(front), wins::menu_of(pid, |h| self.st.wins.iter().any(|w| w.hwnd == h)))
     }
 
     pub fn resume_tray_input(&mut self, input: isize) {
@@ -3415,7 +3462,7 @@ impl App {
     /// What a tray icon opens may lie where the bar is, and not all of it stays on top by itself. The bar goes below it, but
     /// not below a window that is there to stay.
     fn make_way(&mut self, front: isize) {
-        let menu = self.tray_menu.as_ref().filter(|m| m.focus == MenuFocus::App && !wins::stays(front));
+        let menu = self.tray_menu.as_ref().filter(|m| front != 0 && m.focus == MenuFocus::App && self.keeps_tray_menu(m.pid, front));
         for s in &mut self.screens {
             s.make_way(if menu.is_some_and(|m| m.input == s.input) { front } else { 0 });
         }
@@ -3431,6 +3478,7 @@ impl App {
         } else {
             Foreground::Elsewhere
         };
+        let settled = tray_wait_settled(menu.focus, foreground, settled, wins::stays(front));
         match menu.focus.change(foreground, settled, wins::exists(menu.window)) {
             tray_menu::Action::KeepWaiting => {}
             tray_menu::Action::TrackOwner => {
@@ -4098,6 +4146,18 @@ fn tray_wait_settled(focus: MenuFocus, foreground: Foreground, settled: bool, st
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// As Counter-Strike 2 does in exclusive full screen, with the window of Steam behind it.
+    #[test]
+    fn a_panel_survives_a_game_that_minimizes_itself() {
+        let ms = |n| Some(Duration::from_millis(n));
+        assert!(lost_to_nobody(ms(400), true, false));
+        // A click elsewhere, a game that is still there, much later, or no game at all: the panel closes as always.
+        assert!(!lost_to_nobody(ms(400), true, true));
+        assert!(!lost_to_nobody(ms(400), false, false));
+        assert!(!lost_to_nobody(ms(5000), true, false));
+        assert!(!lost_to_nobody(None, true, false));
+    }
 
     #[test]
     fn a_song_is_asked_for_once_its_length_is_known() {
