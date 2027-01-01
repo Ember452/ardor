@@ -143,9 +143,15 @@ pub fn devices(paired: Vec<Paired>, levels: &[Level], sound: &[(u128, bool)]) ->
     all
 }
 
+/// CompX power reply on an ATK receiver. The report including its checksum adds up to 0x55.
+pub fn atk_battery(report: &[u8]) -> Option<u8> {
+    let [8, 4, 0, 0, 0, 2, percent @ 0..=100, ..] = report else { return None };
+    (report.len() == 17 && report.iter().copied().fold(0u8, u8::wrapping_add) == 0x55).then_some(*percent)
+}
+
 /// Those with a ring on the bar. There is room for three, and what is nearly empty matters most.
-pub fn rings(devices: &[Bluetooth]) -> Vec<(&Bluetooth, u8)> {
-    let mut all: Vec<_> = devices.iter().filter(|d| d.connected).filter_map(|d| Some((d, d.battery?))).collect();
+pub fn rings<'a>(devices: impl IntoIterator<Item = &'a Bluetooth>) -> Vec<(&'a Bluetooth, u8)> {
+    let mut all: Vec<_> = devices.into_iter().filter(|d| d.connected).filter_map(|d| Some((d, d.battery?))).collect();
     while all.len() > 3 {
         let fullest = (0..all.len()).max_by_key(|i| all[*i].1).unwrap_or(0);
         all.remove(fullest);
@@ -266,6 +272,19 @@ mod tests {
             let got = devices(all.clone(), &levels, &[(9, true)]);
             assert_eq!(got[0].battery, Some(93));
         }
+    }
+    #[test]
+    fn atk_needs_a_battery_reply_from_the_mouse() {
+        // Wireless mouse 8k NANO dongle-L, 373B:11FE.
+        let mut reply = [8, 4, 0, 0, 0, 2, 95, 0, 16, 203, 0, 0, 0, 0, 0, 0, 13];
+        assert_eq!(atk_battery(&reply), Some(95));
+        assert_eq!(atk_battery(&reply[..7]), None);
+        assert_eq!(atk_battery(&[8, 4, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 73]), None);
+        reply[6] = 94;
+        assert_eq!(atk_battery(&reply), None);
+        reply[6] = 101;
+        reply[16] = 7;
+        assert_eq!(atk_battery(&reply), None);
     }
     #[test]
     fn three_rings_at_most_and_never_without_the_emptiest() {
