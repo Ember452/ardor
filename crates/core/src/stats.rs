@@ -77,7 +77,7 @@ fn name(exe: &str) -> &str {
 }
 /// What starts programs that have nothing to do with it. Our own bar does, too.
 fn launcher(exe: &str) -> bool {
-    const ALL: [&str; 14] = [
+    const ALL: [&str; 17] = [
         "explorer.exe",
         "services.exe",
         "svchost.exe",
@@ -90,16 +90,45 @@ fn launcher(exe: &str) -> bool {
         "runtimebroker.exe",
         "dllhost.exe",
         "taskhostw.exe",
+        "wmiprvse.exe",
+        "sshd.exe",
+        "sshd-session.exe",
         "system",
         "ardor.exe",
     ];
     ALL.iter().any(|l| name(exe).eq_ignore_ascii_case(l))
 }
+/// What only runs other programs: shells, and the likes of `timeout`. The work is done by what they start.
+fn runner(exe: &str) -> bool {
+    const ALL: [&str; 19] = [
+        "cmd.exe",
+        "conhost.exe",
+        "powershell.exe",
+        "pwsh.exe",
+        "wscript.exe",
+        "cscript.exe",
+        "forfiles.exe",
+        "py.exe",
+        "bash.exe",
+        "dash.exe",
+        "sh.exe",
+        "zsh.exe",
+        "fish.exe",
+        "env.exe",
+        "nice.exe",
+        "nohup.exe",
+        "stdbuf.exe",
+        "timeout.exe",
+        "xargs.exe",
+    ];
+    ALL.iter().any(|r| name(exe).eq_ignore_ascii_case(r))
+}
 fn dir(exe: &str) -> Option<&str> {
     exe.rsplit_once(['\\', '/']).map(|(d, _)| d)
 }
-fn same_dir(a: &str, b: &str) -> bool {
-    matches!((dir(a), dir(b)), (Some(da), Some(db)) if da.eq_ignore_ascii_case(db))
+/// Whether two programs are known to be in different folders. One without a path (only a bare name) tells nothing.
+fn different_dir(a: &str, b: &str) -> bool {
+    matches!((dir(a), dir(b)), (Some(da), Some(db)) if !da.eq_ignore_ascii_case(db))
 }
 /// Third-party launchers and terminals whose children in another directory are independent apps.
 fn app_launcher(exe: &str) -> bool {
@@ -131,22 +160,26 @@ fn interactive_shell(exe: &str) -> bool {
 }
 /// The process this one works for, or itself.
 fn owner<'a>(s: &'a Sample, all: &HashMap<u32, &'a Sample>, windows: &HashSet<u32>) -> &'a Sample {
-    let mut now = s;
+    // `app`: the last one on the way that does more than run others.
+    let (mut now, mut app) = (s, None);
     // Whoever takes more steps than there are processes goes in circles.
     for _ in all {
         // A window of its own makes it an app, no matter who started it.
         if windows.contains(&now.id.pid) || launcher(&now.exe) {
             return now;
         }
+        if !runner(&now.exe) {
+            app = Some(now);
+        }
         // The number of one that is gone may belong to a newer process.
         // Do not attribute across third-party launchers or interactive shells into another directory.
         let allowed = |p: &&&Sample| {
             let across_boundary = app_launcher(&p.exe) || interactive_shell(&p.exe) || interactive_shell(&now.exe);
-            now.id.started != 0 && p.id.started != 0 && p.id.started <= now.id.started && !launcher(&p.exe) && (!across_boundary || same_dir(&now.exe, &p.exe))
+            now.id.started != 0 && p.id.started != 0 && p.id.started <= now.id.started && !launcher(&p.exe) && !(across_boundary && different_dir(&now.exe, &p.exe))
         };
         match all.get(&now.parent).filter(allowed) {
             Some(p) => now = p,
-            None => return now,
+            None => return app.unwrap_or(now),
         }
     }
     s
@@ -218,7 +251,7 @@ mod tests {
     }
     #[test]
     fn what_a_launcher_starts_is_an_app_of_its_own() {
-        for launcher in [r"C:\Windows\Explorer.EXE", "svchost.exe", r"C:\Programs\Ardor\ardor.exe"] {
+        for launcher in [r"C:\Windows\Explorer.EXE", "svchost.exe", "WmiPrvSE.exe", r"C:\Programs\Ardor\ardor.exe"] {
             assert_eq!(list([sample(10, 1, launcher, 0.0, 10), sample(20, 10, "app.exe", 0.5, 20)], &[]), [is("app.exe", 0.5, 20), is(launcher, 0.0, 10)]);
         }
         // So is whatever has a window.
@@ -244,6 +277,18 @@ mod tests {
     fn unlisted_launcher_spawning_shell_does_not_absorb_it() {
         let all = [sample(10, 1, r"C:\Tools\Launcher.exe", 0.0, 50), sample(20, 10, r"C:\Program Files\PowerShell\7\pwsh.exe", 0.0, 40), sample(30, 20, r"C:\Apps\tool.exe", 0.0, 100)];
         assert_eq!(list(all, &[10]), [is(r"C:\Apps\tool.exe", 0.0, 100), is(r"C:\Tools\Launcher.exe", 0.0, 50), is(r"C:\Program Files\PowerShell\7\pwsh.exe", 0.0, 40)]);
+    }
+    #[test]
+    fn what_only_runs_others_does_not_give_its_name() {
+        // `timeout` starts itself once more in Git for Windows. Whoever started it has ended.
+        let run = || [sample(10, 1, r"C:\Git\timeout.exe", 0.0, 1), sample(20, 10, r"C:\Git\timeout.exe", 0.0, 1), sample(30, 20, "engine.exe", 0.5, 20), sample(40, 30, "helper.exe", 0.25, 30)];
+        assert_eq!(list(run(), &[]), [is("engine.exe", 0.75, 50), is(r"C:\Git\timeout.exe", 0.0, 2)]);
+        // With a window it is an app, such as a console somebody looks at.
+        assert_eq!(list(run(), &[10]), [is(r"C:\Git\timeout.exe", 0.75, 52)]);
+        // An app above it still counts all of it, and one that runs nothing keeps its own name.
+        let all =
+            [sample(10, 1, "app.exe", 0.0, 1), sample(20, 10, "BASH.EXE", 0.125, 2), sample(30, 20, "node.exe", 0.5, 3), sample(40, 1, "cmd.exe", 0.25, 4), sample(50, 40, "conhost.exe", 0.0, 5)];
+        assert_eq!(list(all, &[]), [is("app.exe", 0.625, 6), is("cmd.exe", 0.25, 9)]);
     }
     #[test]
     fn a_number_that_was_used_again_is_no_parent() {
