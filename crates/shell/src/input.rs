@@ -1117,6 +1117,11 @@ impl App {
                 b.icon_size = (Bar::ICON_SIZE_MIN + (b.widest_icon() - Bar::ICON_SIZE_MIN) * v).round();
             }),
             Slide::AlertVolume => self.set(|c| c.alerts.sound_volume = v.clamp(0.0, 1.0)),
+            Slide::FullscreenReveal => self.set(|c| {
+                let span = (Bar::FULLSCREEN_REVEAL_MAX - Bar::FULLSCREEN_REVEAL_MIN) as f32;
+                let raw = Bar::FULLSCREEN_REVEAL_MIN as f32 + span * v.clamp(0.0, 1.0);
+                c.bar.fullscreen_reveal_ms = ((raw / 50.0).round() as u16 * 50).clamp(Bar::FULLSCREEN_REVEAL_MIN, Bar::FULLSCREEN_REVEAL_MAX);
+            }),
         }
     }
     fn slide_end(&mut self, s: &Slide) {

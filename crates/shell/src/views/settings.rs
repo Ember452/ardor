@@ -579,6 +579,8 @@ fn keys_of(p: Page) -> &'static [&'static str] {
             "bar.edge_glow_seconds",
             "bar.line",
             "bar.on_alert",
+            "bar.fullscreen_reveal",
+            "bar.fullscreen_reveal_ms",
             "bar.reserve_space",
             "bar.height",
             "bar.distance",
@@ -972,6 +974,12 @@ fn bar(l: &mut List) {
                 l.pick(tr("For how long"), "", picks!(cfg.bar.edge_glow_seconds, bar.edge_glow_seconds; tr("1 s") => 1, tr("2 s") => 2, tr("3 s") => 3, tr("5 s") => 5));
             });
         }
+    });
+    l.toggle(tr("Reveal in full screen"), tr("Hold the pointer at the screen edge to bring the bar out. Never in games"), cfg.bar.fullscreen_reveal, |c| c.bar.fullscreen_reveal ^= true);
+    l.under(cfg.bar.fullscreen_reveal, tr("Reveal in full screen"), |l| {
+        let ms = cfg.bar.fullscreen_reveal_ms;
+        let at = (ms - Bar::FULLSCREEN_REVEAL_MIN) as f32 / (Bar::FULLSCREEN_REVEAL_MAX - Bar::FULLSCREEN_REVEAL_MIN) as f32;
+        l.amount(tr("Edge hold delay"), &format!("{ms} ms"), at, Slide::FullscreenReveal);
     });
     l.section(tr("Layout"));
     let layout = |to: Layout| -> Change { Rc::new(move |c: &mut Config| c.bar.arrange(to)) };

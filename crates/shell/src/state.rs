@@ -228,6 +228,7 @@ pub enum Slide {
     Distance,
     Size,
     AlertVolume,
+    FullscreenReveal,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

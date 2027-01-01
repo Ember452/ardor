@@ -975,19 +975,21 @@ fn island(f: &mut Flow, st: &State, ctx: Ctx, i: Island) {
                 });
             }
             let shown = symbols(st);
-            if !shown.is_empty() || st.cfg.alerts.do_not_disturb {
+            let has_sound = shown.contains(&Symbol::Sound);
+            let others: Vec<Symbol> = shown.iter().copied().filter(|s| *s != Symbol::Sound).collect();
+            if !others.is_empty() || st.cfg.alerts.do_not_disturb {
                 let words = status(st);
                 chunk(f, tr("Quick settings"), words.join(comma()), Some(words.join(" · ")), Act::Toggle(What::Quick(Quick::Main)), &mut |f| {
                     if st.cfg.alerts.do_not_disturb {
                         // New notices wait quietly; the bell is the only sign of it on the bar.
                         f.icon(g::BELL, 13.0, c.dim);
-                        if !shown.is_empty() {
+                        if !others.is_empty() {
                             f.gap(8.0);
                         }
                     }
-                    for (n, s) in shown.iter().enumerate() {
+                    for (n, s) in others.iter().enumerate() {
                         if n > 0 {
-                            f.gap(if matches!(shown[n - 1], Symbol::Microphone | Symbol::Camera) { 7.0 } else { 8.0 });
+                            f.gap(if matches!(others[n - 1], Symbol::Microphone | Symbol::Camera) { 7.0 } else { 8.0 });
                         }
                         match (s, &st.battery) {
                             (Symbol::Microphone, _) => f.icon(g::MIC, 13.0, c.warn),
@@ -995,7 +997,6 @@ fn island(f: &mut Flow, st: &State, ctx: Ctx, i: Island) {
                             // Wi-Fi can stay on in airplane mode, and then nothing else would tell.
                             (Symbol::Network, _) if st.net.flight => f.icon(g::AIRPLANE, 15.0, c.text),
                             (Symbol::Network, _) => f.icon(net_glyph(st), 15.0, if st.net.online { c.text } else { c.dim }),
-                            (Symbol::Sound, _) => f.icon(volume_glyph(st), 15.0, if st.sound.muted { c.dim } else { c.text }),
                             (Symbol::Battery, Some(b)) => {
                                 f.icon(battery_glyph(b), 17.0, battery_color(b, &c, c.text));
                                 let low = b.percent <= Status::LOW && !b.plugged;
@@ -1013,6 +1014,15 @@ fn island(f: &mut Flow, st: &State, ctx: Ctx, i: Island) {
                         }
                     }
                 });
+            }
+            if has_sound {
+                let words = volume_words(st);
+                chunk(f, tr("Sound"), words.clone(), Some(words), Act::Toggle(What::Quick(Quick::Sound)), &mut |f| {
+                    f.icon(volume_glyph(st), 15.0, if st.sound.muted { c.dim } else { c.text });
+                });
+                if let Some(spot) = f.ui.as_mut().and_then(|ui| ui.out.spots.last_mut()) {
+                    spot.alt = Act::Mute;
+                }
             }
             // All of a date in numbers is too long for an upright bar.
             let date = st.bar_date(if f.down && st.cfg.status.date != DateShows::Off { DateShows::Day } else { st.cfg.status.date });

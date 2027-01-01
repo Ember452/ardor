@@ -120,6 +120,26 @@ fn items(st: &State, ctx: Ctx, m: &Menu) -> Vec<Option<Item>> {
                 // The way to them without a mouse to hover with.
                 v.push(i(g::APPS, tr("All windows"), Act::Windows(id.clone())));
             }
+            if open {
+                let session = st
+                    .tasks
+                    .iter()
+                    .find(|t| t.id == *id)
+                    .and_then(|t| t.windows.iter().find_map(|h| st.wins.iter().find(|w| w.hwnd == *h)))
+                    .and_then(|w| st.sound.sessions.iter().find(|s| s.exe.eq_ignore_ascii_case(&w.exe)));
+                if let Some(s) = session {
+                    v.push(None);
+                    let label = if s.muted { tr("Unmute").to_string() } else { format!("{} ({})", tr("Mute"), ardor_core::i18n::percent((s.volume * 100.0).round() as u8)) };
+                    v.push(Some(Item {
+                        glyph: if s.muted { g::VOLUME[2] } else { g::MUTE },
+                        label,
+                        act: Act::MuteApp(s.exe.clone(), !s.muted),
+                        bad: false,
+                        key: None,
+                    }));
+                    v.push(i(g::SLIDERS, tr("Volume mixer"), Act::Open(What::Quick(Quick::Sound))));
+                }
+            }
             v.push(None);
             v.push(if pinned { i(g::UNPIN, tr("Unpin from the bar"), Act::Unpin(id.clone(), ctx.monitor)) } else { i(g::PIN, tr("Pin to the bar"), Act::Pin(id.clone(), ctx.monitor)) });
             if pinned && !st.pin_screens().is_empty() {

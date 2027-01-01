@@ -272,7 +272,7 @@ pub fn size(st: &State, ctx: Ctx, q: Quick) -> (f32, f32) {
         Quick::Vpn => (PAD * 2.0 + 48.0 + (st.net.vpns.len() as f32 * 48.0).max(150.0) + 46.0).min(440.0),
         Quick::Aids => PAD * 2.0 + 48.0 + st.aids.0.len() as f32 * 48.0 + 46.0,
         Quick::Tray => (PAD * 2.0 + 48.0 + every_tray(st).len().max(1) as f32 * 46.0).min(500.0),
-        Quick::Sound => (PAD * 2.0 + 48.0 + 28.0 + st.sound.devices.len() as f32 * 44.0 + 44.0 + session_height(st)).min(620.0),
+        Quick::Sound => (PAD * 2.0 + 48.0 + 48.0 + 28.0 + st.sound.devices.len() as f32 * 44.0 + 44.0 + session_height(st)).min(620.0),
         Quick::Power => {
             let above = if st.battery.is_some() { 76.0 } else { 0.0 } + if st.mode.is_some() { 28.0 + 40.0 + 12.0 } else { 0.0 };
             PAD * 2.0 + 48.0 + above + 28.0 + (st.plans.len() as f32 * 42.0).min(260.0) + 44.0
@@ -320,7 +320,7 @@ pub fn draw(ui: &mut Ui, q: Quick) {
             let mut a = a;
             head(ui, &mut a, tr("Sound"), None);
             let st = ui.st;
-            ui.out.body = Some((a, 28.0 + st.sound.devices.len() as f32 * 44.0 + 44.0 + session_height(st)));
+            ui.out.body = Some((a, 48.0 + 28.0 + st.sound.devices.len() as f32 * 44.0 + 44.0 + session_height(st)));
         }
         Quick::Power => power(ui, a),
     }
@@ -966,16 +966,26 @@ pub fn body(ui: &mut Ui, q: Quick) {
             }
         }
         Quick::Sound => {
+            let mut master = a.cut_top(38.0);
+            let mute_btn = master.cut_left(38.0);
+            master.cut_left(6.0);
+            let mut_spot = ui.icon_button(mute_btn, volume_glyph(st), if st.sound.muted { tr("Unmute") } else { tr("Mute") }, Act::Mute);
+            mut_spot.role = Role::Toggle(st.sound.muted);
+            let loud = if st.sound.muted { 0.0 } else { st.sound.volume };
+            ui.slider(master, loud, None, tr("Volume"), Slide::Volume);
+            level(ui, master, loud, &if st.sound.muted { tr("Muted").to_string() } else { percent(loud) });
+            a.cut_top(10.0);
+            part(ui, a.cut_top(28.0), tr("Apps"), "ms-settings:apps-volume");
+            a.cut_top(4.0);
+            let used = session_height(st);
+            sessions(ui, a.cut_top(used));
+            a.cut_top(12.0);
             // Windows also has spatial sound, and an output of its own for each app.
             part(ui, a.cut_top(28.0), tr("Play through"), "ms-settings:sound");
             for d in &st.sound.devices {
                 let r = a.cut_top(44.0).inset(0.0, 2.0);
                 choice(ui, r, &d.name, d.id == st.sound.device, Act::Output(d.id.clone()));
             }
-            a.cut_top(12.0);
-            part(ui, a.cut_top(28.0), tr("Apps"), "ms-settings:apps-volume");
-            a.cut_top(4.0);
-            sessions(ui, a);
         }
         Quick::Power => {
             for p in &st.plans {
@@ -1103,14 +1113,27 @@ fn sessions(ui: &mut Ui, mut a: Rect) {
     if st.sound.sessions.is_empty() {
         ui.text(tr("Nothing is playing"), a.cut_top(40.0).inset(4.0, 0.0), 13.0, 400, c.faint);
     }
-    for s in &st.sound.sessions {
+    // Playing apps surface first so noisy ones are immediate to find; system sounds stay last.
+    let mut ordered: Vec<_> = st.sound.sessions.iter().collect();
+    ordered.sort_by_key(|s| match (s.exe.is_empty(), s.muted, s.playing) {
+        (true, _, _) => 3,
+        (false, false, true) => 0,
+        (false, false, false) => 1,
+        (false, true, _) => 2,
+    });
+    for s in ordered {
         let mut r = a.cut_top(56.0).inset(4.0, 2.0);
         let name = if s.exe.is_empty() { tr("System sounds").to_string() } else { st.app_name(&s.exe) };
         let i = r.cut_left(32.0).center(30.0, 30.0);
         if s.exe.is_empty() {
-            ui.p.icon(g::SPEAKER, i, 18.0, c.dim);
+            ui.p.icon(g::SPEAKER, i, 18.0, if s.muted { c.faint } else { c.dim });
         } else {
             ui.picture(&IconRef::App(s.exe.clone()), i);
+        }
+        if s.muted {
+            let badge = rect(i.right() - 12.0, i.bottom() - 12.0, 14.0, 14.0);
+            ui.p.circle(badge.cx(), badge.cy(), 7.0, c.warn);
+            ui.p.icon(g::MUTE, badge, 8.5, c.on_accent);
         }
         ui.spot(i, &format!("{} {name}", if s.muted { tr("Unmute") } else { tr("Mute") }), 9.0, Act::MuteApp(s.exe.clone(), !s.muted)).role = Role::Toggle(s.muted);
         r.cut_left(12.0);
@@ -1124,15 +1147,20 @@ fn sessions(ui: &mut Ui, mut a: Rect) {
             r.cut_right(8.0);
         }
         let mut top = r.cut_top(24.0);
-        ui.right(&if s.muted { tr("Muted").to_string() } else { percent(s.volume) }, top.cut_right(64.0), 11.5, 400, c.dim);
-        ui.text(&name, top, 12.5, 600, c.text);
+        ui.right(&if s.muted { tr("Muted").to_string() } else { percent(s.volume) }, top.cut_right(64.0), 11.5, 400, if s.muted { c.warn } else { c.dim });
+        if s.playing && !s.muted {
+            let dot = top.cut_left(10.0);
+            ui.p.circle(dot.x + 3.0, dot.cy(), 3.0, c.accent);
+        }
+        ui.text(&name, top, 12.5, 600, if s.muted { c.dim } else { c.text });
         // The handle reaches past the end of the line, which leaves it that much room.
         let line = rect(r.x, r.y, r.w - 3.0, 18.0);
         let v = if s.muted { 0.0 } else { s.volume };
         let b = rect(line.x, line.cy() - 3.0, line.w, 6.0);
+        let bar_col = if s.muted { c.dim } else { c.accent };
         ui.p.fill(b, 3.0, c.track);
-        ui.p.fill(rect(b.x, b.y, (b.w * v).max(6.0), 6.0), 3.0, c.accent);
-        ui.p.circle(b.x + b.w * v, b.cy(), 7.0, c.accent.mix(c.text, 0.35));
+        ui.p.fill(rect(b.x, b.y, (b.w * v).max(6.0), 6.0), 3.0, bar_col);
+        ui.p.circle(b.x + b.w * v, b.cy(), 7.0, bar_col.mix(c.text, 0.35));
         let slider = ui.spot(line, &name, 0.0, Act::Slide(Slide::App(s.exe.clone())));
         slider.role = Role::Slider;
         slider.glow = None;
