@@ -3,6 +3,14 @@
 What is under a version here becomes the text of its release, and what the program shows before it updates. So it is written for
 those who use Ardor: what they will notice, in plain words.
 
+## 0.0.4
+
+### New
+
+- The bar can be made higher or lower: *Settings → Bar → Height* sets it from 32 to 64 pixels (40 by default), and the islands, the pill, the apps, notifications and the screenshot picture follow.
+- The pill can stand level with the rest of the bar instead of a little higher: *Settings → Islands → The same height as the rest of the bar*.
+- The pill's width can be chosen: *Settings → Islands → Width of the pill* offers As it is, Wide, Medium, and Grows (Medium, widening to Wide while the pointer is on it). What needs more room still gets it.
+
 ## 0.0.3
 
 ### New
