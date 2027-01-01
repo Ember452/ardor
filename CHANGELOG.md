@@ -3,6 +3,25 @@
 What is under a version here becomes the text of its release, and what the program shows before it updates. So it is written for
 those who use Ardor: what they will notice, in plain words.
 
+## 0.0.3
+
+### New
+
+- Application folders on the bar: drag one app onto another to make a folder, give it a name, move apps in and out, or take it apart.
+- Per-monitor bar position and per-screen pinned apps; a Task View island, a Switch windows island, and the option to centre Start above the bar.
+- Mouse control on the pill: drag volume and brightness, mute with a click; an app's volume is shown at its button, and the mouse-wheel volume area can be chosen.
+- Clipboard and notes: an Emoji tab with search in English and Chinese; Win+V can open at the text cursor; sticky notes on the desktop.
+- Notifications: configurable sounds (Soft, Chime, Drop, Bell), a notification counter island, an edge glow when the bar is hidden, and a Do Not Disturb bell.
+- Media: every playing player is listed, the music pill can take the album colour, multi-artist lyrics are found more reliably, and progress can fill the pill.
+- Start and search: Windows Start-menu folders in the grid, a "Recent" ordering, most-used apps, world clock and time-zone conversion, and more Windows settings pages in search.
+- Monitoring: disk read/write speeds and mapped drives, Bluetooth battery rings in colour with a low-battery notice, a scrollable memory panel and a sustained-memory alert, and a network traffic chart.
+- Sound and limits: choose the output device for each program in the mixer; AI limits can be refreshed manually; ATK wireless mice show their battery through USB receivers.
+- Small touches: multi-window icon hint, minimize button on window previews, pinned jump-list items in app menus, native tray menu from the taskbar button, the last Settings page is remembered, and tray icons can show their text.
+
+### Fixed
+
+- 28 fixes from the previous round: CPU usage attribution for programs started by shells, bracketed IPv6 addresses in search, quick-add time parsing and login codes in more languages, lyrics lines, Phone Link notifications, "Show desktop" without a taskbar, the volume bubble when a panel covers the pill, and more.
+
 ## 0.0.2
 
 ### New
