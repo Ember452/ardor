@@ -7,7 +7,7 @@
 Ardor takes the place of the taskbar, the Start menu, Alt+Tab and the quick settings. It is one native program
 written in Rust, drawn by the compositor that Windows itself uses. No browser engine, no background service, no account.
 
-> **State: 0.0.1, early.** It runs, and it is careful with your taskbar, but it is young, so expect
+> **State: 0.0.2, early.** It runs, and it is careful with your taskbar, but it is young, so expect
 > rough edges. `ardor --try` starts it next to the normal taskbar and changes nothing.
 
 ## What it does
@@ -166,6 +166,8 @@ Build `ardor.exe` from source with [Rust](https://rustup.rs) and the Visual Stud
 cargo build --release -p ardor-shell
 ```
 
+Or download the latest `ardor.exe` from the [releases page](https://github.com/Ember452/ardor/releases/latest).
+
 The program is then `target\release\ardor.exe`. It is one file:
 
 ```
@@ -184,9 +186,8 @@ The file is not code-signed, so Windows SmartScreen may warn about it the first 
 
 Needs Windows 11, on x64 or ARM64. It is made on build 26300 and used on others.
 
-**Updates.** The update checker is built in, but this build has no update server configured: `REPO` in
-`crates/core/src/release.rs` is a placeholder (`YOUR_GITHUB_USERNAME/ardor`). Set it to your own GitHub repository before
-publishing releases. *Settings → About* has a switch to stop looking.
+**Updates.** The update checker looks at the [GitHub Releases](https://github.com/Ember452/ardor/releases) of this repository
+(`REPO` in `crates/core/src/release.rs`). *Settings → About* looks for a new version and installs it, and has a switch to stop looking.
 
 ## What it costs
 

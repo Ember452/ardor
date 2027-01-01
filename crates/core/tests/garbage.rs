@@ -75,7 +75,7 @@ fn network_answers() {
 fn releases() {
     feed(
         &[
-            r##"{"tag_name":"v0.3.0","html_url":"https://github.com/YOUR_GITHUB_USERNAME/ardor/releases/tag/v0.3.0","body":"Hi\n## New\n- **a** [b](c) `d`\n  e","assets":[{"name":"ardor.exe","size":3000000,"digest":"sha256:ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad","url":"https://api.github.com/repos/YOUR_GITHUB_USERNAME/ardor/releases/assets/1","browser_download_url":"https://github.com/YOUR_GITHUB_USERNAME/ardor/releases/download/v0.3.0/ardor.exe"}]}"##,
+            r##"{"tag_name":"v0.3.0","html_url":"https://github.com/Ember452/ardor/releases/tag/v0.3.0","body":"Hi\n## New\n- **a** [b](c) `d`\n  e","assets":[{"name":"ardor.exe","size":3000000,"digest":"sha256:ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad","url":"https://api.github.com/repos/Ember452/ardor/releases/assets/1","browser_download_url":"https://github.com/Ember452/ardor/releases/download/v0.3.0/ardor.exe"}]}"##,
         ],
         |t| drop(release::read(t)),
     );

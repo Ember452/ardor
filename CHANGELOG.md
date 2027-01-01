@@ -3,11 +3,25 @@
 What is under a version here becomes the text of its release, and what the program shows before it updates. So it is written for
 those who use Ardor: what they will notice, in plain words.
 
-## 0.0.1
+## 0.0.2
 
 ### New
 
-- First release of Ardor: a rebranded fork of Smooth 0.7.1, with a new name, icon, executable and data folders.
+- First public release of Ardor, built on Smooth 0.7.1: a new name, icon, executable and data folders.
+- The built-in update checker now points at this repository's GitHub Releases. *Settings → About* looks for a new version and installs it after checking the download's SHA-256.
+
+### Fixed
+
+- 195 bug fixes and experience improvements from upstream Smooth pull requests (two rounds of integration, commits grouped by module).
+- Tray area: context menus stay clear of the bar, left and right clicks on background icons work reliably, icons survive brief remove/re-add, and a missed Bluetooth icon is asked for again.
+- Windows and Alt+Tab: foreground switching is repaired after switching away from games and Electron apps, always-on-top windows are reachable, invisible popups are skipped, and untitled main windows get a taskbar button.
+- Taskbar: the hidden taskbar no longer reports itself at the edge to maximized windows, AppBar shared memory is validated, and the taskbar is restored correctly after a crash.
+- Start and search: results scroll and every row can be selected, URLs and addresses are recognised more accurately, the calculator handles large numbers, timers reject seconds above 59 and understand more languages, and folder names are read about fifty times faster.
+- Music and lyrics: the pill keeps its keys in place, only shows keys the player supports, live titles update in place, lyrics handle a UTF-8 BOM and Apple Music's "artist — album" field, and the spectrum follows the playing program only.
+- Notifications: toast XML is parsed strictly (comments and literal text cannot forge metadata), Phone Link updates show up, and muting matches senders case-insensitively and by executable path.
+- Multi-monitor and layout: islands and icons recover when a screen comes back on, the bar fits flush against the edge, GPU per screen is reported on the right card, and hidden islands stay hidden when switching layouts.
+- Security: private keys behind certificates are detected, credentials in URLs are treated as secrets, notification `ms-settings:` addresses cannot carry options, elevated Ardor starts ordinary programs with the desktop shell's rights, and AppBar messages no longer trust memory passed by other processes.
+- Updating: update handover waits for the old process and rolls back if the new one does not start; a downloaded update is verified before it replaces the running file.
 
 ## 0.7.1
 
