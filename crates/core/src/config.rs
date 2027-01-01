@@ -475,6 +475,11 @@ pub struct Bar {
     pub order: Vec<Island>,
     pub left: Vec<Island>,
     pub right: Vec<Island>,
+    /// The middle arrangement that was set aside when another ready-made layout was chosen. Choosing Middle again
+    /// brings it back, unless the layout was changed in the meantime.
+    #[doc(hidden)]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub saved_middle: Option<SavedLayout>,
     /// Neither islands nor apps can be dragged to another place.
     pub locked: bool,
     pub all_screens: bool,
@@ -558,6 +563,14 @@ pub struct Bar {
     pub tray_hidden: Vec<String>,
     /// An arrow next to the pinned ones opens the others, instead of the quick settings.
     pub tray_arrow: bool,
+}
+
+#[doc(hidden)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SavedLayout {
+    order: Vec<Island>,
+    right: Vec<Island>,
 }
 
 /// Where a screen differs from the others. What is not said here follows the settings for all of them.
@@ -675,13 +688,45 @@ impl Bar {
     }
     /// Put the islands that are there into the places of a ready-made layout. Nothing changes if it is this one already.
     pub fn arrange(&mut self, to: Layout) {
-        if self.layout() == Some(to) {
+        let from = self.layout();
+        if from == Some(to) {
             return;
+        }
+        if to == Layout::Windows {
+            let saved = (from == Some(Layout::Middle)).then(|| SavedLayout { order: self.order.clone(), right: self.right.clone() });
+            self.saved_middle = saved;
+        }
+        if to == Layout::Middle {
+            if let Some(saved) = self.saved_middle.take() {
+                // Only the places come from the saved middle layout. What was switched on or off since then
+                // stays that way, and what was switched on since joins in front of the clock.
+                let on: Vec<Island> = self.islands().collect();
+                let mut row: Vec<Island> = saved.order.iter().copied().filter(|i| *i != ShowDesktop && on.contains(i)).collect();
+                let mut right: Vec<Island> = saved.right.iter().copied().filter(|i| on.contains(i)).collect();
+                if on.contains(&ShowDesktop) && !right.contains(&ShowDesktop) {
+                    right.push(ShowDesktop);
+                }
+                for i in on.iter().copied().filter(|i| !saved.order.contains(i) && !saved.right.contains(i) && !matches!(i, ShowDesktop | Pill | Status | Apps)) {
+                    if i == Ai {
+                        row.push(i);
+                    } else {
+                        let at = row.iter().position(|x| matches!(x, Tray | Status | Pill | Apps)).unwrap_or(row.len());
+                        row.insert(at, i);
+                    }
+                }
+                self.left.clear();
+                self.order = row;
+                self.right = right;
+                self.place_tray();
+                return;
+            }
         }
         use Island::*;
         let is = |i: &Island| self.zone(*i).is_some();
+        let show_desktop = is(&ShowDesktop);
         let widgets = || self.islands().filter(|i| !i.fixed() && !matches!(i, Tray | ShowDesktop));
         let status = [Tray, Status].into_iter().filter(is);
+        let show_desktop_row = [ShowDesktop].into_iter().filter(|_| show_desktop);
         (self.left, self.order, self.right) = match to {
             Layout::Middle => {
                 // As at the beginning: the limits come after the apps, all the others before the clock.
@@ -693,6 +738,7 @@ impl Bar {
     }
     /// The islands of the beginning in their places. What was pinned to the bar stays pinned.
     pub fn reset_layout(&mut self) {
+        self.saved_middle = None;
         let new = Bar::default();
         (self.left, self.order, self.right) = (new.left, new.order, new.right);
         self.place_tray();
@@ -729,6 +775,17 @@ impl Bar {
     }
     /// What letting go of a dragged tray icon does to the pins. The order in the panels is up to `tray_order`.
     pub fn drop_tray(&mut self, key: &str, to: &TrayDrop) {
+        if let TrayDrop::Swap(other) = to {
+            let (mine, theirs) = (self.tray_pins.iter().position(|k| k == key), self.tray_pins.iter().position(|k| k == other));
+            match (mine, theirs) {
+                (Some(at), None) => self.tray_pins[at] = other.clone(),
+                (None, Some(at)) => self.tray_pins[at] = key.to_owned(),
+                _ => return,
+            }
+            self.tray_hidden.retain(|k| k != key && k != other);
+            self.place_tray();
+            return;
+        }
         match to {
             TrayDrop::Keep | TrayDrop::Among(_) => return,
             TrayDrop::Pin(Some(before)) if before == key => return,
@@ -799,6 +856,8 @@ pub enum TrayDrop {
     Out,
     /// In a panel, to the place of that one.
     Among(String),
+    /// Exchange a visible icon on the bar with one that is only in a panel.
+    Swap(String),
 }
 
 /// A browser as one of its profiles, in the words of the windows of that profile.
@@ -1134,6 +1193,7 @@ impl Default for Bar {
             order: vec![Disk, Memory, Cpu, Status, Pill, Apps, Ai],
             left: vec![],
             right: vec![],
+            saved_middle: None,
             locked: false,
             all_screens: true,
             screens: BTreeMap::new(),
@@ -1665,6 +1725,20 @@ mod tests {
         assert_eq!(b.tray_pins, ["b", "c"]);
     }
     #[test]
+    fn a_tray_icon_can_swap_from_the_bar_with_one_in_a_panel() {
+        let mut b = Config::default().bar;
+        b.drop_tray("a", &TrayDrop::Pin(None));
+        b.drop_tray("b", &TrayDrop::Pin(None));
+        b.drop_tray("c", &TrayDrop::Swap("b".into()));
+        assert_eq!(b.tray_pins, ["a", "c"], "the hidden one takes the place of the pinned one");
+        b.drop_tray("a", &TrayDrop::Swap("b".into()));
+        assert_eq!(b.tray_pins, ["b", "c"], "a pinned one leaves its place to the one it was dropped on");
+        b.drop_tray("b", &TrayDrop::Swap("c".into()));
+        assert_eq!(b.tray_pins, ["b", "c"], "two pinned ones do not swap");
+        b.drop_tray("x", &TrayDrop::Swap("y".into()));
+        assert_eq!(b.tray_pins, ["b", "c"], "two hidden ones do not swap");
+    }
+    #[test]
     fn a_tray_icon_is_pinned_or_hidden() {
         let mut b = Config::default().bar;
         b.toggle_tray_pin("a");
@@ -1766,7 +1840,7 @@ mod tests {
         b.arrange(Layout::Windows);
         assert_eq!((b.layout(), b.right[0]), (Some(Layout::Windows), Memory));
         b.arrange(Layout::Middle);
-        assert_eq!((&b.left[..], &b.order[..], &b.right[..]), (&[][..], &[Memory, Disk, Cpu, Github, Tray, Status, Pill, Apps, Ai][..], &[ShowDesktop][..]));
+        assert_eq!((&b.left[..], &b.order[..], &b.right[..]), (&[][..], &[Disk, Memory, Cpu, Tray, Status, Pill, Apps, Ai, Github][..], &[ShowDesktop][..]));
         b.put(Status, Some(Zone::Right));
         assert_eq!(b.layout(), None);
         b.reset_layout();
