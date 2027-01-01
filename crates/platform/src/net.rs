@@ -538,13 +538,18 @@ fn sorts() -> [(bool, Result<HSTRING>); 2] {
 
 fn paired() -> Vec<Bluetooth> {
     const DEVICE: &HSTRING = h!("System.Devices.Aep.ContainerId");
+    const PRESENT: &HSTRING = h!("System.Devices.Aep.IsPresent");
     const MAJOR: &HSTRING = h!("System.Devices.Aep.Bluetooth.Cod.Major");
     const MINOR: &HSTRING = h!("System.Devices.Aep.Bluetooth.Cod.Minor");
     const APPEARANCE: &HSTRING = h!("System.Devices.Aep.Bluetooth.Le.Appearance");
     let ask = |low_energy: bool, selector: Result<HSTRING>| -> Result<Vec<Paired>> {
-        let all = DeviceInformation::FindAllAsyncAqsFilterAndAdditionalProperties(&selector?, &names(&[CONNECTED, DEVICE, MAJOR, MINOR, APPEARANCE]))?.join()?;
+        let all = DeviceInformation::FindAllAsyncAqsFilterAndAdditionalProperties(&selector?, &names(&[CONNECTED, DEVICE, PRESENT, MAJOR, MINOR, APPEARANCE]))?.join()?;
         let one = |d: DeviceInformation| {
             let p = d.Properties().ok()?;
+            // Pairings left behind by a Bluetooth adapter that is no longer plugged in are not present; Windows hides them too.
+            if property::<bool>(&p, PRESENT) == Some(false) {
+                return None;
+            }
             let class = property(&p, MAJOR).zip(property(&p, MINOR));
             Some(Paired {
                 name: d.Name().ok()?.to_string(),
