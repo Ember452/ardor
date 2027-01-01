@@ -895,7 +895,7 @@ impl App {
         self.close_popover(false);
         self.starts(&id);
         let exe = self.st.wins.iter().find(|w| self.st.owner.get(&w.hwnd) == Some(&id)).map(|w| w.exe.clone()).unwrap_or_default();
-        let (link, name, profile) = (self.link.clone(), self.st.app_name(&id), self.st.profile(&id).cloned());
+        let (link, name, profile) = (self.link.clone(), self.st.app_name(&id), self.st.profile(self.st.stands_for(&id)).cloned());
         util::thread("open", move || {
             let opened =
                 if let Some((program, own)) = profile.map(|p| p.start()) { util::run(&program, &ardor_core::tasks::arguments(&own, &files), false) } else { apps::open_files(&id, &exe, &files) };
