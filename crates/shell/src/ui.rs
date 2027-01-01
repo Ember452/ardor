@@ -364,6 +364,13 @@ impl<'a, 'p> Ui<'a, 'p> {
     pub fn plate(&self, r: Rect, radius: f32, col: Color) {
         plate(self.p, &self.c, r, radius, col);
     }
+    /// The card that the rows under one heading share, with a hairline of light along it as on the glass.
+    pub fn group(&self, r: Rect) {
+        plate(self.p, &self.c, r, 16.0, self.c.card);
+        if self.c.edge.is_none() {
+            self.p.stroke(rect(r.x + 0.5, r.y + 0.5, r.w - 1.0, r.h - 1.0), 15.5, 1.0, self.c.rim.0);
+        }
+    }
     /// The same for the one that is on.
     pub fn chosen(&self, r: Rect, radius: f32, strength: f32) {
         match self.c.edge {
@@ -487,10 +494,10 @@ impl<'a, 'p> Ui<'a, 'p> {
             });
             left.cut_left(3.0);
             if *on {
-                self.p.fill(cell, 9.5, back);
+                self.p.fill(cell, 9.0, back);
             }
             self.center(label, cell.inset(4.0, 0.0), 12.5, if *on { 600 } else { 400 }, if *on { ink } else { self.c.dim });
-            let s = self.spot(cell, label, 9.5, act.clone());
+            let s = self.spot(cell, label, 9.0, act.clone());
             s.role = Role::Radio(*on);
         }
     }
@@ -498,8 +505,13 @@ impl<'a, 'p> Ui<'a, 'p> {
         let on = self.st.field == Some(f);
         let q = (r.h / 2.0).min(14.0);
         self.plate(r, q, if on { self.c.raised } else { self.c.well });
-        if on && self.c.edge.is_some() {
-            self.chosen(r, q, 0.0);
+        if on {
+            if self.c.edge.is_some() {
+                self.chosen(r, q, 0.0);
+            } else {
+                // A thin ring of the accent colour says where the words go.
+                self.p.stroke(rect(r.x + 0.75, r.y + 0.75, r.w - 1.5, r.h - 1.5), q - 0.75, 1.5, self.c.accent);
+            }
         }
         let mut a = r.inset(14.0, 0.0);
         if let Some(gl) = glyph {

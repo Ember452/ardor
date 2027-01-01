@@ -4,6 +4,7 @@ use super::welcome::mark;
 use crate::ask::{Outcome, Who};
 use crate::state::*;
 use crate::ui::*;
+use ardor_core::color::{rgb, Color, Palette};
 use ardor_core::config::*;
 use ardor_core::date::minutes;
 use ardor_core::i18n::{capital, english, percent, plural, tr, weekday_alone};
@@ -15,11 +16,15 @@ use ardor_core::usage::seats;
 use ardor_core::{rect, Rect};
 use std::rc::Rc;
 
-pub const W: f32 = 880.0;
-pub const H: f32 = 620.0;
+pub const W: f32 = 920.0;
+pub const H: f32 = 680.0;
 const NAV: f32 = 216.0;
 const ROW_PAD: f32 = 16.0;
 const ROW_RADIUS: f32 = 14.0;
+/// Between the cards of two groups of rows.
+const GAP: f32 = 8.0;
+/// The heading of a folded part.
+const HEAD: f32 = 40.0;
 
 fn page(p: Page) -> (Option<char>, &'static str) {
     match p {
@@ -44,6 +49,16 @@ fn page(p: Page) -> (Option<char>, &'static str) {
 const GROUPS: [&[Page]; 4] = [&[Page::Look, Page::Bar, Page::Islands, Page::Pill, Page::Apps], &[Page::Search, Page::Home, Page::Quick], &[Page::Alerts, Page::Keys], &[Page::Ai, Page::General]];
 fn group(i: usize) -> &'static str {
     [tr("Appearance and bar"), tr("Panels"), tr("Alerts and efficiency"), tr("Extensions and system")][i]
+}
+/// The colour of the icons of each group of the navigation, low in saturation: they point the way without shouting.
+const HUES: [Color; 4] = [rgb(0x7aa2f7), rgb(0x2dd4bf), rgb(0xfbbf24), rgb(0xa78bfa)];
+fn hue(col: Color, c: &Palette) -> Color {
+    let (h, s, _) = col.hsl();
+    if c.dark {
+        Color::from_hsl(h, s * 0.55, 0.72)
+    } else {
+        Color::from_hsl(h, s * 0.6, 0.4)
+    }
 }
 
 pub fn draw(ui: &mut Ui, p: Page) {
@@ -73,10 +88,10 @@ pub fn draw(ui: &mut Ui, p: Page) {
         let h = nav.cut_top(head);
         ui.text(group(i), h.inset(15.0, 0.0), 11.0, 600, c.faint);
         for &x in g.iter() {
-            nav_item(ui, nav.cut_top(step).inset(0.0, 1.0), x, x == p && !finding);
+            nav_item(ui, nav.cut_top(step).inset(0.0, 1.0), x, x == p && !finding, hue(HUES[i], &c));
         }
     }
-    nav_item(ui, about.inset(0.0, 1.0), Page::About, p == Page::About && !finding);
+    nav_item(ui, about.inset(0.0, 1.0), Page::About, p == Page::About && !finding, c.dim);
     ui.p.fill(rect(a.x, a.y + 16.0, 1.0, a.h - 32.0), 0.0, c.line);
     let mut a = a.inset(26.0, 16.0);
     let mut head = a.cut_top(42.0);
@@ -91,8 +106,8 @@ pub fn draw(ui: &mut Ui, p: Page) {
     ui.out.body = Some((a, h + 12.0));
 }
 
-/// One page of the navigation, marked as the one shown while `on`.
-fn nav_item(ui: &mut Ui, r: Rect, x: Page, on: bool) {
+/// One page of the navigation, marked as the one shown while `on`; `tint` is the colour of its icon.
+fn nav_item(ui: &mut Ui, r: Rect, x: Page, on: bool, tint: Color) {
     let c = ui.c;
     let (gl, name) = page(x);
     if on {
@@ -101,9 +116,10 @@ fn nav_item(ui: &mut Ui, r: Rect, x: Page, on: bool) {
     ui.spot(r, name, 12.0, Act::Open(What::Settings(x))).role = Role::Radio(on);
     let mut q = r.inset(11.0, 0.0);
     let icon = q.cut_left(18.0);
+    let ink = if on { c.accent } else { tint };
     match gl {
-        Some(gl) => ui.p.icon(gl, icon, 15.0, if on { c.accent } else { c.dim }),
-        None => ui.p.fill(icon.center(16.0, 10.0), 5.0, if on { c.accent } else { c.dim }),
+        Some(gl) => ui.p.icon(gl, icon, 15.0, ink),
+        None => ui.p.fill(icon.center(16.0, 10.0), 5.0, ink),
     }
     q.cut_left(11.0);
     ui.text(name, q, 13.0, if on { 600 } else { 400 }, c.text);
@@ -123,22 +139,56 @@ pub fn finding(st: &State) -> bool {
 }
 /// The rows of a page, or those of all pages that have to do with what is looked for. Returns the height that is left.
 fn fill(ui: &mut Ui, a: Rect, dry: bool, p: Page) -> f32 {
-    let mut l = List { ui, a, dry, warn: false, lost: None, find: None, gate: None };
+    // The rows under one heading share a card, which is drawn under the first of them down to the last: so where it ends
+    // is laid out once without painting before anything is.
+    let groups = if dry { Vec::new() } else { measured(ui, a.w, p) };
+    let mut l = List { ui, a, at: (a.x, a.y), dry, tape: false, warn: false, lost: None, find: None, gate: None, grouped: false, seen: 0, card: None, beneath: None, groups };
+    lay(&mut l, p);
+    l.a.h
+}
+
+/// Where the card of every group of rows is, from its first row to its last.
+fn measured(ui: &mut Ui, w: f32, p: Page) -> Vec<Rect> {
+    let mut l = List {
+        ui,
+        a: rect(0.0, 0.0, w, 1e5),
+        at: (0.0, 0.0),
+        dry: true,
+        tape: true,
+        warn: false,
+        lost: None,
+        find: None,
+        gate: None,
+        grouped: false,
+        seen: 0,
+        card: None,
+        beneath: None,
+        groups: Vec::new(),
+    };
+    lay(&mut l, p);
+    l.groups
+}
+
+/// The rows of a page, or, while something is looked for, those of all pages that have to do with it.
+fn lay(l: &mut List, p: Page) {
     if !finding(l.ui.st) {
-        rows(&mut l, p);
-        return l.a.h;
+        rows(l, p);
+        return;
     }
     for p in Page::ALL {
         l.find = Some(Find { page: Some(p), section: "" });
-        rows(&mut l, p);
+        rows(l, p);
     }
-    l.a.h
 }
 
 struct List<'u, 'a, 'p> {
     ui: &'u mut Ui<'a, 'p>,
     a: Rect,
+    /// Where `a` began: the cards of the groups are laid out from zero.
+    at: (f32, f32),
     dry: bool,
+    /// Set while the groups are only laid out, to learn where their cards end.
+    tape: bool,
     /// What the next row says below its title is a warning.
     warn: bool,
     /// The islands without room on the screen the settings are on, once somebody has asked.
@@ -148,6 +198,16 @@ struct List<'u, 'a, 'p> {
     /// Set while the rows are only there because another one is on, and it is not: while something is looked for, each
     /// says that instead of standing away.
     gate: Option<String>,
+    /// Whether the last row stands under the same heading as the next one, so that they share a card.
+    grouped: bool,
+    /// How many groups of rows began so far.
+    seen: usize,
+    /// The card of the group being drawn.
+    card: Option<Rect>,
+    /// Where the rows under a folded heading that is open begin: they lie on a ground of their own.
+    beneath: Option<f32>,
+    /// The card of every group of rows, from its first row to its last.
+    groups: Vec<Rect>,
 }
 struct Find {
     /// Whose name goes above the next row; none once it stands there.
@@ -164,7 +224,47 @@ fn said(section: &str, sub: &str, need: Option<&str>) -> String {
 }
 
 impl List<'_, '_, '_> {
+    /// What comes now stands on its own: the rows after it do not share a card with the rows before it.
+    fn fresh(&mut self) {
+        (self.grouped, self.beneath) = (false, None);
+    }
+    /// The next row, `h` high. The card of its group is drawn under the first row of it, and the others get a hairline
+    /// above. None while only the height is wanted.
+    fn cut(&mut self, h: f32) -> Option<Rect> {
+        let first = !std::mem::replace(&mut self.grouped, true);
+        if first {
+            self.a.cut_top(GAP);
+        }
+        let r = self.a.cut_top(h);
+        if self.tape {
+            if first {
+                self.groups.push(r);
+            } else if let Some(g) = self.groups.last_mut() {
+                g.h = r.bottom() - g.y;
+            }
+        }
+        if self.dry {
+            return None;
+        }
+        if first {
+            self.card = self.groups.get(self.seen).copied().map(|g| g.offset(self.at.0, self.at.1));
+            self.seen += 1;
+            if let Some(g) = self.card {
+                self.ui.group(g);
+            }
+        } else {
+            self.ui.p.fill(rect(r.x + 16.0, r.y, r.w - 32.0, 1.0), 0.0, self.ui.c.line);
+        }
+        // The rows under a folded heading lie on a ground of their own, from under the heading to the end of the card.
+        if let (Some(y), Some(g)) = (self.beneath.take(), self.card) {
+            let (h, well) = (g.bottom() - y, self.ui.c.well);
+            let fade = (14.0 / h.max(1.0)).min(1.0);
+            self.ui.p.fill_gradient(rect(g.x, y, g.w, h), ROW_RADIUS, &[(0.0, well.alpha(0.0)), (fade, well), (1.0, well)], false);
+        }
+        Some(r)
+    }
     fn section(&mut self, s: &'static str) {
+        self.fresh();
         if let Some(f) = &mut self.find {
             f.section = s;
             return;
@@ -179,31 +279,35 @@ impl List<'_, '_, '_> {
     /// `keys` in it is not as it was at first, or while something is looked for; then its rows are only there, under its
     /// name. `summary` says what is in it while it is closed. Says whether it is open.
     fn section_fold(&mut self, id: &'static str, title: &'static str, summary: &str, keys: &'static [&'static str]) -> bool {
+        self.fresh();
         if let Some(f) = &mut self.find {
             f.section = title;
             return true;
         }
         let st = self.ui.st;
-        let open = st.folds.get(id).copied().unwrap_or(st.cfg.reset(keys) != st.cfg);
-        self.a.cut_top(8.0);
-        let r = self.a.cut_top(40.0).inset(0.0, 2.0);
-        if self.dry {
-            return open;
-        }
+        // Not as it came: then it is open by itself, and the heading has a dot while somebody keeps it closed all the same.
+        let changed = st.cfg.reset(keys) != st.cfg;
+        let open = st.folds.get(id).copied().unwrap_or(changed);
+        let Some(r) = self.cut(HEAD) else { return open };
         let c = self.ui.c;
-        self.ui.plate(r, ROW_RADIUS, c.card);
         // Both keep clear of the sign: in a narrow row the summary gives way first, and then the title ends short.
         let tw = self.ui.p.measure(title, 13.5, 600).min(r.w - 2.0 * ROW_PAD - 34.0);
         self.ui.text(title, rect(r.x + ROW_PAD, r.y, tw, r.h), 13.5, 600, c.text);
+        let mut end = r.right() - 34.0;
+        if changed {
+            end -= 14.0;
+            self.ui.p.circle(end + 7.0, r.cy(), 3.0, c.accent);
+        }
         if !summary.is_empty() {
             let x = r.x + ROW_PAD + tw + 16.0;
-            self.ui.right(summary, rect(x, r.y, (r.right() - 34.0 - x).max(0.0), r.h), 12.0, 400, c.dim);
+            self.ui.right(summary, rect(x, r.y, (end - x).max(0.0), r.h), 12.0, 400, c.dim);
         }
         // The sign comes last, so that nothing is drawn over it.
         self.ui.p.icon(if open { g::DOWN } else { g::RIGHT }, rect(r.right() - 34.0, r.y, 20.0, r.h), 12.0, c.dim);
         let s = self.ui.spot(r, title, ROW_RADIUS, Act::Fold(id, !open));
         s.role = Role::Toggle(open);
         s.detail = summary.into();
+        self.beneath = open.then_some(r.bottom());
         open
     }
     /// The rows that are only there while another one, `title`, is on. While something is looked for they are there all
@@ -244,6 +348,7 @@ impl List<'_, '_, '_> {
             return false;
         }
         if let Some(p) = f.page.take() {
+            self.fresh();
             self.a.cut_top(8.0);
             let r = self.a.cut_top(28.0);
             if !self.dry {
@@ -271,12 +376,8 @@ impl List<'_, '_, '_> {
         let w = self.a.w - 2.0 * ROW_PAD - ctl - 14.0;
         // Away from its page a row says where it is and what it needs: that may take more than one line, rather than be cut off.
         let lines = if self.find.is_some() && !sub.is_empty() { self.ui.p.shared().measure(&sub, 12.0, 400, Some(w)).1.max(18.0) } else { 18.0 };
-        let r = self.a.cut_top(if sub.is_empty() { 50.0 } else { 44.0 + lines }).inset(0.0, 3.0);
-        if self.dry {
-            return None;
-        }
+        let r = self.cut(if sub.is_empty() { 44.0 } else { 29.0 + lines + 9.0 })?;
         let c = self.ui.c;
-        self.ui.plate(r, ROW_RADIUS, c.card);
         let q = r.inset(ROW_PAD, 0.0);
         if sub.is_empty() {
             self.ui.text(title, rect(q.x, q.y, w, q.h), 13.5, 400, c.text);
@@ -366,6 +467,7 @@ impl List<'_, '_, '_> {
         if self.find.is_some() {
             return;
         }
+        self.fresh();
         let w = self.a.w - 8.0;
         let h = self.ui.p.shared().measure(s, 12.5, 400, Some(w)).1;
         let r = self.a.cut_top(h + 12.0);
@@ -631,7 +733,7 @@ fn rows(l: &mut List, p: Page) {
     // Only a page that is not as it was at first can start over. So a search lists a reset for the pages that have
     // something to reset, not one under every page.
     if cfg.reset(&keys) != *cfg {
-        l.a.cut_top(8.0);
+        l.fresh();
         l.button(what, tr("What you pinned, hid or named stays"), tr("Reset"), Act::Open(What::Menu(Menu::Reset(p))));
     }
 }
