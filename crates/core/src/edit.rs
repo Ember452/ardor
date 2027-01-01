@@ -102,7 +102,8 @@ impl TextBox {
         Some((a, a + p.text.chars().count()))
     }
     fn clean_line(s: &str) -> String {
-        s.trim_end_matches(['\r', '\n']).replace("\r\n", " ").chars().map(|c| if c.is_control() { ' ' } else { c }).collect()
+        let line_break = |c| matches!(c, '\r' | '\n' | '\u{2028}' | '\u{2029}');
+        s.trim_end_matches(line_break).replace("\r\n", " ").chars().map(|c| if c.is_control() || line_break(c) { ' ' } else { c }).collect()
     }
     /// Update the inline input-method composition. An empty string clears it. A selection is only covered by it:
     /// it goes when the text is committed, and is back when the composition is cancelled.
@@ -233,6 +234,12 @@ mod tests {
         t.go(Move::Start, false);
         t.delete(Move::Right);
         assert_eq!((t.text.as_str(), t.caret), ("ół", 0));
+    }
+    #[test]
+    fn pasted_line_breaks_stay_on_one_line() {
+        let mut t = TextBox::default();
+        t.insert("one\u{2028}two\u{2029}three\u{a0}four\u{2028}\u{2029}\r\n");
+        assert_eq!(t.text, "one two three\u{a0}four");
     }
     #[test]
     fn selections() {
