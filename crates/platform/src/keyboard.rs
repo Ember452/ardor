@@ -323,7 +323,7 @@ pub fn start(post: Post<Now>) -> Sender<Ask> {
                             read(window, &mut new);
                         }
                     }
-                }
+                },
                 Err(RecvTimeoutError::Timeout) => {
                     new.refused = false;
                     read(window, &mut new);

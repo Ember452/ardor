@@ -54,7 +54,10 @@ pub enum Grab {
     /// An app being moved along the bar, by its picture.
     App(String, isize),
     /// An app being dragged out of a bar folder popup.
-    FolderApp { app: String, outside: bool },
+    FolderApp {
+        app: String,
+        outside: bool,
+    },
     /// A tile of Start, and its picture once it moves.
     Start {
         win: isize,
@@ -900,7 +903,15 @@ impl App {
     fn release(&mut self, h: isize, button: Button, sx: i32, sy: i32) {
         let Some(n) = self.index(h) else { return };
         // A fast drag can arrive as a press and a release without an intervening move.
-        if matches!(self.grab, Grab::Window | Grab::Tray | Grab::Start { .. } | Grab::FolderApp { .. } | Grab::Press { pin: Some(_), button: Button::Left, .. } | Grab::Press { slot: Slot::Pop, drag: Some(_), button: Button::Left, .. }) {
+        if matches!(
+            self.grab,
+            Grab::Window
+                | Grab::Tray
+                | Grab::Start { .. }
+                | Grab::FolderApp { .. }
+                | Grab::Press { pin: Some(_), button: Button::Left, .. }
+                | Grab::Press { slot: Slot::Pop, drag: Some(_), button: Button::Left, .. }
+        ) {
             self.moved(h, sx, sy);
         }
         let (x, y) = self.screens[n].desktop_point(sx, sy);
@@ -1460,9 +1471,7 @@ impl App {
             _ => {}
         }
         let island = self.screens[n].surface(slot).and_then(|s| if let What::Island(i) = s.what { Some(i) } else { None });
-        let keyboard = place
-            .and_then(|p| self.screens[n].spot(slot, p))
-            .is_some_and(|(s, _)| matches!(s.act, Act::Open(What::Menu(Menu::Keyboard)) | Act::KeyboardMode));
+        let keyboard = place.and_then(|p| self.screens[n].spot(slot, p)).is_some_and(|(s, _)| matches!(s.act, Act::Open(What::Menu(Menu::Keyboard)) | Act::KeyboardMode));
         let pill_now = (island == Some(Island::Pill)).then(|| self.st.pill(self.screens[n].m.id));
         if matches!(pill_now, Some(Pill::Light | Pill::Volume)) {
             self.turned += turn.delta;

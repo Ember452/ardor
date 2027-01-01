@@ -3055,11 +3055,7 @@ impl App {
             self.full_edge = None;
             return;
         }
-        let hit = self
-            .screens
-            .iter()
-            .find(|s| s.has_bar && s.side != Side::Here && self.covered.contains(&s.m.id) && self.at_edge(s))
-            .map(|s| s.m.id);
+        let hit = self.screens.iter().find(|s| s.has_bar && s.side != Side::Here && self.covered.contains(&s.m.id) && self.at_edge(s)).map(|s| s.m.id);
         match hit {
             Some(id) => {
                 let now = Instant::now();
