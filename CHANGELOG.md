@@ -3,6 +3,25 @@
 What is under a version here becomes the text of its release, and what the program shows before it updates. So it is written for
 those who use Ardor: what they will notice, in plain words.
 
+## 0.0.5
+
+### New
+
+- The settings are built anew. The navigation is in four groups (Appearance and bar, Panels, Alerts and efficiency, Extensions and system), About has its own place at the bottom with the dot of a new version, and the pill has a page of its own.
+- Each thing is in one place now. Everything about the music (the player, the keys, how far a song is, the lyrics and the colour from the album cover) is on the Pill page; everything about the clipboard, Win+V and what is remembered of it, is under Shortcuts; the calendars, the first day of the week and the reminders are on Home panel; the clock and how it reads is under Islands; Alt+Tab and the switcher are under Apps and windows; the weather and GitHub stand beside their islands; focus mode is a section of Notifications.
+- Lists that only grow and details for the few start folded: hidden apps, agents, muted apps, what focus hides, the programs that stand in for those of Windows, and more. A folded part opens by itself once something in it is changed, and always while you look for a setting.
+- Looking for a setting finds what is behind a switch that is off or inside a folded part, and says what it needs to show on its page. A row that says more than a line wraps instead of being cut off.
+- The settings look calmer and move more softly: the rows under one heading share a card, the icons of the navigation have a colour by group, the knob of a switch and the chosen part of a segmented control glide, the page shown in the navigation is marked with a bar of the accent colour, and opening a folded part fades the list instead of jumping.
+- The settings give way when another program comes to the front, and are back at their page when opened again. Clicking an app on the bar keeps them open, to see at once what a change does.
+- config.toml is as it was: not a field added, renamed or removed, and every setting is on one page.
+
+### Fixed
+
+- The arrow of a drop-down was hidden under its button, and a long name ran over it.
+- Focus mode and Home were both marked in the navigation.
+- A segmented control cut a long name while a short one had room to spare.
+- Looking for a setting listed "Reset this page" under every page, changed or not.
+
 ## 0.0.4
 
 ### New
