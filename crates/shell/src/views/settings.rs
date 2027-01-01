@@ -384,6 +384,7 @@ fn keys_of(p: Page) -> &'static [&'static str] {
             "bar.line",
             "bar.on_alert",
             "bar.reserve_space",
+            "bar.height",
             "bar.distance",
             "bar.backing",
             "bar.locked",
@@ -423,6 +424,8 @@ fn keys_of(p: Page) -> &'static [&'static str] {
             "pill.progress_background",
             "pill.player",
             "pill.lyrics",
+            "pill.level",
+            "pill.width",
             "home.new_songs",
         ],
         Page::Apps => &[
@@ -705,6 +708,7 @@ fn bar(l: &mut List) {
     }
     l.section(tr("Position"));
     l.pick(tr("Place on the screen"), "", picks!(cfg.bar.edge, bar.edge; tr("Bottom") => Edge::Bottom, tr("Top") => Edge::Top, tr("Left") => Edge::Left, tr("Right") => Edge::Right));
+    l.amount(tr("Height"), &format!("{} px", cfg.bar.height as u32), (cfg.bar.height - Bar::HEIGHT_MIN) / (Bar::HEIGHT_MAX - Bar::HEIGHT_MIN), Slide::Height);
     l.amount(tr("Distance from the edge"), &format!("{} px", cfg.bar.distance as u32), cfg.bar.distance / Bar::DISTANCE_MAX, Slide::Distance);
     l.toggle(tr("On every screen"), "", cfg.bar.all_screens, |c| c.bar.all_screens ^= true);
     if cfg.bar.all_screens {
@@ -940,6 +944,9 @@ fn pill(l: &mut List) {
         AtRest::Weather if cfg.weather.town.is_none() => l.button(tr("Town"), tr("Weather comes from Open-Meteo once you choose one"), tr("Choose"), Act::Open(What::Settings(Page::Feeds))),
         _ => {}
     }
+    l.toggle(tr("The same height as the rest of the bar"), "", cfg.pill.level, |c| c.pill.level ^= true);
+    let widths = picks!(cfg.pill.width, pill.width; tr("As it is") => PillWidth::AsIs, tr("Wide") => PillWidth::Home, tr("Medium") => PillWidth::Medium, tr("Grows") => PillWidth::Grows);
+    l.pick(tr("Width of the pill"), "", widths);
     l.toggle(tr("Music"), tr("What plays is listed below, so that you can leave it out"), cfg.pill.music, |c| c.pill.music ^= true);
     if cfg.pill.music {
         let mut all: Vec<&String> = cfg.pill.quiet.iter().chain(st.players.iter().map(|p| &p.app)).collect();
@@ -999,8 +1006,9 @@ fn apps(l: &mut List) {
         l.button(&st.app_name(id), tr("Hidden from the bar"), tr("Show again"), Act::Set(Rc::new(move |c| c.bar.hidden_apps.retain(|x| *x != k))));
     }
     l.section(tr("Icons of the apps"));
-    let size = cfg.bar.icon_size;
-    l.amount(tr("App icon size"), &format!("{} px", size as u32), (size - Bar::ICON_SIZE_MIN) / (Bar::ICON_SIZE_MAX - Bar::ICON_SIZE_MIN), Slide::IconSize);
+    let size = cfg.bar.icon();
+    let widest = cfg.bar.widest_icon();
+    l.amount(tr("App icon size"), &format!("{} px", size as u32), (size - Bar::ICON_SIZE_MIN) / (widest - Bar::ICON_SIZE_MIN), Slide::IconSize);
     l.toggle(tr("Magnify icons"), "", cfg.bar.magnify, |c| c.bar.magnify ^= true);
     if cfg.bar.magnify {
         let v = (cfg.bar.growth - Bar::GROWTH_MIN) / (Bar::GROWTH_MAX - Bar::GROWTH_MIN);
@@ -1650,6 +1658,34 @@ mod tests {
         for name in on_pages {
             let (section, key) = name.split_once('.').unwrap();
             assert!(!first[section][key].is_null(), "{name}");
+        }
+    }
+    #[test]
+    fn the_height_and_the_pill_width_are_on_their_pages() {
+        use crate::ui::tests::{screen, state, Easel};
+        let mut st = state();
+        let easel = Easel::new();
+        assert!(reset(Page::Bar).1.contains(&"bar.height"));
+        let islands = reset(Page::Islands).1;
+        assert!(islands.contains(&"pill.level") && islands.contains(&"pill.width"));
+        // The bar has a slider for its height, from 32 to 64, standing at 40.
+        let out = easel.draw(&st, screen(1080.), (640., 3000.), |ui| body(ui, Page::Bar));
+        let height = out.spots.iter().find(|s| s.label == tr("Height") && matches!(s.role, Role::Slider)).unwrap();
+        assert!((height.value - 0.25).abs() < 0.001, "40 of 32 to 64: {}", height.value);
+        // The pill can be as high as the rest, and as wide as one of four choices.
+        let out = easel.draw(&st, screen(1080.), (640., 3000.), |ui| body(ui, Page::Islands));
+        let level = out.spots.iter().find(|s| s.label == tr("The same height as the rest of the bar")).unwrap();
+        let Act::Set(change) = &level.act else { panic!("not a switch") };
+        change(&mut st.cfg);
+        assert!(st.cfg.pill.level);
+        let widths: Vec<_> = out.spots.iter().filter(|s| s.detail == tr("Width of the pill")).collect();
+        assert_eq!(widths.len(), 4, "As it is, Wide, Medium and Grows");
+        assert!(widths.iter().any(|s| s.label == tr("As it is") && matches!(s.role, Role::Radio(true))));
+        for (label, want) in [(tr("Wide"), PillWidth::Home), (tr("Medium"), PillWidth::Medium), (tr("Grows"), PillWidth::Grows), (tr("As it is"), PillWidth::AsIs)] {
+            let pick = widths.iter().find(|s| s.label == label).unwrap();
+            let Act::Set(change) = &pick.act else { panic!("not a choice: {label}") };
+            change(&mut st.cfg);
+            assert_eq!(st.cfg.pill.width, want, "{label}");
         }
     }
 }

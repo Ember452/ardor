@@ -235,6 +235,7 @@ pub enum Slide {
     Tint,
     Shadows,
     Corners,
+    Height,
     IconSize,
     Growth,
     Recent,
@@ -847,6 +848,8 @@ pub struct State {
     pub light: Option<Light>,
     pub hint: Option<Hint>,
     pub keys: Option<Keys>,
+    /// The screen whose pill is wider than usual for the pointer, and how far it has grown, up to 1.
+    pub pill_grown: Option<(isize, f32)>,
     /// The screen whose tray island the pointer is near, so the hidden-tray arc can show.
     pub tray_near: Option<isize>,
     /// How much of the tray arc shows, from 0 to 1.
@@ -1090,6 +1093,7 @@ impl State {
             light: None,
             hint: None,
             keys: None,
+            pill_grown: None,
             tray_near: None,
             tray_arc: 0.0,
             bright: None,
@@ -1806,6 +1810,10 @@ impl State {
         } else {
             self.pill_below(monitor)
         }
+    }
+    /// Is the pill on its way to another width? Then what lies on it goes where it is put at once, or it would lag behind.
+    pub fn pill_moving(&self) -> bool {
+        self.pill_grown.is_some_and(|g| g.1 > 0.0 && g.1 < 1.0)
     }
     /// What it shows when that moment is over.
     pub fn pill_below(&self, monitor: isize) -> Pill {

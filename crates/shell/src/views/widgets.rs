@@ -58,7 +58,7 @@ pub fn size(st: &State, ctx: Ctx, w: &What) -> (f32, f32) {
             Island::Apps => {
                 let n = st.tasks_on(ctx.monitor).len().saturating_sub(ctx.apps).max(1);
                 let cols = n.min(APPS_COLS);
-                (cols as f32 * SLOT + 2.0 * APPS_PAD, (n.div_ceil(APPS_COLS) as f32 * H + 2.0 * APPS_PAD).min(max))
+                (cols as f32 * slot(st) + 2.0 * APPS_PAD, (n.div_ceil(APPS_COLS) as f32 * high(st) + 2.0 * APPS_PAD).min(max))
             }
             _ => (300.0, 200.0),
         },
@@ -195,7 +195,7 @@ pub fn draw(ui: &mut Ui, w: &What) {
         }
         Island::Apps => {
             let n = st.tasks_on(ui.ctx.monitor).len().saturating_sub(ui.ctx.apps);
-            ui.out.body = Some((ui.p.area().inset(APPS_PAD, APPS_PAD), n.div_ceil(APPS_COLS) as f32 * H));
+            ui.out.body = Some((ui.p.area().inset(APPS_PAD, APPS_PAD), n.div_ceil(APPS_COLS) as f32 * high(st)));
         }
         _ => {}
     }
@@ -205,12 +205,12 @@ pub fn draw(ui: &mut Ui, w: &What) {
 fn more_apps(ui: &mut Ui) {
     let (st, c) = (ui.st, ui.c);
     let tasks = st.tasks_on(ui.ctx.monitor);
-    let icon = st.cfg.bar.icon_size;
+    let icon = st.cfg.bar.icon();
     let mut a = ui.p.area();
     for row in tasks[ui.ctx.apps.min(tasks.len())..].chunks(APPS_COLS) {
-        let mut line = a.cut_top(H);
+        let mut line = a.cut_top(high(st));
         for t in row {
-            let r = line.cut_left(SLOT);
+            let r = line.cut_left(slot(st));
             let AppButton { name, act, menu, .. } = button(st, t);
             let s = ui.spot(r.center(38.0, 34.0), &name, 11.0, act);
             s.alt = menu;

@@ -1039,7 +1039,7 @@ fn source(st: &State, sh: &Shared, mut ctx: Ctx, w: &What) -> Rect {
     let (edge, screen) = (st.edge_on(ctx.monitor), (ctx.w, ctx.h));
     let s = edge.seat(screen, r);
     let n = if *w == What::Start { 0.0 } else { 2.0 };
-    edge.place(screen, Seat { at: s.at + 5.0 + n * views::bar::SLOT, len: views::bar::SLOT, ..s })
+    edge.place(screen, Seat { at: s.at + 5.0 + n * views::bar::slot(st), len: views::bar::slot(st), ..s })
 }
 fn paint(gfx: &Rc<Gfx>, st: &State, list: &[What], open: Option<&What>, screen: (f32, f32), scale: f32, scroll: f32) -> Result<(u32, u32, Vec<u8>)> {
     let sh = &gfx.shared;
@@ -1084,7 +1084,7 @@ fn paint(gfx: &Rc<Gfx>, st: &State, list: &[What], open: Option<&What>, screen: 
                 let sunk = edge.inward(if whole { -layout::sink(st) } else { 0.0 });
                 for (i, r) in &all {
                     let (r, what) = (r.offset(cut.0 + sunk.0, cut.1 + sunk.1), What::Island(*i));
-                    if !whole || edge.turn((r.w, r.h)).1 > views::bar::PILL_H {
+                    if !whole || edge.turn((r.w, r.h)).1 > views::bar::pill_h(st) {
                         glass_on(p, st, edge, r, views::radius(st, &what, (r.w, r.h)), &cards(&what));
                     }
                     view(p, st, ctx, &what, r, 0.0);

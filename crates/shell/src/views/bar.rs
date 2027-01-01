@@ -6,7 +6,7 @@ use ardor_compose::Align;
 use ardor_core::agents::{Maker, Phase};
 use ardor_core::bluetooth::{rings, DeviceKind};
 use ardor_core::color::{Color, Palette};
-use ardor_core::config::{Ai, AtRest, Bar, Count, DateShows, Desks, Detail, DiskShows, Edge, GpuShows, Island, Marks, Meters, Percentage, Several, Showing, StartButton, Status, Symbol};
+use ardor_core::config::{Ai, AtRest, Bar, Count, DateShows, Desks, Detail, DiskShows, Edge, GpuShows, Island, Marks, Meters, Percentage, PillWidth, Several, Showing, StartButton, Status, Symbol};
 use ardor_core::date::{countdown, minutes, Date};
 use ardor_core::feeds::Sky;
 use ardor_core::folders;
@@ -18,19 +18,27 @@ use ardor_platform::media::Cmd;
 use ardor_platform::stats::{Disk, Gpu};
 use ardor_platform::tray::Pace;
 
-pub const H: f32 = 40.0;
-pub const PILL_H: f32 = 46.0;
+/// How high the islands are, or how wide on an upright bar.
+pub fn high(st: &State) -> f32 {
+    st.cfg.bar.height
+}
+/// The same for the pill, when it stands a little higher than the others.
+pub fn pill_high(st: &State) -> f32 {
+    st.cfg.bar.height + 6.0
+}
+/// How much of the bar an app takes.
+pub fn slot(st: &State) -> f32 {
+    (st.cfg.bar.icon() + 10.0).max(42.0)
+}
 /// The space at both ends of the pill while it names the language of the keyboard, and the most a name can take.
 const KEYBOARD_PAD: f32 = 20.0;
 const KEYBOARD_NAME: f32 = 320.0;
-pub const SLOT: f32 = 42.0;
 /// How far the highlight of Start can rise before its island cuts it off.
 pub const START_ROOM: f32 = 3.0;
 /// The sprite of the mark, among those of the apps, and the picture for it among the chosen ones.
 pub const START: &str = "start:";
 pub const BIN: &str = "shell:RecycleBinFolder";
-/// The picture of a screenshot in the pill.
-const SHOT_H: f32 = 34.0;
+/// What is around the picture of a screenshot in the pill.
 const SHOT_GAP: f32 = 6.0;
 pub const SHOT_ROUND: f32 = 10.0;
 /// The most room for what a tray icon says.
@@ -58,13 +66,13 @@ impl<'u, 'a, 'p> Flow<'u, 'a, 'p> {
         let h = match i {
             Island::Pill if down => {
                 if dot_at_rest(st, &st.pill(ctx.monitor)) {
-                    H
+                    high(st)
                 } else {
-                    PILL_H
+                    pill_h(st)
                 }
             }
             Island::Pill => pill_height(st, ctx.monitor),
-            _ => H,
+            _ => high(st),
         };
         Flow { ui, ..Flow::plain(sh, st.pal, h, down) }
     }
@@ -140,7 +148,27 @@ impl<'u, 'a, 'p> Flow<'u, 'a, 'p> {
 pub fn size(st: &State, sh: &Shared, ctx: Ctx, i: Island) -> (f32, f32) {
     let mut f = Flow::new(None, sh, st, ctx, i);
     island(&mut f, st, ctx, i);
-    f.size()
+    let (w, h) = f.size();
+    match pill_target(st, ctx).filter(|_| i == Island::Pill && !f.down) {
+        Some(to) => (w.max(to), h),
+        None => (w, h),
+    }
+}
+/// The width of the pill that is asked for while it says nothing that needs more.
+const MEDIUM: f32 = 260.0;
+/// How wide the pill is to be, if anything was chosen. A dot and nothing stay as small as they are.
+pub fn pill_target(st: &State, ctx: Ctx) -> Option<f32> {
+    let small = st.pill(ctx.monitor) == Pill::Idle && matches!(st.cfg.pill.at_rest, AtRest::Dot | AtRest::Nothing);
+    let wide = match st.cfg.pill.width {
+        PillWidth::AsIs => return None,
+        PillWidth::Home => true,
+        PillWidth::Medium => false,
+        PillWidth::Grows => false,
+    };
+    // On its way to the wide one, or back.
+    let grown = st.pill_grown.filter(|g| st.cfg.pill.width == PillWidth::Grows && g.0 == ctx.monitor).map_or(0.0, |g| g.1);
+    let to = if wide { super::home::W } else { MEDIUM + (super::home::W - MEDIUM) * grown };
+    (!small).then(|| to.min(ctx.w * 0.9).floor())
 }
 /// Whether the pill is resting as a single dot, so it aligns with the other islands.
 fn dot_at_rest(st: &State, what: &Pill) -> bool {
@@ -149,22 +177,30 @@ fn dot_at_rest(st: &State, what: &Pill) -> bool {
 /// How much of an upright bar the pill keeps, whatever it says and however large it is for that.
 pub fn pill_slot(st: &State, sh: &Shared) -> f32 {
     let what = st.pill_rest();
-    let h = if dot_at_rest(st, &what) { H } else { PILL_H };
+    let h = if dot_at_rest(st, &what) { high(st) } else { pill_h(st) };
     let mut f = Flow::plain(sh, st.pal, h, true);
     brief(&mut f, st, what);
     f.x.ceil()
 }
 /// How wide the pill is when it lies, also while it does not.
 pub fn pill_width(st: &State, sh: &Shared, ctx: Ctx) -> f32 {
-    let mut f = Flow::plain(sh, st.pal, pill_height(st, ctx.monitor), false);
+    let mut f = Flow::plain(sh, st.pal, pill_h(st), false);
     pill(&mut f, st, ctx);
-    f.x.ceil()
+    f.x.ceil().max(pill_target(st, ctx).unwrap_or(0.0))
+}
+/// How high the pill is, or how wide on an upright bar, while it tells nothing that needs more.
+pub fn pill_h(st: &State) -> f32 {
+    if st.cfg.pill.level {
+        high(st)
+    } else {
+        pill_high(st)
+    }
 }
 pub fn pill_height(st: &State, monitor: isize) -> f32 {
     match st.pill(monitor) {
-        Pill::Toast => 62.0,
-        what if dot_at_rest(st, &what) => H,
-        _ => PILL_H,
+        Pill::Toast => pill_h(st).max(62.0),
+        what if dot_at_rest(st, &what) => high(st),
+        _ => pill_h(st),
     }
 }
 pub fn draw(ui: &mut Ui, i: Island) {
@@ -209,7 +245,17 @@ pub fn draw(ui: &mut Ui, i: Island) {
         };
     }
     let whole = ui.out.spots.len();
-    island(&mut Flow::new(Some(ui), sh, st, ctx, i), st, ctx, i);
+    let mut f = Flow::new(Some(ui), sh, st, ctx, i);
+    // What does not fill the width that was asked for stands in its middle. The media fill it, and the picture of a
+    // screenshot stays where it flies to.
+    if i == Island::Pill && !f.down && !matches!(st.pill(ctx.monitor), Pill::Media | Pill::Shot) {
+        if let Some(to) = pill_target(st, ctx) {
+            let mut said = Flow::new(None, sh, st, ctx, i);
+            island(&mut said, st, ctx, i);
+            f.x = ((to - said.x.ceil()) / 2.0).max(0.0).floor();
+        }
+    }
+    island(&mut f, st, ctx, i);
     // The highlights inside are as round as the island around them. Those in the pill stay: some of its buttons have a shape of their own.
     if i != Island::Pill {
         for s in &mut ui.out.spots[whole..] {
@@ -752,7 +798,7 @@ fn tray(f: &mut Flow, st: &State, ctx: Ctx) {
             let eased = t * t * (3.0 - 2.0 * t);
             if eased > 0.001 && (near || st.tray_near.is_none()) {
                 // Along the rounded end of the tray glass, a little inside its border.
-                let cap = (H / 2.0).min(24.0) * st.cfg.look.corners / 100.0;
+                let cap = (high(st) / 2.0).min(24.0) * st.cfg.look.corners / 100.0;
                 let radius = (cap - 3.2).max(1.0);
                 let (x, y, from, to) = match edge {
                     Edge::Bottom | Edge::Top => (r.right() - cap, r.cy(), 0.25, 0.25),
@@ -878,10 +924,10 @@ fn island(f: &mut Flow, st: &State, ctx: Ctx, i: Island) {
         Island::Apps => return apps(f, st, ctx),
         Island::Tray => return tray(f, st, ctx),
         Island::Desktops => return desks(f, st, ctx),
-        Island::TaskView => return f.add(H, |ui, r| task_view(ui, r)),
-        Island::StickyNotes => return f.add(H, |ui, r| ui.p.icon(g::STICKY, r, 17.0, c.text)),
-        Island::Switcher => return f.add(H, |ui, r| ui.p.icon(g::TASK_VIEW, r, 18.0, c.text)),
-        Island::ShowDesktop => return f.add(H, |ui, r| ui.p.icon(g::SCREEN, r, 18.0, c.text)),
+        Island::TaskView => return f.add(high(st), |ui, r| task_view(ui, r)),
+        Island::StickyNotes => return f.add(high(st), |ui, r| ui.p.icon(g::STICKY, r, 17.0, c.text)),
+        Island::Switcher => return f.add(high(st), |ui, r| ui.p.icon(g::TASK_VIEW, r, 18.0, c.text)),
+        Island::ShowDesktop => return f.add(high(st), |ui, r| ui.p.icon(g::SCREEN, r, 18.0, c.text)),
         Island::Status => {
             f.gap(6.0);
             let chunk = |f: &mut Flow, label: &str, detail: String, tip: Option<String>, act: Act, draw: &mut dyn FnMut(&mut Flow)| {
@@ -1348,7 +1394,7 @@ pub fn titles(st: &State, ctx: Ctx) -> (f32, f32) {
     }
     let all = st.tasks_on(ctx.monitor);
     let n = all.iter().filter(|t| titled(t)).count() as f32;
-    let each = ((ctx.w * 0.42 - all.len() as f32 * SLOT) / n.max(1.0)).min(130.0).floor();
+    let each = ((ctx.w * 0.42 - all.len() as f32 * slot(st)) / n.max(1.0)).min(130.0).floor();
     if each < 44.0 {
         (0.0, 0.0)
     } else {
@@ -1363,15 +1409,19 @@ fn titled(t: &ardor_core::tasks::Task) -> bool {
 
 fn apps(f: &mut Flow, st: &State, ctx: Ctx) {
     let (c, edge) = (f.c, edge(st, ctx.monitor));
-    let icon = st.cfg.bar.icon_size;
+    let (icon, slot) = (st.cfg.bar.icon(), slot(st));
+    // What lights up under the pointer goes with the icon, and leaves a little of the bar.
+    let lit = |h: f32| h.max(icon + 4.0).min(f.h - 2.0);
+    // Start rises a little when it is pressed, and its highlight with it, so its highlight keeps that room inside the bar.
+    let (lit, low) = (lit(34.0), lit(32.0).min(f.h - 8.0));
     let title = titles(st, ctx).0;
     f.gap(5.0);
     let tasks = st.tasks_on(ctx.monitor);
     // Without the button there has to be another way to Start, and something else on the island.
     let start = st.cfg.bar.start_button;
     if start != StartButton::Hidden || !st.cfg.general.win_key || tasks.is_empty() {
-        f.add(SLOT, |ui, r| {
-            let a = cell(r, edge, 36.0, 32.0);
+        f.add(slot, |ui, r| {
+            let a = cell(r, edge, slot - 6.0, low);
             let draw = match start {
                 StartButton::Squares => Drawn::Squares,
                 StartButton::Picture => st.cfg.bar.icons.get(START).and_then(|p| st.icon(p)).map_or(Drawn::Mark, |b| Drawn::Icon(b, 1.0)),
@@ -1384,9 +1434,10 @@ fn apps(f: &mut Flow, st: &State, ctx: Ctx) {
         });
     }
     let n = tasks.len().min(ctx.apps);
+    let fh = f.h;
     for (i, t) in tasks[..n].iter().enumerate() {
         let title = if titled(t) { title } else { 0.0 };
-        f.add(SLOT + title, |ui, all| {
+        f.add(slot + title, |ui, all| {
             let r = rect(all.x, all.y, all.w - title, all.h);
             let AppButton { name, act, menu, key } = button(st, t);
             let on = t.windows.contains(&st.active);
@@ -1406,7 +1457,7 @@ fn apps(f: &mut Flow, st: &State, ctx: Ctx) {
             }
             let alert = st.alert(t);
             let open = if t.windows.is_empty() || key != t.id { String::new() } else { comma().to_string() + &plural(t.windows.len() as u64, "window", "windows") };
-            let s = ui.spot(cell(all, edge, SLOT + title - 4.0, 34.0), &format!("{name}{open}"), 11.0, act);
+            let s = ui.spot(cell(all, edge, slot + title - 4.0, lit), &format!("{name}{open}"), 11.0, act);
             s.alt = menu;
             let progress = st.progress(t);
             let far = progress.map(|p| ardor_core::i18n::percent(p.percent));
@@ -1429,11 +1480,11 @@ fn apps(f: &mut Flow, st: &State, ctx: Ctx) {
                 if !matches!(draw, Drawn::Folder(_)) {
                     draw = Drawn::Folder(vec![draw]);
                 }
-                ui.p.fill(cell(r, edge, 38.0, 36.0), 12.0, c.accent.alpha(0.34));
+                ui.p.fill(cell(r, edge, slot - 4.0, (lit + 2.0).min(fh - 2.0)), 12.0, c.accent.alpha(0.34));
             }
             ui.out.sprites.push(Sprite { key: key.clone(), r: icon, draw, badge, magnify: true });
             if alert {
-                ui.p.fill(cell(r, edge, 36.0, 34.0), 11.0 * st.cfg.look.corners / 100.0, c.warn.alpha(0.22));
+                ui.p.fill(cell(r, edge, slot - 6.0, lit), 11.0 * st.cfg.look.corners / 100.0, c.warn.alpha(0.22));
             }
             if let Some(p) = progress {
                 // The dot grows along a line below it, or next to it from the bottom up. It comes first, since each goes
@@ -1466,16 +1517,16 @@ fn apps(f: &mut Flow, st: &State, ctx: Ctx) {
         });
     }
     if n < tasks.len() {
-        f.add(SLOT, |ui, r| {
+        f.add(slot, |ui, r| {
             let alert = tasks[n..].iter().any(|t| st.alert(t));
             ui.p.icon(g::MORE, r, 16.0, if alert { c.warn } else { c.dim });
-            ui.spot(cell(r, edge, 36.0, 32.0), tr("More apps"), 11.0, Act::Toggle(What::Widget(Island::Apps)));
+            ui.spot(cell(r, edge, slot - 6.0, low), tr("More apps"), 11.0, Act::Toggle(What::Widget(Island::Apps)));
         });
     }
     if st.cfg.bar.recycle_bin {
-        f.add(SLOT, |ui, r| {
+        f.add(slot, |ui, r| {
             ui.p.icon(g::DELETE, r, 18.0, c.dim);
-            let s = ui.spot(cell(r, edge, 38.0, 34.0), tr("Recycle Bin"), 11.0, Act::Url(BIN.into()));
+            let s = ui.spot(cell(r, edge, slot - 4.0, lit), tr("Recycle Bin"), 11.0, Act::Url(BIN.into()));
             s.alt = Act::Open(What::Menu(Menu::RecycleBin));
             s.tip = st.cfg.bar.labels.then(|| tr("Recycle Bin").into());
         });
@@ -1535,11 +1586,17 @@ fn music_background(ui: &mut Ui, st: &State, t: &ardor_platform::media::Track, u
     ui.p.unclip();
 }
 
+/// What is around the picture of a screenshot in the pill.
+fn shot_gap(st: &State) -> f32 {
+    SHOT_GAP - if st.cfg.pill.level { 1.0 } else { 0.0 }
+}
 /// Where the picture of a screenshot sits in the pill.
 pub fn shot_place(st: &State) -> Option<Rect> {
     let p = st.stash.get(st.shot?.id)?.picture?;
-    let w = (SHOT_H * p.w as f32 / p.h.max(1) as f32).clamp(SHOT_H, 64.0).round();
-    Some(rect(SHOT_GAP, (PILL_H - SHOT_H) / 2.0, w, SHOT_H))
+    let gap = shot_gap(st);
+    let h = pill_h(st) - 2.0 * gap;
+    let w = (h * p.w as f32 / p.h.max(1) as f32).clamp(h, 64.0).round();
+    Some(rect(gap, gap, w, h))
 }
 
 /// How wide a key of the music is, what is before the title, and the least of a title beside the keys.
@@ -1547,10 +1604,16 @@ const KEY: f32 = 30.0;
 const COVER: f32 = 48.0;
 const TITLE: f32 = 40.0;
 
+/// A title and a smaller line below it, together in the middle of the pill.
+fn two_lines(r: Rect) -> (Rect, Rect) {
+    (rect(r.x, r.cy() - 17.0, r.w, 18.0), rect(r.x, r.cy(), r.w, 16.0))
+}
+
 fn song(ui: &mut Ui, st: &State, t: &ardor_platform::media::Track, r: Rect) {
     let c = ui.c;
     let full = ui.p.measure(&t.title, 13.0, 600);
-    let (title, artist) = if t.artist.is_empty() { (r, None) } else { (rect(r.x, 6.0, r.w, 18.0), Some(rect(r.x, 23.0, r.w, 16.0))) };
+    let (above, below) = two_lines(r);
+    let (title, artist) = if t.artist.is_empty() { (r, None) } else { (above, Some(below)) };
     // Title and artist lean towards the cover colour, lightly enough to stay crisp on dark and light glass.
     let (title_col, artist_col) = match cover_tint(st) {
         Some(album) => (c.text.mix(album, 0.30).alpha(c.text.a), c.dim.mix(album, 0.22).alpha(c.dim.a)),
@@ -1587,14 +1650,14 @@ fn sung(ui: &mut Ui, st: &State, t: &ardor_platform::media::Track, r: Rect) {
     };
     // A long line is written smaller before it is cut short.
     let size = [13.5, 12.5, 11.5].into_iter().find(|s| ui.p.measure(line, *s, 600) <= r.w).unwrap_or(11.5);
-    let high = if below.is_empty() { r.center(r.w, 22.0) } else { rect(r.x, 5.0, r.w, 20.0) };
+    let high = if below.is_empty() { r.center(r.w, 22.0) } else { rect(r.x, r.cy() - 18.0, r.w, 20.0) };
     let below_col = match cover_tint(st) {
         Some(album) => ui.c.dim.mix(album, 0.22).alpha(ui.c.dim.a),
         None => ui.c.dim,
     };
     ui.out.verse = Some((high, line.into(), Ui::style(size, 600, ui.c.text, Align::Center)));
     if !below.is_empty() {
-        ui.center(&below, rect(r.x, 24.0, r.w, 15.0), 11.0, 400, below_col);
+        ui.center(&below, rect(r.x, r.cy() + 1.0, r.w, 15.0), 11.0, 400, below_col);
     }
 }
 fn pill(f: &mut Flow, st: &State, ctx: Ctx) {
@@ -1615,7 +1678,7 @@ fn says(f: &mut Flow, st: &State, ctx: Ctx, what: Pill, wide: f32) {
     match what {
         Pill::Idle => match (st.cfg.pill.at_rest, &st.weather) {
             // As round as it gets, and the same height as the islands beside it.
-            (AtRest::Dot, _) => f.add(H, |ui, r| ui.p.circle(r.cx(), r.cy(), 3.5, c.accent)),
+            (AtRest::Dot, _) => f.add(high(st), |ui, r| ui.p.circle(r.cx(), r.cy(), 3.5, c.accent)),
             (AtRest::Weather, Some(w)) => {
                 f.gap(16.0);
                 f.text(sky_glyph(w.sky, w.day), 16.0, 400, c.text);
@@ -1663,8 +1726,9 @@ fn says(f: &mut Flow, st: &State, ctx: Ctx, what: Pill, wide: f32) {
                 if n > 1 {
                     return ui.text(&title, r, 13.0, 600, if waits { c.warn } else { c.text });
                 }
-                ui.text(&title, rect(r.x, 6.0, r.w, 18.0), 13.0, 600, c.text);
-                ui.text(doing(a.phase), rect(r.x, 23.0, r.w, 16.0), 11.5, 400, if waits { c.warn } else { c.dim });
+                let (above, below) = two_lines(r);
+                ui.text(&title, above, 13.0, 600, c.text);
+                ui.text(doing(a.phase), below, 11.5, 400, if waits { c.warn } else { c.dim });
             });
             f.gap(18.0);
         }
@@ -1676,7 +1740,7 @@ fn says(f: &mut Flow, st: &State, ctx: Ctx, what: Pill, wide: f32) {
                 f.add(0.0, |ui, _| {
                     // Along the straight part of the edge.
                     let a = ui.p.area();
-                    let line = rect(a.h / 2.0, a.h - 4.5, a.w - a.h, 2.0);
+                    let line = rect(a.h / 2.0, a.h - if st.cfg.pill.level { 3.0 } else { 4.5 }, a.w - a.h, 2.0);
                     ui.p.fill(line, 1.0, c.track);
                     ui.p.fill(ui.fixed(rect(line.x, line.y, (line.w * (t.now() / t.duration) as f32).max(2.0), line.h), line), 1.0, music_color(st));
                 });
@@ -1691,10 +1755,12 @@ fn says(f: &mut Flow, st: &State, ctx: Ctx, what: Pill, wide: f32) {
             });
             f.gap(10.0);
             let w = f.sh.measure(&t.title, 13.0, 600, None).0.max(f.sh.measure(&t.artist, 11.5, 400, None).0).ceil() + 2.0;
-            let shown = w.clamp(60.0, 210.0);
+            let target = pill_target(st, ctx).unwrap_or(0.0);
+            // What is left of a chosen width goes to the title, so that the wave stays at the end.
+            let shown = w.clamp(60.0, 210.0).max(target - (COVER + 14.0 + 26.0 + 16.0));
             let Some(keys) = st.keys.filter(|k| k.monitor == ctx.monitor && st.cfg.pill.keys) else {
                 if lyric_room(st) {
-                    f.add(LYRIC.min(ctx.w * 0.16), |ui, r| sung(ui, st, t, r));
+                    f.add(LYRIC.min(ctx.w * 0.16).max(target - (COVER + 14.0 + 26.0 + 16.0)), |ui, r| sung(ui, st, t, r));
                 } else {
                     f.add(shown, |ui, r| song(ui, st, t, r));
                 }
@@ -1771,14 +1837,14 @@ fn says(f: &mut Flow, st: &State, ctx: Ctx, what: Pill, wide: f32) {
             let Some(t @ Toast { note: n, to, .. }) = &st.toast else { return };
             let file = if let To::File(p) = to { Some(p) } else { None };
             f.gap(16.0);
-            f.add(32.0, |ui, r| super::note::face(ui, t, r));
+            f.add(32.0, |ui, r| super::note::face(ui, t, r, 34.0));
             f.gap(13.0);
             let body = n.body.replace('\n', " · ");
             let site = n.source.as_ref().map_or(0.0, |s| (f.sh.measure(s, 11.5, 400, None).0 + 10.0).min(165.0));
             let w = (f.sh.measure(&n.title, 13.5, 600, None).0 + site).max(f.sh.measure(&body, 12.5, 400, None).0).clamp(150.0, 330.0).ceil() + 2.0;
             f.add(w, |ui, r| {
-                ui.headline(if n.title.is_empty() { &n.app } else { &n.title }, n.source.as_deref(), rect(r.x, 11.0, r.w, 20.0), 13.5);
-                ui.text(if body.is_empty() { &n.app } else { &body }, rect(r.x, 31.0, r.w, 18.0), 12.5, 400, c.dim);
+                ui.headline(if n.title.is_empty() { &n.app } else { &n.title }, n.source.as_deref(), rect(r.x, r.cy() - 20.0, r.w, 20.0), 13.5);
+                ui.text(if body.is_empty() { &n.app } else { &body }, rect(r.x, r.cy(), r.w, 18.0), 12.5, 400, c.dim);
             });
             f.gap(8.0);
             if let Some(p) = file {
@@ -1797,7 +1863,7 @@ fn says(f: &mut Flow, st: &State, ctx: Ctx, what: Pill, wide: f32) {
         }
         Pill::Shot => {
             let Some((shot, item, place)) = st.shot.and_then(|s| Some((s, st.stash.get(s.id)?, shot_place(st)?))) else { return };
-            f.gap(SHOT_GAP);
+            f.gap(shot_gap(st));
             f.add(place.w, |ui, r| {
                 let r = r.center(place.w, place.h);
                 match item.face().and_then(|p| st.icon(&format!("{}{p}", crate::icons::BIG))) {
@@ -1813,8 +1879,9 @@ fn says(f: &mut Flow, st: &State, ctx: Ctx, what: Pill, wide: f32) {
             let (title, sub) = (tr("Screenshot"), tr("Drag it anywhere"));
             let w = f.sh.measure(title, 13.0, 600, None).0.max(f.sh.measure(sub, 11.5, 400, None).0).ceil() + 2.0;
             f.add(w, |ui, r| {
-                ui.text(title, rect(r.x, 6.0, r.w, 18.0), 13.0, 600, c.text);
-                ui.text(sub, rect(r.x, 23.0, r.w, 16.0), 11.5, 400, c.dim);
+                let (above, below) = two_lines(r);
+                ui.text(title, above, 13.0, 600, c.text);
+                ui.text(sub, below, 11.5, 400, c.dim);
             });
             f.gap(20.0);
         }
@@ -1907,14 +1974,14 @@ fn says(f: &mut Flow, st: &State, ctx: Ctx, what: Pill, wide: f32) {
 /// The same on an upright bar, where there is room for a sign and a number below it. What only comes for a moment is as
 /// round as it gets: the pill lies down for it, unless something is open there.
 fn brief(f: &mut Flow, st: &State, what: Pill) {
-    let c = f.c;
+    let (c, high) = (f.c, pill_h(st));
     let level = |f: &mut Flow, glyph: char, v: f32| {
-        f.add(PILL_H, |ui, r| {
+        f.add(high, |ui, r| {
             ui.p.ring(r.cx(), r.cy(), 16.0, 2.6, v, c.accent, c.track);
             ui.p.icon(glyph, r, 15.0, c.text);
         })
     };
-    let sign = |f: &mut Flow, glyph: char| f.add(PILL_H, |ui, r| ui.p.icon(glyph, r, 17.0, c.dim));
+    let sign = |f: &mut Flow, glyph: char| f.add(high, |ui, r| ui.p.icon(glyph, r, 17.0, c.dim));
     match what {
         Pill::Idle => match (st.cfg.pill.at_rest, &st.weather) {
             (AtRest::Weather, Some(w)) => {
@@ -2005,13 +2072,13 @@ fn brief(f: &mut Flow, st: &State, what: Pill) {
         }
         Pill::Toast => {
             let Some(t) = &st.toast else { return };
-            f.add(PILL_H, |ui, r| super::note::face(ui, t, r));
+            f.add(high, |ui, r| super::note::face(ui, t, r, high - 12.0));
         }
         Pill::Volume => level(f, volume_glyph(st), st.louder.as_ref().map_or(if st.sound.muted { 0.0 } else { st.sound.volume }, |l| if l.muted { 0.0 } else { l.volume })),
         Pill::Light => level(f, g::SUN, st.light.map_or(0.0, |l| l.level)),
         Pill::Keyboard => {
             let l = st.keyboard.layout().map_or("", |l| &l.short);
-            f.add(PILL_H, |ui, r| ui.center(l, r, 14.0, 600, c.text));
+            f.add(high, |ui, r| ui.center(l, r, 14.0, 600, c.text));
         }
         Pill::Hint => sign(f, st.hint.as_ref().map_or(g::BELL, |h| h.glyph)),
         Pill::Shot => sign(f, g::CAMERA),
@@ -2078,9 +2145,9 @@ fn level(f: &mut Flow, v: f32, wide: f32, label: &str, slide: Slide) {
 /// Size of the floating volume/brightness HUD.
 pub fn osd_size(st: &State) -> (f32, f32) {
     if st.cfg.pill.levels.upright() {
-        (PILL_H, 210.0)
+        (pill_h(st), 210.0)
     } else {
-        (246.0, PILL_H)
+        (246.0, pill_h(st))
     }
 }
 
@@ -2183,13 +2250,14 @@ mod tests {
         assert!(matches!(whole(&st, Island::TaskView, 0), Some((_, Act::TaskView))));
         let sh = ardor_compose::Gfx::fonts().unwrap();
         let ctx = Ctx { apps: 0, monitor: 0, w: 1920.0, h: 1080.0 };
-        assert_eq!(size(&st, &sh, ctx, Island::TaskView), (H, H));
-        let (back, front) = task_view_boxes(rect(0.0, 0.0, H, H));
+        let h = high(&st);
+        assert_eq!(size(&st, &sh, ctx, Island::TaskView), (h, h));
+        let (back, front) = task_view_boxes(rect(0.0, 0.0, h, h));
         assert_eq!((back.w, back.h, front.w, front.h), (12.0, 10.0, 12.0, 10.0));
-        assert!(back.x >= 0.0 && back.y > front.y && front.right() <= H && back.bottom() <= H, "{back:?} {front:?}");
+        assert!(back.x >= 0.0 && back.y > front.y && front.right() <= h && back.bottom() <= h, "{back:?} {front:?}");
         assert!(front.x < back.right() && back.y < front.bottom(), "the windows overlap: {back:?} {front:?}");
         let easel = Easel::new();
-        let out = easel.draw(&st, screen(1080.0), (H, H), |ui| draw(ui, Island::TaskView));
+        let out = easel.draw(&st, screen(1080.0), (h, h), |ui| draw(ui, Island::TaskView));
         assert!(out.spots.iter().any(|s| matches!(s.alt, Act::Open(What::Menu(Menu::Desktops)))), "right click opens the desktops menu");
     }
 
@@ -2202,7 +2270,7 @@ mod tests {
         let ctx = crate::ui::tests::screen(1080.0);
         let mut glows = |i, corners| {
             st.cfg.look.corners = corners;
-            let out = easel.draw(&st, ctx, (400.0, H), |ui| draw(ui, i));
+            let out = easel.draw(&st, ctx, (400.0, high(&st)), |ui| draw(ui, i));
             out.spots.iter().filter_map(|s| s.glow).collect::<Vec<_>>()
         };
         // The pill is one button, the others hold several.
@@ -2372,7 +2440,7 @@ mod tests {
         assert!((4..40).contains(&ctx.apps) && all.iter().all(|(_, r)| r.x >= 0.0 && r.right() <= ctx.w), "{} in {all:?}", ctx.apps);
         let wide = size(&st, &sh, ctx, Island::Apps).0;
         st.cfg.bar.recycle_bin = false;
-        assert_eq!(wide - size(&st, &sh, ctx, Island::Apps).0, SLOT);
+        assert_eq!(wide - size(&st, &sh, ctx, Island::Apps).0, slot(&st));
     }
 
     #[test]
@@ -2406,12 +2474,12 @@ mod tests {
         st.cfg.status.seconds = true;
         st.battery = Some(ardor_platform::power::Battery { percent: 100, charging: false, plugged: true, saver: false, minutes: None });
         st.track = Some(crate::state::tests::track("player", true));
-        for edge in [Edge::Left, Edge::Right] {
-            st.cfg.bar.edge = edge;
+        for (edge, level) in [(Edge::Left, false), (Edge::Right, false), (Edge::Left, true), (Edge::Right, true)] {
+            (st.cfg.bar.edge, st.cfg.pill.level) = (edge, level);
             st.keys = None;
             for i in Island::ALL.iter().copied() {
                 let (w, h) = size(&st, &sh, ctx, i);
-                assert_eq!(w, if i == Island::Pill { PILL_H } else { H }, "{i:?}");
+                assert_eq!(w, if i == Island::Pill { pill_h(&st) } else { high(&st) }, "{i:?}");
                 assert!(h > 0.0 || i == Island::Tray, "{i:?}");
             }
             assert_eq!(size(&st, &sh, ctx, Island::Pill).1, pill_slot(&st, &sh));
@@ -2436,7 +2504,7 @@ mod tests {
             let width = pill_width(&st, &sh, ctx);
             st.keys = Some(Keys { monitor: 0, width, hold: false });
             assert_eq!(pill_width(&st, &sh, ctx), width, "{title}");
-            let out = easel.draw(&st, ctx, (width, PILL_H), |ui| draw(ui, Island::Pill));
+            let out = easel.draw(&st, ctx, (width, pill_h(&st)), |ui| draw(ui, Island::Pill));
             let keys: Vec<f32> = out.spots.iter().filter(|s| matches!(s.act, Act::Media(_))).map(|s| width - s.r.right()).collect();
             assert_eq!(keys, [68.0, 38.0, 8.0], "{title}");
         }
@@ -2446,10 +2514,10 @@ mod tests {
     fn a_magnified_icon_leaves_its_dot_free() {
         use super::*;
         use ardor_core::config::Bar;
-        for size in [Bar::ICON_SIZE_MIN, 26.0, Bar::ICON_SIZE_MAX] {
+        for (size, high) in [(Bar::ICON_SIZE_MIN, Bar::HEIGHT), (26.0, Bar::HEIGHT), (24.0, Bar::HEIGHT_MIN), (32.0, Bar::HEIGHT), (Bar::ICON_SIZE_MAX, Bar::HEIGHT_MAX)] {
             let big = size * Bar::GROWTH_MAX;
             for edge in Edge::ALL.iter().copied() {
-                let on = edge.turn((SLOT, PILL_H));
+                let on = edge.turn((size + 10.0, high + 6.0));
                 let slot = rect(0.0, 0.0, on.0, on.1);
                 let (icon, dot) = (place(slot, size, edge), mark(slot, edge, 10.0, 16.0));
                 let (icon, dot) = (edge.seat(on, icon), edge.seat(on, dot));
@@ -2585,7 +2653,7 @@ mod tests {
         st.accounts =
             vec![Plan { id: "claude".into(), name: "Claude".into(), maker: "Claude".into(), windows: vec![Window { used: 42.0, length: 5 * 3600, ..Default::default() }], ..Default::default() }];
         st.cfg.ai.detail = Detail::Rings;
-        let edge = (H - 23.5) / 2.0;
+        let edge = (high(&st) - 23.5) / 2.0;
         assert_eq!(pad(&st), (edge, edge));
         st.cfg.ai.detail = Detail::Numbers;
         assert_eq!(pad(&st), (10.0, 14.0));
@@ -2656,5 +2724,161 @@ mod tests {
         st.pal.edge = Some(Color::WHITE);
         assert_eq!(cover_tint(&st), None, "a contrast theme keeps its own colours");
         assert_eq!(music_color(&st), st.pal.accent);
+    }
+    fn with_shot(st: &mut crate::state::State) {
+        use super::*;
+        st.stash.push(StashKind::Image("shot".into()), 0, Some(ardor_core::stash::Picture { w: 100, h: 100, bytes: 1, shot: true }));
+        st.shot = Some(Shot { id: st.stash.items[0].id, until: std::time::Instant::now() + std::time::Duration::from_secs(60), away: false });
+    }
+    fn with_toast(st: &mut crate::state::State) {
+        use super::*;
+        let note = ardor_platform::notify::Note {
+            id: 1,
+            app: "App".into(),
+            aumid: String::new(),
+            title: "Title".into(),
+            body: "Body".into(),
+            at: 0,
+            face: None,
+            click: None,
+            source: None,
+            tray: None,
+            asks: false,
+        };
+        st.toast = Some(Toast { note, until: std::time::Instant::now() + std::time::Duration::from_secs(60), to: To::Sender });
+    }
+
+    #[test]
+    fn the_default_bar_and_pill_keep_their_old_geometry() {
+        use super::*;
+        let sh = ardor_compose::Gfx::fonts().unwrap();
+        let ctx = Ctx { apps: 4, monitor: 0, w: 1920.0, h: 1080.0 };
+        let mut st = State::new(Default::default(), plain());
+        // Nothing chosen: 40 high, the pill 46, an app 42 wide.
+        assert_eq!((high(&st), pill_high(&st), pill_h(&st), slot(&st)), (40.0, 46.0, 46.0, 42.0));
+        assert_eq!(pill_target(&st, ctx), None, "as wide as what it says");
+        assert_eq!(size(&st, &sh, ctx, Island::TaskView), (40.0, 40.0));
+        assert_eq!(size(&st, &sh, ctx, Island::Pill), (pill_width(&st, &sh, ctx), 46.0));
+        assert_eq!(pill_height(&st, 0), 46.0);
+        // A dot is as high and as wide as the islands beside it.
+        st.cfg.pill.at_rest = AtRest::Dot;
+        assert_eq!(pill_height(&st, 0), 40.0);
+        assert_eq!(size(&st, &sh, ctx, Island::Pill), (40.0, 40.0));
+        // A notification stands higher, with its picture 34 high and 6 around it.
+        st.cfg.pill.at_rest = AtRest::Greeting;
+        with_toast(&mut st);
+        assert_eq!(pill_height(&st, 0), 62.0);
+        st.toast = None;
+        // The picture of a screenshot keeps its place in the pill.
+        with_shot(&mut st);
+        assert_eq!(shot_place(&st), Some(rect(6.0, 6.0, 34.0, 34.0)));
+        st.shot = None;
+    }
+
+    #[test]
+    fn the_bar_height_sets_the_islands_and_the_pill() {
+        use super::*;
+        let sh = ardor_compose::Gfx::fonts().unwrap();
+        let ctx = Ctx { apps: 4, monitor: 0, w: 1920.0, h: 1080.0 };
+        let mut st = State::new(Default::default(), plain());
+        for height in [Bar::HEIGHT_MIN, Bar::HEIGHT, 52.0, Bar::HEIGHT_MAX] {
+            st.cfg.bar.height = height;
+            assert_eq!(high(&st), height);
+            assert_eq!(pill_high(&st), height + 6.0);
+            assert_eq!(pill_h(&st), height + 6.0);
+            assert_eq!(size(&st, &sh, ctx, Island::TaskView), (height, height));
+            assert_eq!(size(&st, &sh, ctx, Island::ShowDesktop), (height, height));
+            assert_eq!(size(&st, &sh, ctx, Island::Pill).1, height + 6.0);
+            assert_eq!(pill_height(&st, 0), height + 6.0);
+            assert_eq!(osd_size(&st), (246.0, height + 6.0));
+            // On an upright bar the islands and the pill are just as thick.
+            st.cfg.bar.edge = Edge::Left;
+            assert_eq!(size(&st, &sh, ctx, Island::TaskView), (height, height));
+            assert_eq!(size(&st, &sh, ctx, Island::Pill).0, height + 6.0);
+            st.cfg.bar.edge = Edge::Bottom;
+            // Where volume and brightness show is chosen on its own.
+            st.cfg.pill.levels = Edge::Left;
+            assert_eq!(osd_size(&st), (height + 6.0, 210.0));
+            st.cfg.pill.levels = Edge::Bottom;
+            // The picture of a screenshot follows the pill.
+            with_shot(&mut st);
+            let h = height + 6.0 - 12.0;
+            assert_eq!(shot_place(&st), Some(rect(6.0, 6.0, h, h)));
+            st.shot = None;
+        }
+    }
+
+    #[test]
+    fn the_pill_can_be_as_high_as_the_others() {
+        use super::*;
+        let sh = ardor_compose::Gfx::fonts().unwrap();
+        let ctx = Ctx { apps: 4, monitor: 0, w: 1920.0, h: 1080.0 };
+        let mut st = State::new(Default::default(), plain());
+        st.cfg.pill.level = true;
+        assert_eq!((pill_h(&st), pill_height(&st, 0)), (40.0, 40.0));
+        assert_eq!(size(&st, &sh, ctx, Island::Pill).1, 40.0);
+        // A dot and the pill are one and the same.
+        st.cfg.pill.at_rest = AtRest::Dot;
+        assert_eq!(pill_height(&st, 0), 40.0);
+        st.cfg.pill.at_rest = AtRest::Greeting;
+        // A notification still needs its room, and gets it.
+        with_toast(&mut st);
+        assert_eq!(pill_height(&st, 0), 62.0);
+        st.toast = None;
+        // A screenshot leaves 5 around it, so it is 30 high.
+        with_shot(&mut st);
+        assert_eq!(shot_place(&st), Some(rect(5.0, 5.0, 30.0, 30.0)));
+        st.shot = None;
+        // On an upright bar the pill is as thick as the bar.
+        st.cfg.bar.edge = Edge::Left;
+        assert_eq!(size(&st, &sh, ctx, Island::Pill).0, 40.0);
+        st.cfg.bar.edge = Edge::Bottom;
+        // A higher bar keeps the notification as it is, until the pill itself is higher.
+        st.cfg.bar.height = 64.0;
+        with_toast(&mut st);
+        assert_eq!((pill_h(&st), pill_height(&st, 0)), (64.0, 64.0));
+        st.cfg.pill.level = false;
+        assert_eq!((pill_h(&st), pill_height(&st, 0)), (70.0, 70.0));
+        st.toast = None;
+    }
+
+    #[test]
+    fn a_chosen_width_holds_for_the_pill() {
+        use super::*;
+        let gfx = ardor_compose::Gfx::fonts().unwrap();
+        let mut st = State::new(Default::default(), plain());
+        let ctx = Ctx { apps: 4, monitor: 1, w: 1920.0, h: 1080.0 };
+        let wide = |st: &State, ctx| size(st, &gfx, ctx, Island::Pill).0;
+        let greeting = wide(&st, ctx);
+        for (chosen, grown, expected) in [
+            (PillWidth::Home, None, super::super::home::W),
+            (PillWidth::Medium, None, MEDIUM),
+            (PillWidth::Grows, None, MEDIUM),
+            (PillWidth::Grows, Some((1, 0.5)), (MEDIUM + super::super::home::W) / 2.0),
+            (PillWidth::Grows, Some((1, 1.0)), super::super::home::W),
+            (PillWidth::Grows, Some((2, 1.0)), MEDIUM),
+        ] {
+            (st.cfg.pill.width, st.pill_grown) = (chosen, grown);
+            assert_eq!(wide(&st, ctx), expected, "{chosen:?} {grown:?}");
+            st.track = Some(crate::state::tests::track("player", true));
+            assert_eq!(wide(&st, ctx), expected, "music, {chosen:?} {grown:?}");
+            st.track = None;
+        }
+        (st.cfg.pill.width, st.pill_grown) = (PillWidth::Home, None);
+        // Never more than the screen has room for.
+        assert_eq!(wide(&st, Ctx { w: 400.0, ..ctx }), 360.0);
+        // A dot stays as high and as wide as the islands beside it, and nothing stays small too.
+        st.cfg.pill.at_rest = AtRest::Dot;
+        assert_eq!(wide(&st, ctx), high(&st));
+        // What needs more keeps its own width.
+        st.cfg.pill.at_rest = AtRest::Words;
+        st.cfg.pill.words = "w".repeat(80);
+        st.cfg.pill.width = PillWidth::Medium;
+        assert!(wide(&st, ctx) > MEDIUM);
+        // An upright pill is left as it is.
+        (st.cfg.pill.at_rest, st.cfg.bar.edge) = (AtRest::Greeting, Edge::Left);
+        assert_eq!(wide(&st, ctx), pill_h(&st));
+        (st.cfg.bar.edge, st.cfg.pill.width) = (Edge::Bottom, PillWidth::AsIs);
+        assert_eq!(wide(&st, ctx), greeting);
     }
 }

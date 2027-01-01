@@ -452,7 +452,7 @@ impl App {
             if let Some(k) = self.index(w) {
                 let _ = self.screens[k].with(&self.st, self.motion, slot, |cx, s| s.page.hover(cx, None));
                 if let Slot::Bar(i) = slot {
-                    self.screens[k].lift(i, false, self.motion);
+                    self.screens[k].lift(&self.st, i, false, self.motion);
                 }
                 if slot == Slot::Bar(Island::Apps) {
                     self.screens[k].magnify(None, self.motion);
@@ -462,7 +462,7 @@ impl App {
         if let Some((_, slot, place)) = hit {
             let _ = self.screens[n].with(&self.st, self.motion, slot, |cx, s| s.page.hover(cx, place));
             if let (Slot::Bar(i), true) = (slot, was.is_none_or(|w| (w.0, w.1) != (win, slot))) {
-                self.screens[n].lift(i, true, self.motion);
+                self.screens[n].lift(&self.st, i, true, self.motion);
             }
             if over_apps && !matches!(was, Some((w, Slot::Bar(Island::Apps), _)) if w == win) {
                 self.screens[n].magnify(at, self.motion);
@@ -1111,7 +1111,11 @@ impl App {
             Slide::Recent => self.set(|c| c.bar.recent = (Bar::RECENT_MAX as f32 * v).round() as u8),
             Slide::Shadows => self.set(|c| c.look.shadows = (v * 20.0).round() * 5.0),
             Slide::Corners => self.set(|c| c.look.corners = (v * 20.0).round() * 5.0),
-            Slide::IconSize => self.set(|c| c.bar.icon_size = (Bar::ICON_SIZE_MIN + (Bar::ICON_SIZE_MAX - Bar::ICON_SIZE_MIN) * v).round()),
+            Slide::Height => self.set(|c| c.bar.height = (Bar::HEIGHT_MIN + (Bar::HEIGHT_MAX - Bar::HEIGHT_MIN) * v).round()),
+            Slide::IconSize => self.set(|c| {
+                let b = &mut c.bar;
+                b.icon_size = (Bar::ICON_SIZE_MIN + (b.widest_icon() - Bar::ICON_SIZE_MIN) * v).round();
+            }),
             Slide::AlertVolume => self.set(|c| c.alerts.sound_volume = v.clamp(0.0, 1.0)),
         }
     }
@@ -1129,8 +1133,8 @@ impl App {
             (Slide::Seek, Some(t)) => {
                 let _ = self.to.media.send(ardor_platform::media::Cmd::Seek(t.position));
             }
-            // And so are the windows that end above the bar.
-            (Slide::Distance | Slide::Size, _) => self.later(Tick::Settled, 300),
+            // And so are the windows that end above the bar. For its height and distance `apply` sees to that.
+            (Slide::Size, _) => self.later(Tick::Settled, 300),
             (Slide::Volume, _) if self.st.cfg.quick.chime => {
                 let _ = self.to.audio.send(audio::Cmd::Chime);
             }
@@ -1244,7 +1248,7 @@ impl App {
             ardor_core::tasks::put(&mut order, std::slice::from_ref(&d.id), after.as_deref());
         }
         if let Some(b) = self.st.icon(&d.id) {
-            let size = self.st.cfg.bar.icon_size;
+            let size = self.st.cfg.bar.icon();
             for s in &mut self.screens {
                 let _ = s.hold(self.motion, &b, (size, size), self.last, 0.0);
             }

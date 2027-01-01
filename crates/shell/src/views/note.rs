@@ -40,14 +40,14 @@ pub fn extra(sh: &Shared, t: &Toast) -> Option<(String, &'static str, Act, f32)>
     let w = sh.measure(&label, 13.0, 600, None).0.ceil() + 24.0;
     Some((label, name, act, w))
 }
-/// Who it is from, or the file or the colour it is about.
-pub fn face(ui: &mut Ui, t: &Toast, r: Rect) {
+/// Who it is from, `large` at most, or the file or the colour it is about.
+pub fn face(ui: &mut Ui, t: &Toast, r: Rect, large: f32) {
     let n = &t.note;
     if let To::File(p) = &t.to {
         return ui.picture(&IconRef::File(p.clone()), r.center(32.0, 32.0));
     }
     match Color::parse(&n.body) {
-        _ if !n.aumid.is_empty() || n.face.is_some() => ui.sender(n, r.center(34.0, 34.0)),
+        _ if !n.aumid.is_empty() || n.face.is_some() => ui.sender(n, r.center(large, large)),
         Some(picked) => ui.p.fill(r.center(30.0, 30.0), 9.0, picked),
         None if n.app == ardor_core::APP => super::welcome::mark(ui, r.center(26.0, 26.0)),
         None => ui.p.icon(g::BELL, r, 20.0, ui.c.dim),
@@ -81,7 +81,7 @@ pub fn draw(ui: &mut Ui) {
     s.alt = about(st, n, t.to == To::Flash).unwrap_or(Act::None);
     let title = if n.title.is_empty() { &n.app } else { &n.title };
     let icon_y = if compact { (a.h - 36.0) / 2.0 } else { 16.0 };
-    face(ui, t, rect(16.0, icon_y, 36.0, 36.0));
+    face(ui, t, rect(16.0, icon_y, 36.0, 36.0), 34.0);
     match (has_app, has_body) {
         (false, false) => {
             let title_y = if compact { (a.h - 20.0) / 2.0 } else { 14.0 };

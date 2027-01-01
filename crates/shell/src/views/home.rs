@@ -8,7 +8,7 @@ use ardor_core::i18n::{capital, pair, tr, weekday_short};
 use ardor_core::stash::StashKind;
 use ardor_core::{rect, Rect};
 
-const W: f32 = 456.0;
+pub const W: f32 = 456.0;
 const PAD: f32 = 18.0;
 /// The list under the tabs, with three notifications in it, and with six.
 const LIST: f32 = 186.0;

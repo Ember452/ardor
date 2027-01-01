@@ -259,7 +259,10 @@ fn swatch(t: &str) -> Option<ardor_core::color::Color> {
 /// Corner radius of glass of that size.
 pub fn radius(st: &State, what: &What, (w, h): (f32, f32)) -> f32 {
     let round = match what {
-        What::Island(_) | What::Level => (w.min(h) / 2.0).min(24.0),
+        // As round as it gets while it is a part of the bar, however high that is.
+        What::Island(_) if w.min(h) <= bar::pill_h(st) => w.min(h) / 2.0,
+        What::Island(_) => (w.min(h) / 2.0).min(24.0),
+        What::Level => (w.min(h) / 2.0).min(24.0),
         What::Menu(_) | What::Widget(ardor_core::config::Island::Tray) => 18.0,
         What::Carried(_) => 15.0,
         What::Tip(_) => 11.0,
@@ -391,11 +394,11 @@ mod tests {
         assert_eq!(topics(&What::Widget(Island::Notifications)), topic::NOTES | topic::ICONS | topic::CLOCK | topic::VIEW);
 
         let (hw, hh) = bar::size(&st, &sh, ctx, Island::Notifications);
-        assert!(hw > 0.0 && hh == bar::H);
+        assert!(hw > 0.0 && hh == bar::high(&st));
 
         st.cfg.bar.edge = Edge::Left;
         let (uw, uh) = bar::size(&st, &sh, ctx, Island::Notifications);
-        assert!(uw == bar::H && uh > 0.0);
+        assert!(uw == bar::high(&st) && uh > 0.0);
         st.cfg.bar.edge = Edge::Bottom;
 
         let empty = widgets::size(&st, ctx, &What::Widget(Island::Notifications));

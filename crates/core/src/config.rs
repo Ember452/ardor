@@ -528,6 +528,8 @@ pub struct Bar {
     pub reserve_space: bool,
     /// How far the bar is from the edge of the screen, in units of the interface.
     pub distance: f32,
+    /// How high the islands are, or how wide on an upright bar. The pill is a little more.
+    pub height: f32,
     pub backing: Backing,
     /// App icon size in device-independent pixels.
     pub icon_size: f32,
@@ -900,6 +902,7 @@ impl Bar {
         }
         self.tray_hidden.retain(|k| !self.tray_pins.contains(k));
         self.distance = if self.distance.is_finite() { self.distance.clamp(0.0, Bar::DISTANCE_MAX).round() } else { 8.0 };
+        self.height = if self.height.is_finite() { self.height.clamp(Bar::HEIGHT_MIN, Bar::HEIGHT_MAX).round() } else { Bar::HEIGHT };
         self.growth = if self.growth.is_finite() { self.growth.clamp(Bar::GROWTH_MIN, Bar::GROWTH_MAX) } else { 1.4 };
         self.recent = self.recent.min(Bar::RECENT_MAX);
         self.icon_size = if self.icon_size.is_finite() { self.icon_size.clamp(Bar::ICON_SIZE_MIN, Bar::ICON_SIZE_MAX).round() } else { 26.0 };
@@ -972,6 +975,9 @@ impl Bar {
     pub const DISTANCE_MAX: f32 = 24.0;
     pub const ICON_SIZE_MIN: f32 = 16.0;
     pub const ICON_SIZE_MAX: f32 = 32.0;
+    pub const HEIGHT: f32 = 40.0;
+    pub const HEIGHT_MIN: f32 = 32.0;
+    pub const HEIGHT_MAX: f32 = 64.0;
     pub const GROWTH_MIN: f32 = 1.1;
     pub const GROWTH_MAX: f32 = 1.8;
     pub const RECENT_MAX: u8 = 5;
@@ -981,9 +987,17 @@ impl Bar {
     pub fn floats_on(&self, screen: &str) -> bool {
         self.floating_panels || self.edge_on(screen).upright()
     }
+    /// How large icons can be on a bar of this height.
+    pub fn widest_icon(&self) -> f32 {
+        (self.height - 8.0).clamp(Bar::ICON_SIZE_MIN, Bar::ICON_SIZE_MAX)
+    }
+    /// How large they really are.
+    pub fn icon(&self) -> f32 {
+        self.icon_size.clamp(Bar::ICON_SIZE_MIN, self.widest_icon())
+    }
     /// How far an icon really grows: big ones have less room before they lie on their neighbours.
     pub fn grows(&self) -> f32 {
-        self.growth.min(47.0 / self.icon_size)
+        self.growth.min((self.height.max(Bar::HEIGHT) + 7.0) / self.icon()).max(1.0)
     }
 }
 
@@ -1053,6 +1067,23 @@ pub struct PillCfg {
     pub player: bool,
     /// The words of the song, line by line. They come from the internet.
     pub lyrics: bool,
+    /// As high as the other islands, and not a little higher.
+    pub level: bool,
+    pub width: PillWidth,
+}
+
+/// How wide the pill lies, whatever it says. What needs more than that still gets it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PillWidth {
+    /// As wide as what it says.
+    #[default]
+    AsIs,
+    /// As wide as Home.
+    Home,
+    Medium,
+    /// Medium, and as wide as Home while pointed at.
+    Grows,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -1357,6 +1388,7 @@ impl Default for Bar {
             on_alert: false,
             reserve_space: true,
             distance: 8.0,
+            height: Bar::HEIGHT,
             backing: Backing::Off,
             icon_size: 26.0,
             magnify: true,
@@ -1453,6 +1485,8 @@ impl Default for PillCfg {
             progress_background: false,
             player: false,
             lyrics: false,
+            level: false,
+            width: PillWidth::AsIs,
         }
     }
 }
@@ -1988,6 +2022,38 @@ mod tests {
         let mut c = Config::default();
         (c.pill.at_rest, c.pill.words) = (AtRest::Words, "Back at two".into());
         assert_eq!(Config::parse(&toml::to_string_pretty(&c).unwrap()), c);
+    }
+    #[test]
+    fn the_bar_has_a_height_and_the_icons_stay_within_it() {
+        let d = Config::default();
+        assert_eq!(d.bar.height, Bar::HEIGHT);
+        assert_eq!(Bar::HEIGHT, 40.0);
+        let b = |raw: &str| Config::parse(&format!("[bar]\nheight = {raw}\n")).bar;
+        assert_eq!(["-5", "0", "31.6", "40", "40.4", "64", "100", "inf", "nan", "\"high\""].map(|r| b(r).height), [32.0, 32.0, 32.0, 40.0, 40.0, 64.0, 64.0, 40.0, 40.0, 40.0]);
+        // The usual height keeps the usual icons; a lower bar keeps them inside it.
+        assert_eq!([32.0, 40.0, 64.0].map(|h| Bar { height: h, ..Default::default() }.widest_icon()), [24.0, 32.0, 32.0]);
+        assert_eq!([32.0, 40.0, 64.0].map(|h| Bar { height: h, ..Default::default() }.icon()), [24.0, 26.0, 26.0]);
+        assert_eq!(Bar { height: 64.0, ..Default::default() }.grows(), 1.4);
+        assert_eq!(Bar { icon_size: 32.0, growth: 1.8, ..Default::default() }.grows(), 47.0 / 32.0);
+        assert_eq!(Config::parse("[bar]\nheight = 52\n").bar.height, 52.0, "a whole number is a height too");
+    }
+    #[test]
+    fn the_pill_keeps_its_level_and_width_in_the_file() {
+        let d = Config::default();
+        assert_eq!((d.pill.level, d.pill.width), (false, PillWidth::AsIs));
+        let raw = toml::to_string_pretty(&d).unwrap();
+        assert!(raw.contains("height = 40.0") && raw.contains("level = false") && raw.contains("width = \"as_is\""), "{raw}");
+        for (raw, want) in [("as_is", PillWidth::AsIs), ("home", PillWidth::Home), ("medium", PillWidth::Medium), ("grows", PillWidth::Grows)] {
+            let c = Config::parse(&format!("[pill]\nlevel = true\nwidth = \"{raw}\"\n"));
+            assert_eq!((c.pill.level, c.pill.width), (true, want));
+            assert_eq!(Config::parse(&toml::to_string_pretty(&c).unwrap()), c);
+        }
+        assert_eq!(Config::parse("[pill]\nwidth = \"wide\"\n").pill.width, PillWidth::AsIs, "an unknown width falls back");
+        let mut c = Config::default();
+        (c.bar.height, c.pill.level, c.pill.width) = (52.0, true, PillWidth::Grows);
+        let reset = c.reset(&["bar.height", "pill.level", "pill.width"]);
+        assert_eq!((reset.bar.height, reset.pill.level, reset.pill.width), (Bar::HEIGHT, false, PillWidth::AsIs));
+        assert_eq!((c.bar.height, c.pill.level, c.pill.width), (52.0, true, PillWidth::Grows), "and leaves the rest as it is");
     }
     #[test]
     fn tray_icons_stay_where_they_are_dropped() {
