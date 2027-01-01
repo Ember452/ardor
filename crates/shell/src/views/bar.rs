@@ -23,6 +23,8 @@ pub const PILL_H: f32 = 46.0;
 const KEYBOARD_PAD: f32 = 20.0;
 const KEYBOARD_NAME: f32 = 320.0;
 pub const SLOT: f32 = 42.0;
+/// How far the highlight of Start can rise before its island cuts it off.
+pub const START_ROOM: f32 = 3.0;
 /// The sprite of the mark, among those of the apps, and the picture for it among the chosen ones.
 pub const START: &str = "start:";
 pub const BIN: &str = "shell:RecycleBinFolder";
