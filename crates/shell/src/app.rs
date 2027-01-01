@@ -2006,9 +2006,11 @@ impl App {
                 st.recent = v;
                 self.dirty |= topic::SEARCH;
             }
-            Msg::Documents(turn, files) => {
-                if jobs::DOCUMENTS.counts(turn) && self.shown.menu.is_some() && !files.is_empty() {
-                    st.jumps.insert(0, Group { title: tr("Recent").into(), jumps: ardor_core::jumps::documents(files) });
+            Msg::Documents(turn, pinned, mut files) => {
+                files.retain(|f| pinned.iter().all(|p| p.args != *f));
+                if jobs::DOCUMENTS.counts(turn) && self.shown.menu.is_some() && !(pinned.is_empty() && files.is_empty()) {
+                    let recent = Group { title: tr("Recent").into(), jumps: ardor_core::jumps::documents(files) };
+                    st.jumps.splice(..0, [Group { title: tr("Pinned").into(), jumps: pinned }, recent]);
                     self.dirty |= topic::VIEW;
                 }
             }
@@ -3295,8 +3297,9 @@ impl App {
         jobs::DOCUMENTS.next();
         if let What::Menu(Menu::App(id) | Menu::One(id, _)) = &what {
             self.st.jumps = if self.st.cfg.bar.jumps { ardor_platform::jumps::read(self.st.stands_for(id)) } else { vec![] };
-            if self.st.cfg.bar.jumps && !has_recent(&self.st.jumps) && self.st.app(id).is_some() && ardor_platform::apps::opens_files(id) {
-                jobs::documents(&self.link, id.clone());
+            if self.st.cfg.bar.jumps {
+                let recent = !has_recent(&self.st.jumps) && self.st.app(id).is_some() && ardor_platform::apps::opens_files(id);
+                jobs::documents(&self.link, self.st.stands_for(id).to_string(), recent);
             }
         }
         if let What::Menu(Menu::App(id) | Menu::One(id, _)) = &what {
