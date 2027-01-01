@@ -301,6 +301,8 @@ pub struct Overlay {
     spared: i32,
     /// What a tray icon has opened, while this is to stay below it.
     guest: isize,
+    /// The picture of a screenshot tool, which this stays below for as long as it is there.
+    capture: isize,
     hide_at: Option<Instant>,
     /// The showing window is gone from the screen.
     out: bool,
@@ -383,6 +385,7 @@ impl Overlay {
             covers: false,
             spared: 0,
             guest: 0,
+            capture: 0,
             hide_at: None,
             out: false,
         };
@@ -1588,10 +1591,19 @@ impl Overlay {
         }
     }
     fn lift_up(&self, h: isize) {
-        if self.guest != 0 && ardor_platform::wins::exists(self.guest) {
+        if ardor_platform::wins::captures(self.capture, self.m.id) {
+            win::behind(h, self.capture);
+        } else if self.guest != 0 && ardor_platform::wins::exists(self.guest) {
             win::below(h, self.guest);
         } else {
             win::raise(h);
+        }
+    }
+    /// A screenshot tool has covered a screen. Nothing has to be done when it is gone again: we are still above all others.
+    pub fn go_below(&mut self, capture: isize) {
+        if ardor_platform::wins::captures(capture, self.m.id) {
+            self.capture = capture;
+            self.raise();
         }
     }
     /// Stay below this window, or go on top again (0).
