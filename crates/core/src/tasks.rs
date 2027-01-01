@@ -331,7 +331,8 @@ pub fn media_audio<'a>(source: &str, mixer: impl Iterator<Item = &'a str>, apps:
         .filter(|exe| !exe.is_empty())
         .filter(|exe| same(exe) || file && exe.rsplit('\\').next().is_some_and(same) || apps.clone().any(|(id, program)| same(id) && exe.eq_ignore_ascii_case(program)) || inside(exe));
     let first = all.next()?;
-    all.next().is_none().then_some(first)
+    let Some(second) = all.next() else { return Some(first) };
+    (inside(first) && inside(second) && all.all(inside)).then_some(first)
 }
 
 /// Something pinned to the Windows taskbar.
@@ -754,6 +755,13 @@ mod tests {
         assert_eq!(find("Store!Music", r"C:\Apps"), Some(player));
         assert_eq!((find("player.exe", ""), find("", ""), find("Unknown", "")), (None, None, None));
         assert_eq!(media_audio("PLAYER.EXE", ["", player].into_iter(), apps.into_iter(), ""), Some(player));
+        let pkg = r"C:\Program Files\WindowsApps\AppleInc.AppleMusicWin_1.5.0.0_x64__nzyj5cx40ttqa";
+        let (agent, ui) = (
+            r"C:\Program Files\WindowsApps\AppleInc.AppleMusicWin_1.5.0.0_x64__nzyj5cx40ttqa\AMPLibraryAgent.exe",
+            r"C:\Program Files\WindowsApps\AppleInc.AppleMusicWin_1.5.0.0_x64__nzyj5cx40ttqa\AppleMusic.exe",
+        );
+        assert_eq!(media_audio("AppleInc.AppleMusicWin_nzyj5cx40ttqa!App", [agent, ui].into_iter(), [].into_iter(), pkg), Some(agent));
+        assert_eq!(media_audio("AppleInc.AppleMusicWin_nzyj5cx40ttqa!App", [agent, other].into_iter(), [("AppleInc.AppleMusicWin_nzyj5cx40ttqa!App", other)].into_iter(), pkg), None);
     }
     #[test]
     fn the_window_with_the_song_in_its_title() {
