@@ -392,6 +392,7 @@ pub enum Act {
     Plan(u128),
     Tray(usize),
     TrayMenu(usize),
+    AppMenu(String),
     Wallpaper(String),
     ScreenDay(i64),
     RunDialog,
@@ -670,6 +671,7 @@ pub struct State {
     pub jumps: Vec<Group>,
     /// It runs without a window, but with an icon in the notification area.
     pub in_tray: bool,
+    pub has_tray_menu: bool,
     pub order: Vec<String>,
     pub taskbar_pins: Vec<String>,
     /// The same pins as Windows keeps them.
@@ -901,6 +903,7 @@ impl State {
             tasks: vec![],
             jumps: vec![],
             in_tray: false,
+            has_tray_menu: false,
             order: vec![],
             taskbar_pins: vec![],
             shortcuts: vec![],
