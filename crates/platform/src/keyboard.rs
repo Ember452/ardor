@@ -187,6 +187,52 @@ fn mode(h: HWND) -> Option<(bool, u32)> {
     }
 }
 
+/// Toggle the native / Latin conversion mode of a dual-mode IME (e.g. Chinese 中/英).
+fn toggle_mode(h: isize) -> bool {
+    const SET_MODE: usize = 2;
+    const SET_OPEN: usize = 6;
+    let wait = |ms| std::thread::sleep(Duration::from_millis(ms));
+    let h = hwnd(h);
+    unsafe {
+        for _ in 0..20 {
+            if GetForegroundWindow() == h {
+                break;
+            }
+            wait(25);
+        }
+        let (part, thread) = typed_into(h);
+        let Some(k) = layout(thread) else { return false };
+        if !writes_two_ways(k) {
+            return next(&ids(), k, 1).is_some_and(|to| choose(h.0 as isize, to));
+        }
+        let ime = ImmGetDefaultIMEWnd(part);
+        let ime = if ime.is_invalid() { ImmGetDefaultIMEWnd(h) } else { ime };
+        if ime.is_invalid() {
+            return false;
+        }
+        let send = |what: usize, val: isize| {
+            let mut answer = 0;
+            SendMessageTimeoutW(ime, WM_IME_CONTROL, WPARAM(what), LPARAM(val), SMTO_ABORTIFHUNG, 100, Some(&mut answer)).0 != 0
+        };
+        let (on, bits) = mode(part).or_else(|| mode(h)).unwrap_or((false, 0));
+        let want_native = !(on && (bits & 1) != 0);
+        if want_native {
+            let ok_open = if !on { send(SET_OPEN, 1) } else { true };
+            let ok_mode = send(SET_MODE, (bits | 1) as isize);
+            ok_open || ok_mode
+        } else {
+            let ok_mode = send(SET_MODE, (bits & !1) as isize);
+            wait(20);
+            let still_native = mode(part).or_else(|| mode(h)).is_some_and(|(o, b)| o && (b & 1) != 0);
+            if still_native {
+                send(SET_OPEN, 0) || ok_mode
+            } else {
+                ok_mode
+            }
+        }
+    }
+}
+
 /// Let a window type with another layout. False if it cannot be told.
 fn choose(h: isize, to: isize) -> bool {
     let wait = |ms| std::thread::sleep(Duration::from_millis(ms));
@@ -216,6 +262,8 @@ pub enum Ask {
     Choose(isize, isize),
     /// The layout so many places further.
     Next(isize, i32),
+    /// Toggle native / Latin conversion mode (e.g. 中/英) on a dual-mode IME.
+    ToggleMode(isize),
 }
 /// Tells what the keyboard types, whenever it is asked and something is new. Sleeps in between, and ends with the sender.
 pub fn start(post: Post<Now>) -> Sender<Ask> {
@@ -254,18 +302,26 @@ pub fn start(post: Post<Now>) -> Sender<Ask> {
             let mut new = now.clone();
             match ask {
                 Err(RecvTimeoutError::Disconnected) => return,
-                Ok(ask) => {
-                    let (h, to) = match ask {
-                        Ask::Look(h) => (h, None),
-                        Ask::Choose(h, id) => (h, Some(id)),
-                        Ask::Next(h, by) => (h, layout(typed_into(hwnd(h)).1).and_then(|now| next(&ids(), now, by))),
-                    };
-                    (window, looks) = (h, if h == now.window { CHANGED } else { ARRIVED }.iter());
-                    if let Some(id) = to {
-                        new.refused = !choose(h, id);
-                    } else {
-                        new.refused = false;
+                Ok(ask) => match ask {
+                    Ask::ToggleMode(h) => {
+                        (window, looks) = (h, CHANGED.iter());
+                        new.refused = !toggle_mode(h);
                         read(window, &mut new);
+                    }
+                    other => {
+                        let (h, to) = match other {
+                            Ask::Look(h) => (h, None),
+                            Ask::Choose(h, id) => (h, Some(id)),
+                            Ask::Next(h, by) => (h, layout(typed_into(hwnd(h)).1).and_then(|now| next(&ids(), now, by))),
+                            Ask::ToggleMode(_) => unreachable!(),
+                        };
+                        (window, looks) = (h, if h == now.window { CHANGED } else { ARRIVED }.iter());
+                        if let Some(id) = to {
+                            new.refused = !choose(h, id);
+                        } else {
+                            new.refused = false;
+                            read(window, &mut new);
+                        }
                     }
                 }
                 Err(RecvTimeoutError::Timeout) => {

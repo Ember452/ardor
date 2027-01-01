@@ -541,6 +541,10 @@ pub struct Bar {
     pub line: bool,
     /// It comes out while a program wants the user.
     pub on_alert: bool,
+    /// Bring the bar back in non-game full screen by holding the pointer at the screen edge.
+    pub fullscreen_reveal: bool,
+    /// How many milliseconds to hold the pointer at the edge in full screen before the bar appears.
+    pub fullscreen_reveal_ms: u16,
     /// Only while the bar never hides.
     pub reserve_space: bool,
     /// How far the bar is from the edge of the screen, in units of the interface.
@@ -923,6 +927,7 @@ impl Bar {
         self.growth = if self.growth.is_finite() { self.growth.clamp(Bar::GROWTH_MIN, Bar::GROWTH_MAX) } else { 1.4 };
         self.recent = self.recent.min(Bar::RECENT_MAX);
         self.icon_size = if self.icon_size.is_finite() { self.icon_size.clamp(Bar::ICON_SIZE_MIN, Bar::ICON_SIZE_MAX).round() } else { 26.0 };
+        self.fullscreen_reveal_ms = self.fullscreen_reveal_ms.clamp(Bar::FULLSCREEN_REVEAL_MIN, Bar::FULLSCREEN_REVEAL_MAX);
     }
 }
 
@@ -998,6 +1003,9 @@ impl Bar {
     pub const GROWTH_MIN: f32 = 1.1;
     pub const GROWTH_MAX: f32 = 1.8;
     pub const RECENT_MAX: u8 = 5;
+    pub const FULLSCREEN_REVEAL_MIN: u16 = 150;
+    pub const FULLSCREEN_REVEAL_MAX: u16 = 1000;
+    pub const FULLSCREEN_REVEAL_DEFAULT: u16 = 350;
 
     /// Whether panels open beside the bar and leave the islands where they are. Next to an upright one they always do: most
     /// are so high that hardly an island would keep its place.
@@ -1405,6 +1413,8 @@ impl Default for Bar {
             edge_glow_seconds: 2,
             line: false,
             on_alert: false,
+            fullscreen_reveal: true,
+            fullscreen_reveal_ms: Bar::FULLSCREEN_REVEAL_DEFAULT,
             reserve_space: true,
             distance: 8.0,
             height: Bar::HEIGHT,
@@ -1474,7 +1484,7 @@ impl Default for Status {
             seconds: false,
             date: DateShows::Day,
             two_lines: false,
-            calendar: false,
+            calendar: true,
             hidden: vec![],
             battery_percent: Percentage::Always,
             devices: false,
@@ -1502,7 +1512,7 @@ impl Default for PillCfg {
             keys: true,
             progress: false,
             progress_background: false,
-            player: false,
+            player: true,
             lyrics: false,
             level: false,
             width: PillWidth::AsIs,

@@ -226,6 +226,7 @@ pub enum Slide {
     Distance,
     Size,
     AlertVolume,
+    FullscreenReveal,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -441,6 +442,8 @@ pub enum Act {
     TestAlert,
     /// Type with this layout.
     Keyboard(isize),
+    /// Toggle native / Latin mode (e.g. 中/英) of the active IME.
+    KeyboardMode,
     Mode(os::power::Mode),
     Plan(u128),
     Tray(usize),
@@ -1986,6 +1989,15 @@ impl State {
     }
     pub fn unread(&self) -> usize {
         self.notes.len()
+    }
+    /// Which panel a click on the pill opens for its current state.
+    /// Centralized here so future pill modes can each declare their own panel or fall back to Home.
+    pub fn pill_panel(&self, pill: &Pill) -> What {
+        match pill {
+            Pill::Media if self.cfg.pill.player => What::Player,
+            Pill::Next(_, _) if self.cfg.status.calendar => What::Calendar,
+            _ => What::Home,
+        }
     }
 }
 

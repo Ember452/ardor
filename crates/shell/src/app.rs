@@ -86,6 +86,8 @@ pub enum Tick {
     Windows,
     /// Is anything covering a screen?
     Look,
+    /// Waiting for the pointer to dwell at the edge of a non-game full-screen window.
+    FullEdge,
     Cover,
     GuardTimeout,
     /// The room for windows has changed.
@@ -457,6 +459,8 @@ pub struct App {
     guard: guard::State,
     retried: bool,
     pending_guard: bool,
+    /// Monitor and start instant while the pointer dwells at the edge of a non-game full-screen app.
+    full_edge: Option<(isize, Instant)>,
 }
 
 pub fn file(name: &str) -> PathBuf {
@@ -637,6 +641,7 @@ impl App {
             guard: guard::State::Off,
             retried: false,
             pending_guard: false,
+            full_edge: None,
         };
         a.run.trial = true;
         a.tidy();
@@ -1186,6 +1191,7 @@ impl App {
                     self.look_around();
                 }
             }
+            Tick::FullEdge => self.check_full_edge(),
             Tick::Hold => self.finger_held(),
             Tick::Icons => {
                 for k in self.missing.due(Instant::now()) {
@@ -1635,6 +1641,10 @@ impl App {
     /// Let a window type with another layout.
     pub fn type_with(&mut self, window: isize, id: isize) {
         self.ask_keyboard(keyboard::Ask::Choose(window, id));
+    }
+    /// Toggle native / Latin input mode (e.g. 中/英) for a window's IME.
+    pub fn toggle_keyboard_mode(&mut self, window: isize) {
+        self.ask_keyboard(keyboard::Ask::ToggleMode(window));
     }
     /// The next one for the window in front, or the one before.
     pub fn next_layout(&mut self, by: i32) {
@@ -3001,9 +3011,10 @@ impl App {
             let on = there && self.st.wins.iter().any(|w| !w.minimized && wins::reaches(w.hwnd, s.m.id, s.corner()));
             s.spare(&self.st, on);
         }
+        let allow_full_reveal = !self.game && self.st.cfg.bar.fullscreen_reveal;
         if let Some(m) = self.revealed {
             // Shown by the pointer at the edge; hidden again once the pointer is elsewhere.
-            let near = !covered.contains(&m) && self.screens.iter().any(|s| s.m.id == m && self.near(s));
+            let near = (!covered.contains(&m) || allow_full_reveal) && self.screens.iter().any(|s| s.m.id == m && self.near(s));
             let busy = self.shown.panel.is_some() || self.shown.menu.is_some() || !matches!(self.grab, crate::input::Grab::None) || self.in_tray_menu();
             if !near && !busy {
                 self.revealed = None;
@@ -3029,6 +3040,47 @@ impl App {
             }
         }
         self.aside();
+        if !self.covered.is_empty() && !self.game && self.st.cfg.bar.fullscreen_reveal && self.revealed.is_none() {
+            if !self.waiting(Tick::FullEdge) {
+                self.after(Tick::FullEdge, 60);
+            }
+        } else {
+            self.full_edge = None;
+            self.cancel(Tick::FullEdge);
+        }
+    }
+    /// Watch the screen edge during non-game full screen without intercepting clicks there.
+    fn check_full_edge(&mut self) {
+        if self.covered.is_empty() || self.game || !self.st.cfg.bar.fullscreen_reveal || self.revealed.is_some() {
+            self.full_edge = None;
+            return;
+        }
+        let hit = self
+            .screens
+            .iter()
+            .find(|s| s.has_bar && s.side != Side::Here && self.covered.contains(&s.m.id) && self.at_edge(s))
+            .map(|s| s.m.id);
+        match hit {
+            Some(id) => {
+                let now = Instant::now();
+                let since = match self.full_edge {
+                    Some((m, t)) if m == id => t,
+                    _ => {
+                        self.full_edge = Some((id, now));
+                        now
+                    }
+                };
+                let need = Duration::from_millis(self.st.cfg.bar.fullscreen_reveal_ms as u64);
+                if now.saturating_duration_since(since) >= need {
+                    self.full_edge = None;
+                    self.revealed = Some(id);
+                    self.look_around();
+                    return;
+                }
+            }
+            None => self.full_edge = None,
+        }
+        self.after(Tick::FullEdge, 100);
     }
     /// Glow the hidden edge on one screen (or every screen with a bar), unless covered by fullscreen.
     fn glow_edge(&mut self, only: Option<isize>) {
@@ -3058,7 +3110,8 @@ impl App {
                 continue;
             }
             let full = if self.game { taken(&self.covered, id) } else { self.covered.contains(&id) };
-            if self.screens[n].keep_off(&self.st, full) {
+            let keep_off = full && self.revealed != Some(id);
+            if self.screens[n].keep_off(&self.st, keep_off) {
                 self.dirty |= topic::CLOCK;
             }
             let s = &self.screens[n];

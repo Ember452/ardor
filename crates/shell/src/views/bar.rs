@@ -367,7 +367,8 @@ fn whole(st: &State, i: Island, monitor: isize) -> Option<(String, Act)> {
     match i {
         Island::Pill => {
             let down = st.edge_on(monitor).upright() && !st.pill_lies(monitor);
-            match st.pill(monitor) {
+            let pill = st.pill(monitor);
+            match &pill {
                 Pill::Toast => Some(super::note::whole(st.toast.as_ref()?)),
                 Pill::Agents => Some(match st.busy_agents()[..] {
                     [a] => (pair(&a.title, doing(a.phase)), Act::Agent(a.id.clone())),
@@ -377,14 +378,18 @@ fn whole(st: &State, i: Island, monitor: isize) -> Option<(String, Act)> {
                 Pill::Hint => Some((st.hint.as_ref().map(|h| format!("{} {}", h.what, h.how).trim().into())?, Act::Toggle(What::Home))),
                 Pill::Shot => Some((tr("Screenshot").into(), Act::Open(What::Shot))),
                 Pill::Code => Some((pair(tr("Copy"), &st.code.as_ref()?.digits), Act::CopyCode)),
-                Pill::Media => Some((st.track.as_ref().map(|t| format!("{} – {}", t.title, t.artist))?, Act::Toggle(if st.cfg.pill.player { What::Player } else { What::Home }))),
+                Pill::Media => Some((st.track.as_ref().map(|t| format!("{} – {}", t.title, t.artist))?, Act::Toggle(st.pill_panel(&pill)))),
                 Pill::Volume if !down => None,
                 Pill::Volume => Some(match &st.louder {
                     Some(l) => (format!("{} {}", if l.muted { tr("Unmute") } else { tr("Mute") }, st.app_name(&l.app)), Act::MuteApp(l.exe.clone(), !l.muted)),
                     None => (if st.sound.muted { tr("Unmute") } else { tr("Mute") }.into(), Act::Mute),
                 }),
                 Pill::Light => None,
-                _ => Some((tr("Home").to_string(), Act::Toggle(What::Home))),
+                _ => {
+                    let target = st.pill_panel(&pill);
+                    let label = if target == What::Calendar { tr("Calendar") } else { tr("Home") };
+                    Some((label.to_string(), Act::Toggle(target)))
+                }
             }
         }
         Island::Memory => w("Memory"),
@@ -953,13 +958,17 @@ fn island(f: &mut Flow, st: &State, ctx: Ctx, i: Island) {
                 });
             }
             if let Some(l) = st.keyboard.layout() {
-                chunk(f, tr("Keyboard language"), l.name.clone(), Some(l.name.clone()), Act::Open(What::Menu(Menu::Keyboard)), &mut |f| {
+                let act = if st.keyboard.sign.is_some() { Act::KeyboardMode } else { Act::Open(What::Menu(Menu::Keyboard)) };
+                chunk(f, tr("Keyboard language"), l.name.clone(), Some(l.name.clone()), act, &mut |f| {
                     // As wide as the widest of them, so that the clock stays where it is.
                     let sign = st.keyboard.sign.unwrap_or(&l.short);
                     let widest = st.keyboard.layouts.iter().map(|l| l.short.as_str()).max_by(|a, b| f.wide(a, 12.5, 600).total_cmp(&f.wide(b, 12.5, 600))).unwrap_or("");
                     let w = f.wide(sign, 12.5, 600).max(f.wide(widest, 12.5, 600)).ceil() + 1.0;
                     f.add(w, |ui, r| ui.center(sign, r, 12.5, 600, c.dim));
                 });
+                if let Some(spot) = f.ui.as_mut().and_then(|ui| ui.out.spots.last_mut()) {
+                    spot.alt = Act::Open(What::Menu(Menu::Keyboard));
+                }
             }
             let rings = if st.cfg.status.devices { rings(st.net.battery_devices()) } else { vec![] };
             if !rings.is_empty() {
@@ -975,19 +984,21 @@ fn island(f: &mut Flow, st: &State, ctx: Ctx, i: Island) {
                 });
             }
             let shown = symbols(st);
-            if !shown.is_empty() || st.cfg.alerts.do_not_disturb {
+            let has_sound = shown.contains(&Symbol::Sound);
+            let others: Vec<Symbol> = shown.iter().copied().filter(|s| *s != Symbol::Sound).collect();
+            if !others.is_empty() || st.cfg.alerts.do_not_disturb {
                 let words = status(st);
                 chunk(f, tr("Quick settings"), words.join(comma()), Some(words.join(" · ")), Act::Toggle(What::Quick(Quick::Main)), &mut |f| {
                     if st.cfg.alerts.do_not_disturb {
                         // New notices wait quietly; the bell is the only sign of it on the bar.
                         f.icon(g::BELL, 13.0, c.dim);
-                        if !shown.is_empty() {
+                        if !others.is_empty() {
                             f.gap(8.0);
                         }
                     }
-                    for (n, s) in shown.iter().enumerate() {
+                    for (n, s) in others.iter().enumerate() {
                         if n > 0 {
-                            f.gap(if matches!(shown[n - 1], Symbol::Microphone | Symbol::Camera) { 7.0 } else { 8.0 });
+                            f.gap(if matches!(others[n - 1], Symbol::Microphone | Symbol::Camera) { 7.0 } else { 8.0 });
                         }
                         match (s, &st.battery) {
                             (Symbol::Microphone, _) => f.icon(g::MIC, 13.0, c.warn),
@@ -995,7 +1006,6 @@ fn island(f: &mut Flow, st: &State, ctx: Ctx, i: Island) {
                             // Wi-Fi can stay on in airplane mode, and then nothing else would tell.
                             (Symbol::Network, _) if st.net.flight => f.icon(g::AIRPLANE, 15.0, c.text),
                             (Symbol::Network, _) => f.icon(net_glyph(st), 15.0, if st.net.online { c.text } else { c.dim }),
-                            (Symbol::Sound, _) => f.icon(volume_glyph(st), 15.0, if st.sound.muted { c.dim } else { c.text }),
                             (Symbol::Battery, Some(b)) => {
                                 f.icon(battery_glyph(b), 17.0, battery_color(b, &c, c.text));
                                 let low = b.percent <= Status::LOW && !b.plugged;
@@ -1013,6 +1023,15 @@ fn island(f: &mut Flow, st: &State, ctx: Ctx, i: Island) {
                         }
                     }
                 });
+            }
+            if has_sound {
+                let words = volume_words(st);
+                chunk(f, tr("Sound"), words.clone(), Some(words), Act::Toggle(What::Quick(Quick::Sound)), &mut |f| {
+                    f.icon(volume_glyph(st), 15.0, if st.sound.muted { c.dim } else { c.text });
+                });
+                if let Some(spot) = f.ui.as_mut().and_then(|ui| ui.out.spots.last_mut()) {
+                    spot.alt = Act::Mute;
+                }
             }
             // All of a date in numbers is too long for an upright bar.
             let date = st.bar_date(if f.down && st.cfg.status.date != DateShows::Off { DateShows::Day } else { st.cfg.status.date });
