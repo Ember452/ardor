@@ -1294,6 +1294,10 @@ impl State {
     fn heard(&self, t: &os::media::Track) -> bool {
         self.cfg.pill.music && !self.cfg.pill.quiet.contains(&t.app)
     }
+    pub fn lyric_time(&self) -> Option<f64> {
+        let track = self.music()?;
+        Some(lyrics::display_time(&track.app, track.now()))
+    }
     /// The number of the line that is being sung.
     pub fn line(&self) -> Option<usize> {
         lyrics::line_at(self.lyrics.as_ref()?, self.music()?.now())
