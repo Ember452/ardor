@@ -574,11 +574,16 @@ pub(crate) fn narrow(text: &str) -> String {
 pub fn timer(text: &str) -> Option<i64> {
     let text = narrow(text.trim()).to_lowercase();
     locales().iter().map(Locale::words).find_map(|w| {
-        let long = w.timer.iter().find_map(|t| {
-            let behind = text.strip_prefix(t).filter(|r| w.no_spaces || r.starts_with(char::is_whitespace));
-            behind.or_else(|| text.strip_suffix(t).filter(|_| w.no_spaces))
-        })?;
-        length(&[words(), vec![w]].concat(), long)
+        // Take the longest match. 计时 also starts 计时器 and ends 倒计时.
+        let rest = w
+            .timer
+            .iter()
+            .filter_map(|t| {
+                let behind = text.strip_prefix(t).filter(|r| w.no_spaces || r.starts_with(char::is_whitespace));
+                behind.or_else(|| text.strip_suffix(t).filter(|_| w.no_spaces))
+            })
+            .min_by_key(|r| r.len())?;
+        length(&[words(), vec![w]].concat(), rest)
     })
 }
 /// `25`, `10m`, `1h 30`, `1h 30m 15s`, `90s`, `1:30`, `1:30:00` → seconds.
@@ -787,6 +792,8 @@ mod tests {
             ("fr", "Aller à la mer", "Aller à la mer", 0, None),
             ("fr", "Dentiste mer 15h", "Dentiste", 6, Some(900)),
             ("es", "Dentista mañana a las 15:30", "Dentista", 1, Some(930)),
+            ("es", "Dentista mañana a las 3:30 p. m.", "Dentista", 1, Some(930)),
+            ("es", "Dentista 12:15 a. m.", "Dentista", 0, Some(15)),
             ("es", "Dentista pasado mañana a las 9", "Dentista", 2, Some(540)),
             ("es", "Comer el sábado 14:00", "Comer", 2, Some(840)),
             ("es", "Película esta noche a las 8", "Película", 0, Some(1200)),
@@ -886,6 +893,8 @@ mod tests {
             ("uk", "Фільм сьогодні ввечері о 8", "Фільм", 0, Some(1200)),
             ("uk", "Кіно післязавтра о 8 вечора", "Кіно", 2, Some(1200)),
             ("ca", "Dentista demà a les 15:30", "Dentista", 1, Some(930)),
+            ("ca", "Dentista demà a les 3:30 p. m.", "Dentista", 1, Some(930)),
+            ("ca", "Dentista 12:15 a. m.", "Dentista", 0, Some(15)),
             ("ca", "Dinar dissabte a les 14:00", "Dinar", 2, Some(840)),
             ("ca", "Sopar a les 9 del vespre", "Sopar", 0, Some(1260)),
             ("ca", "Dentista el 3 de maig", "Dentista", 130, None),
