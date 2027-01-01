@@ -13,7 +13,9 @@ use std::time::{Duration, Instant};
 use windows::core::*;
 use windows::Win32::Foundation::*;
 use windows::Win32::Graphics::Gdi::*;
+use windows::Win32::System::Registry::HKEY_CURRENT_USER;
 use windows::Win32::System::Threading::GetCurrentProcessId;
+use windows::Win32::UI::Input::KeyboardAndMouse::{LoadKeyboardLayoutW, KLF_NOTELLSHELL};
 use windows::Win32::UI::Shell::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
 
@@ -27,7 +29,8 @@ pub fn explorer_bars() -> Vec<HWND> {
     unsafe {
         for class in [w!("Shell_TrayWnd"), w!("Shell_SecondaryTrayWnd")] {
             let mut after = None;
-            while let Ok(h) = FindWindowExW(None, after, class, None) {
+            for _ in 0..20_000 {
+                let Ok(h) = FindWindowExW(None, after, class, None) else { break };
                 let mut pid = 0;
                 GetWindowThreadProcessId(h, Some(&mut pid));
                 if pid != GetCurrentProcessId() && crate::util::process_path(pid).is_some_and(|p| p.to_lowercase().ends_with("\\explorer.exe")) {
@@ -101,10 +104,31 @@ pub fn run_dialog() -> bool {
         std::thread::sleep(Duration::from_millis(20));
         if let Some(h) = dialogs().into_iter().find(|h| !before.contains(h)) {
             crate::util::foreground(h);
+            // The dialog lives on Explorer's thread, so it starts with whatever input
+            // method that thread last used instead of the user's default. Ask it to
+            // switch to the override from Settings, when one is set.
+            if let Some(hkl) = default_input() {
+                unsafe {
+                    let _ = PostMessageW(Some(h), WM_INPUTLANGCHANGEREQUEST, WPARAM(0), LPARAM(hkl.0 as isize));
+                }
+            }
             return true;
         }
     }
     false
+}
+
+/// The keyboard layout of the "Override for default input method" setting, as an HKL.
+/// The setting is a TIP string like "0409:00000409"; only plain layouts are handled,
+/// not IME profiles with GUIDs.
+fn default_input() -> Option<windows::Win32::UI::Input::KeyboardAndMouse::HKL> {
+    let tip = crate::util::reg_text(HKEY_CURRENT_USER, r"Control Panel\International\User Profile", "InputMethodOverride")?;
+    let klid = layout_id(&tip)?;
+    unsafe { LoadKeyboardLayoutW(&HSTRING::from(klid), KLF_NOTELLSHELL).ok() }
+}
+fn layout_id(tip: &str) -> Option<&str> {
+    let klid = tip.split(':').nth(1)?;
+    (klid.len() == 8 && klid.bytes().all(|b| b.is_ascii_hexdigit())).then_some(klid)
 }
 
 fn data(h: HWND) -> APPBARDATA {
@@ -218,9 +242,13 @@ fn is_clear(h: HWND) -> bool {
 /// Every taskbar that can be seen goes: at once, and see-through as soon as Explorer has answered. One that cannot be made so stays hidden.
 fn clear_all() {
     for h in explorer_bars() {
+        let fresh = unsafe { GetPropW(h, CLEAR).is_invalid() };
         cover_one(h);
         clear(h);
-        if is_clear(h) && !unsafe { IsWindowVisible(h) }.as_bool() {
+        // Only one that has just been made clear is shown again. Showing one already clear that Explorer has hidden
+        // again fights auto-hide: every show changes the work area for other app bars, which then claim their edge
+        // again, and the same starts over.
+        if fresh && is_clear(h) {
             let _ = unsafe { ShowWindowAsync(h, SW_SHOWNA) };
         }
     }
@@ -233,7 +261,7 @@ fn cover_one(h: HWND) -> bool {
     }
     seen
 }
-fn alpha(h: HWND) -> Option<u8> {
+pub(crate) fn alpha(h: HWND) -> Option<u8> {
     let (mut a, mut how) = (255, LAYERED_WINDOW_ATTRIBUTES_FLAGS(0));
     unsafe { GetLayeredWindowAttributes(h, None, Some(&mut a), Some(&mut how)) }.ok()?;
     how.contains(LWA_ALPHA).then_some(a)
@@ -453,7 +481,9 @@ impl Strip {
             d.uEdge = edge;
             d.rc = rc;
             // No ABM_QUERYPOS: the bar's place is fixed, only the reservation matters.
-            unsafe { SHAppBarMessage(ABM_SETPOS, &mut d) };
+            if !crate::tray::set_appbar(&d) {
+                unsafe { SHAppBarMessage(ABM_SETPOS, &mut d) };
+            }
         });
     }
 }
@@ -562,6 +592,13 @@ mod tests {
             assert_eq!(String::from_utf16_lossy(&name[..n]), "#32770");
             PostMessageW(Some(h), WM_CLOSE, WPARAM(0), LPARAM(0)).unwrap();
         }
+    }
+    #[test]
+    fn only_plain_layouts_come_out_of_a_tip() {
+        assert_eq!(layout_id("0409:00000409"), Some("00000409"));
+        assert_eq!(layout_id("0804:{0055AAB0-EACB-46DB-9BB4-1B97FC046D02}{89E1D5C2-A068-44B6-B820-F8406C8A4706}"), None);
+        assert_eq!(layout_id(""), None);
+        assert_eq!(layout_id("0409"), None);
     }
     #[test]
     fn nobody_waits_for_an_explorer_that_does_not_answer() {

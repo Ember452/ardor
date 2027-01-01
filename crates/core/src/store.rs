@@ -10,12 +10,12 @@ use std::sync::mpsc::{channel, SendError, Sender};
 use std::sync::{Mutex, OnceLock};
 use std::time::Duration;
 
-/// Files that were there but could be neither read nor moved out of the way.
+/// Files whose original contents could not yet be kept aside.
 static UNREAD: Mutex<Vec<PathBuf>> = Mutex::new(vec![]);
 
 /// Turns what is in a file into what is written there, or back.
 pub type Open = fn(Vec<u8>) -> std::io::Result<Vec<u8>>;
-pub type Seal = fn(Vec<u8>) -> Vec<u8>;
+pub type Seal = fn(Vec<u8>) -> std::io::Result<Vec<u8>>;
 
 /// The text of a file, or `None` if there is no such file. What the program cannot read it would
 /// replace with the next save, so a file that is busy is tried again, and one that is not proper
@@ -23,40 +23,57 @@ pub type Seal = fn(Vec<u8>) -> Vec<u8>;
 pub fn read(path: &Path) -> Option<String> {
     read_with(path, Ok)
 }
+/// The text in what a file holds, if it is proper text: UTF-8 with or without its mark, or what Notepad calls Unicode.
+pub fn text(bytes: &[u8]) -> Option<String> {
+    decode(bytes).ok()
+}
+/// `Err`: not proper text, read as well as it can be.
+fn decode(b: &[u8]) -> Result<String, String> {
+    if let Some(b) = b.strip_prefix(&[0xff, 0xfe]) {
+        let (pairs, tail) = b.as_chunks::<2>();
+        let units: Vec<_> = pairs.iter().map(|c| u16::from_le_bytes(*c)).collect();
+        return match String::from_utf16(&units) {
+            Ok(t) if tail.is_empty() => Ok(t),
+            Ok(t) => Err(t),
+            Err(_) => Err(String::from_utf16_lossy(&units)),
+        };
+    }
+    let b = b.strip_prefix(&[0xef, 0xbb, 0xbf]).unwrap_or(b);
+    std::str::from_utf8(b).map(String::from).map_err(|_| String::from_utf8_lossy(b).into_owned())
+}
 fn read_with(path: &Path, open: Open) -> Option<String> {
     for wait in [0, 50, 150, 400, 900] {
         std::thread::sleep(Duration::from_millis(wait));
         match std::fs::read(path).and_then(open) {
             Ok(b) => {
-                if let Some(b) = b.strip_prefix(&[0xff, 0xfe]) {
-                    // What Notepad calls Unicode. Keep the original before any lossy recovery, as for UTF-8.
-                    let (pairs, tail) = b.as_chunks::<2>();
-                    let units: Vec<_> = pairs.iter().map(|c| u16::from_le_bytes(*c)).collect();
-                    let text = String::from_utf16(&units);
-                    if !tail.is_empty() || text.is_err() {
-                        let _ = keep_bad(path, true);
-                    }
-                    return Some(text.unwrap_or_else(|_| String::from_utf16_lossy(&units)));
-                }
-                let b = b.strip_prefix(&[0xef, 0xbb, 0xbf]).unwrap_or(&b);
-                if std::str::from_utf8(b).is_err() {
+                // Keep the original before any lossy recovery.
+                return Some(decode(&b).unwrap_or_else(|t| {
                     let _ = keep_bad(path, true);
-                }
-                return Some(String::from_utf8_lossy(b).into_owned());
+                    t
+                }));
             }
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return None,
             Err(_) => {}
         }
     }
     // Whoever holds it from being read mostly holds it from being moved as well. Then that is left for the next save.
-    if keep_bad(path, false).is_err() {
-        UNREAD.lock().unwrap().push(path.into());
-    }
+    let _ = keep_bad(path, false);
     None
 }
 
 /// Puts a file aside as `.bad`, with the time of now: it would keep its old one, and how long ago this happened matters.
 fn keep_bad(path: &Path, copy: bool) -> std::io::Result<()> {
+    let mut unread = UNREAD.lock().unwrap();
+    let kept = keep_bad_now(path, copy);
+    if kept.is_ok() {
+        unread.retain(|p| p != path);
+    } else if !unread.iter().any(|p| p == path) {
+        // A readable file can also have a blocked backup. Do not lose it on the next save.
+        unread.push(path.into());
+    }
+    kept
+}
+fn keep_bad_now(path: &Path, copy: bool) -> std::io::Result<()> {
     let bad = path.with_extension("bad");
     if copy {
         std::fs::copy(path, &bad)?;
@@ -130,7 +147,7 @@ fn write_beside(path: &Path, tmp: &Path, bytes: &[u8]) -> std::io::Result<()> {
     drop(f);
     let mut unread = UNREAD.lock().unwrap();
     if unread.iter().any(|p| p == path) {
-        match keep_bad(path, false) {
+        match keep_bad_now(path, false) {
             Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e),
             _ => unread.retain(|p| p != path),
         }
@@ -167,7 +184,7 @@ impl Writer {
             for job in jobs {
                 match job {
                     Job::Write(path, bytes, seal) => {
-                        if write_atomic(&path, &seal(bytes)).is_err() {
+                        if seal(bytes).and_then(|b| write_atomic(&path, &b)).is_err() {
                             failed(&path);
                         }
                     }
@@ -181,12 +198,12 @@ impl Writer {
     /// An error here is one of the disk too: there was no thread to leave it to.
     pub fn write(&self, path: PathBuf, bytes: Vec<u8>, seal: Seal) -> std::io::Result<()> {
         match self.0.send(Job::Write(path, bytes, seal)) {
-            Err(SendError(Job::Write(path, bytes, seal))) => write_atomic(&path, &seal(bytes)),
+            Err(SendError(Job::Write(path, bytes, seal))) => write_atomic(&path, &seal(bytes)?),
             _ => Ok(()),
         }
     }
     pub fn save<T: Serialize>(&self, path: PathBuf, value: &T) -> std::io::Result<()> {
-        self.write(path, serde_json::to_vec_pretty(value)?, |b| b)
+        self.write(path, serde_json::to_vec_pretty(value)?, Ok)
     }
     /// Wait until everything is written. For the end of the program.
     pub fn finish(&self) {
@@ -310,7 +327,7 @@ mod tests {
         for n in 0..20 {
             w.save(dir.join("a.json"), &n).unwrap();
         }
-        w.write(dir.join("b.txt"), b"b".to_vec(), |b| [&b[..], b"!"].concat()).unwrap();
+        w.write(dir.join("b.txt"), b"b".to_vec(), |b| Ok([&b[..], b"!"].concat())).unwrap();
         w.finish();
         assert_eq!(load::<i32>(&dir.join("a.json")), 19);
         assert_eq!(read(&dir.join("b.txt")).as_deref(), Some("b!"));
@@ -464,6 +481,18 @@ mod tests {
         bytes
     }
     #[test]
+    fn text_is_text_however_it_was_saved() {
+        let unicode = |s: &str| utf16(&s.encode_utf16().collect::<Vec<_>>());
+        assert_eq!(text(b"name = 'Zo\xc3\xab'").as_deref(), Some("name = 'Zoë'"));
+        assert_eq!(text(b"\xef\xbb\xbfname = 'Zo\xc3\xab'").as_deref(), Some("name = 'Zoë'"));
+        // The `>` of Windows PowerShell writes this.
+        assert_eq!(text(&unicode("name = 'Zoë'")).as_deref(), Some("name = 'Zoë'"));
+        // The ANSI of Windows with a letter of its own, and half a letter.
+        assert_eq!(text(b"name = 'Zo\xeb'"), None);
+        assert_eq!(text(&[unicode("a"), vec![b'b']].concat()), None);
+        assert_eq!(text(b""), Some(String::new()));
+    }
+    #[test]
     fn odd_utf16_byte_is_kept_before_the_next_save() {
         let p = std::env::temp_dir().join(format!("ardor-odd-utf16-{}.json", std::process::id()));
         let bad = p.with_extension("bad");
@@ -487,6 +516,47 @@ mod tests {
         assert_eq!(std::fs::read(&bad).unwrap(), bytes);
         std::fs::remove_file(p).unwrap();
         std::fs::remove_file(bad).unwrap();
+    }
+    fn blocked_backup(name: &str, bytes: &[u8], recovered: &[String]) {
+        let dir = std::env::temp_dir().join(format!("ardor-blocked-backup-{name}-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let p = dir.join("todos.json");
+        let bad = p.with_extension("bad");
+        // The original is readable and writable, but the backup cannot be created.
+        std::fs::create_dir(&bad).unwrap();
+        std::fs::write(&p, bytes).unwrap();
+        assert_eq!(load::<Vec<String>>(&p), recovered);
+        let result = save(&p, &vec!["new"]);
+        let after = std::fs::read(&p).unwrap();
+        std::fs::remove_dir(&bad).unwrap();
+        if result.is_err() {
+            save(&p, &vec!["new"]).unwrap();
+            assert_eq!(std::fs::read(&bad).unwrap(), bytes, "the deferred backup keeps the original");
+            assert_eq!(load::<Vec<String>>(&p), ["new"]);
+            save(&p, &vec!["newer"]).unwrap();
+            assert_eq!(std::fs::read(&bad).unwrap(), bytes, "only the damaged original is kept");
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert!(result.is_err(), "do not replace a damaged file until its backup succeeds");
+        assert_eq!(after, bytes, "the original survives the failed save");
+    }
+    #[test]
+    fn a_blocked_backup_preserves_invalid_json() {
+        blocked_backup("invalid", b"{oops", &[]);
+    }
+    #[test]
+    fn a_blocked_backup_preserves_partially_recovered_json() {
+        blocked_backup("partial", br#"["keep",7]"#, &["keep".into()]);
+    }
+    #[test]
+    fn a_blocked_backup_preserves_lossy_utf8() {
+        blocked_backup("utf8", b"[\"\xff\"]", &["\u{fffd}".into()]);
+    }
+    #[test]
+    fn a_blocked_backup_preserves_lossy_utf16() {
+        let mut bytes = utf16(&"[\"keep\"]".encode_utf16().collect::<Vec<_>>());
+        bytes.push(0xff);
+        blocked_backup("utf16", &bytes, &["keep".into()]);
     }
     #[test]
     fn screen_time() {

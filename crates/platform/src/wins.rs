@@ -1,15 +1,16 @@
 //! Open windows: which there are, whose they are, and what can be done with them.
 use crate::image::{self, Pixels};
-use crate::util::{file_stem, hwnd, id, process_path, reg_keys, reg_text, reg_u32, text};
+use crate::util::{file_stem, hwnd, id, process_path, reg_keys, reg_text, reg_u32, text, Question};
 use crate::Post;
 use ardor_core::config::Profile;
 use ardor_core::layout::{follow_room, land, Sides};
+use ardor_core::stash::is_shot;
 use ardor_core::tasks::Aside;
 use ardor_core::{rect, Rect};
 use std::cell::{Cell, OnceCell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
-use std::sync::Mutex;
+use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 use windows::core::*;
 use windows::Win32::Foundation::*;
@@ -37,6 +38,8 @@ pub struct Win {
     pub pid: u32,
     pub minimized: bool,
     pub monitor: isize,
+    /// Not a taskbar window: included only because it is always on top, for Alt+Tab.
+    pub topmost: bool,
 }
 
 #[derive(Clone)]
@@ -81,9 +84,13 @@ pub fn all_desktops() -> (bool, bool) {
     (all("VirtualDesktopTaskbarFilter"), all("VirtualDesktopAltTabFilter"))
 }
 pub fn title(h: isize) -> String {
-    let mut b = [0u16; 512];
-    let n = unsafe { GetWindowTextW(hwnd(h), &mut b) };
-    String::from_utf16_lossy(&b[..n.max(0) as usize])
+    unsafe {
+        let w = hwnd(h);
+        let need = GetWindowTextLengthW(w).max(0) as usize;
+        let mut b = vec![0u16; need.saturating_add(1).clamp(64, 4096)];
+        let n = GetWindowTextW(w, &mut b);
+        String::from_utf16_lossy(&b[..n.max(0) as usize])
+    }
 }
 
 /// A transparent window that lets clicks through.
@@ -111,6 +118,23 @@ fn set_aside(h: HWND) -> bool {
     store_app_above(h) && ask().is_ok_and(|here| here.as_bool())
 }
 
+/// Whether the style alone lets Alt+Tab show it: always on top, and neither a tool window,
+/// nor one that takes no activation, nor one clicks pass through.
+fn alt_tab_style(ex: WINDOW_EX_STYLE) -> bool {
+    ex.contains(WS_EX_TOPMOST) && !click_through(ex) && !ex.contains(WS_EX_TOOLWINDOW) && !ex.contains(WS_EX_NOACTIVATE)
+}
+/// Would Alt+Tab show it, though the taskbar would not? An owned always-on-top dialog is the
+/// usual case (#1454): no taskbar button, but the switcher can still reach it.
+fn alt_tab_only(h: HWND) -> bool {
+    unsafe {
+        if !IsWindowVisible(h).as_bool() || cloaked(h) || pid(h) == GetCurrentProcessId() {
+            return false;
+        }
+        let ex = WINDOW_EX_STYLE(GetWindowLongW(h, GWL_EXSTYLE) as u32);
+        alt_tab_style(ex) && !matches!(class(h).as_str(), "Progman" | "WorkerW" | "Shell_TrayWnd" | "Shell_SecondaryTrayWnd" | "Shell_SystemDialogProxy" | "ArdorShell" | "ArdorShellHost")
+    }
+}
+
 /// A window that is there to stay, and not a menu or the like?
 pub fn stays(h: isize) -> bool {
     on_taskbar(hwnd(h), || false) == Some(None)
@@ -135,6 +159,23 @@ fn on_taskbar(h: HWND, away: impl FnOnce() -> bool) -> Option<Option<Aside>> {
         // Apps may ask the taskbar to leave a window out (`ITaskbarList::DeleteTab`), and the mark for it may stay behind.
         let asked = !GetPropW(h, w!("ITaskList_Deleted")).is_invalid();
         Some(if asked { Some(Aside::Asked) } else { click_through(ex).then_some(Aside::ClickThrough) })
+    }
+}
+
+/// Some apps draw their own caption and leave the native title empty. Keep
+/// real app windows without admitting anonymous popups and helper surfaces.
+fn untitled_app_window(h: HWND) -> bool {
+    unsafe {
+        let ex = WINDOW_EX_STYLE(GetWindowLongW(h, GWL_EXSTYLE) as u32);
+        let style = WINDOW_STYLE(GetWindowLongW(h, GWL_STYLE) as u32);
+        if ex.contains(WS_EX_TOOLWINDOW) || ex.contains(WS_EX_NOACTIVATE) {
+            return false;
+        }
+        if !ex.contains(WS_EX_APPWINDOW) && !style.contains(WS_CAPTION | WS_SYSMENU) {
+            return false;
+        }
+        let mut r = RECT::default();
+        IsIconic(h).as_bool() || GetClientRect(h, &mut r).is_ok() && r.right > r.left && r.bottom > r.top
     }
 }
 
@@ -203,19 +244,30 @@ impl Lister {
     }
     /// Front to back, with those that are to be left out and why. `all_desktops`: also the windows on other virtual desktops.
     pub fn list(&self, all_desktops: bool) -> Vec<(Win, Option<Aside>)> {
+        self.list_from(all(), all_desktops)
+    }
+    fn list_from(&self, windows: impl IntoIterator<Item = HWND>, all_desktops: bool) -> Vec<(Win, Option<Aside>)> {
         let mut owners = self.owners.borrow_mut();
         self.away.borrow_mut().retain(|h| elsewhere(*h));
-        let out: Vec<(Win, Option<Aside>)> = all()
+        let out: Vec<(Win, Option<Aside>)> = windows
             .into_iter()
-            .filter_map(|h| Some((h, on_taskbar(h, || all_desktops && self.away(h))?)))
-            .filter_map(|(h, aside)| {
+            .filter_map(|h| match on_taskbar(h, || all_desktops && self.away(h)) {
+                Some(aside) => Some((h, aside, false)),
+                // No taskbar place, but Alt+Tab reaches it: always on top, on this desktop.
+                None => alt_tab_only(h).then_some((h, None, true)),
+            })
+            .filter_map(|(h, aside, topmost)| {
                 let t = title(id(h));
-                if t.is_empty() {
+                let untitled = t.trim().is_empty();
+                if untitled && !untitled_app_window(h) {
                     return None;
                 }
                 let o = owners.entry(id(h)).or_insert_with(|| owner_of(h)).clone();
+                if untitled && (o.pid == 0 || o.exe.is_empty() && o.aumid.is_empty()) {
+                    return None;
+                }
                 let monitor = monitor_of(id(h));
-                Some((Win { hwnd: id(h), title: t, aumid: o.aumid, exe: o.exe, pid: o.pid, minimized: minimized(id(h)), monitor }, aside))
+                Some((Win { hwnd: id(h), title: t, aumid: o.aumid, exe: o.exe, pid: o.pid, minimized: minimized(id(h)), monitor, topmost }, aside))
             })
             .collect();
         let live: std::collections::HashSet<isize> = out.iter().map(|w| w.0.hwnd).collect();
@@ -257,6 +309,18 @@ pub fn menu_of(process: u32, known: impl Fn(isize) -> bool) -> bool {
         let mut i = GUITHREADINFO { cbSize: size_of::<GUITHREADINFO>() as u32, ..Default::default() };
         let open = GetGUIThreadInfo(GetWindowThreadProcessId(hwnd(h), None), &mut i).is_ok() && (i.flags & (GUI_INMENUMODE | GUI_POPUPMENUMODE)).0 != 0;
         open || !known(h) && IsWindowVisible(hwnd(h)).as_bool() && !IsIconic(hwnd(h)).as_bool()
+    }
+}
+/// The process behind an app window `h`, looking inside a Store app frame and returning 0 for desktop shell windows.
+pub fn app_pid(h: isize) -> u32 {
+    if h == 0 {
+        return 0;
+    }
+    let w = hwnd(h);
+    match class(w).as_str() {
+        "Progman" | "WorkerW" | "Shell_TrayWnd" | "Shell_SecondaryTrayWnd" => 0,
+        "ApplicationFrameWindow" => unsafe { FindWindowExW(Some(w), None, w!("Windows.UI.Core.CoreWindow"), None).map_or(0, pid) },
+        _ => pid(w),
     }
 }
 /// The window itself, or the main one if it is a dialog of it.
@@ -566,8 +630,20 @@ pub fn elevated(pid: u32) -> bool {
     }
 }
 
+// Tools3000 takes keyboard focus with a screen-sized window while selecting a region.
+// Changing the work area underneath it would resize the very window being captured.
+const CAPTURE_OVERLAY: &str = "Tools3000_CaptureOverlay";
+
+pub fn selecting_capture() -> bool {
+    let h = foreground();
+    h != 0 && class(hwnd(h)) == CAPTURE_OVERLAY
+}
+
 /// `exclusive`: Windows says that this window has the screen to itself. Asked only when the frame says otherwise.
 fn is_fullscreen_window(class: &str, style: WINDOW_STYLE, zoomed: bool, r: RECT, q: RECT, exclusive: impl FnOnce() -> bool) -> bool {
+    if class == CAPTURE_OVERLAY {
+        return false;
+    }
     if matches!(
         class,
         "Progman"
@@ -596,11 +672,51 @@ fn is_fullscreen_window(class: &str, style: WINDOW_STYLE, zoomed: bool, r: RECT,
     !framed || exclusive()
 }
 
+/// A window can have the size of the screen and show nothing there. `alpha` is how solid it is as a whole and `cut` the part of it that
+/// is there, if it has either.
+fn unseen(alpha: Option<u8>, cut: Option<RECT>, r: RECT, q: RECT) -> bool {
+    alpha == Some(0) || cut.is_some_and(|c| !covers(RECT { left: r.left + c.left, top: r.top + c.top, right: r.left + c.right, bottom: r.top + c.bottom }, q))
+}
+/// What is left of a window that is cut to a shape, counted from its own corner.
+fn cut(w: HWND) -> Option<RECT> {
+    let mut c = RECT::default();
+    (unsafe { GetWindowRgnBox(w, &mut c) } != RGN_ERROR).then_some(c)
+}
+
 /// Windows behind the desktop. There are none, until Win+D raises it over a game that does not let itself be minimised.
 pub fn behind_desktop() -> Vec<isize> {
     let below = |h: &HWND| unsafe { GetWindow(*h, GW_HWNDNEXT).ok() };
     let desktop = Some(unsafe { GetShellWindow() }).filter(|h| !h.is_invalid());
     std::iter::successors(desktop, below).skip(1).take(1000).map(id).collect()
+}
+
+/// A full-screen topmost tool window (such as Snipaste or other screenshot capture overlays).
+fn is_capture_overlay(ex: WINDOW_EX_STYLE, r: RECT, q: RECT) -> bool {
+    ex.contains(WS_EX_TOPMOST | WS_EX_TOOLWINDOW) && !ex.contains(WS_EX_APPWINDOW) && !click_through(ex) && r.left <= q.left && r.top <= q.top && r.right >= q.right && r.bottom >= q.bottom
+}
+
+/// The monitor covered by a full-screen topmost tool overlay (e.g. screenshot capture).
+pub fn capture_overlay(h: isize) -> Option<isize> {
+    unsafe {
+        let w = hwnd(h);
+        if h == 0 || !IsWindowVisible(w).as_bool() || cloaked(w) {
+            return None;
+        }
+        let mut pid = 0;
+        GetWindowThreadProcessId(w, Some(&mut pid));
+        if pid == GetCurrentProcessId() {
+            return None;
+        }
+        let ex = WINDOW_EX_STYLE(GetWindowLongW(w, GWL_EXSTYLE) as u32);
+        let mut r = RECT::default();
+        GetWindowRect(w, &mut r).ok()?;
+        let m = MonitorFromWindow(w, MONITOR_DEFAULTTONULL);
+        let mut i = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
+        if !GetMonitorInfoW(m, &mut i).as_bool() {
+            return None;
+        }
+        is_capture_overlay(ex, r, i.rcMonitor).then_some(m.0 as isize)
+    }
 }
 
 /// The monitor a window covers completely, taskbar area included.
@@ -627,8 +743,12 @@ pub fn fullscreen(h: isize) -> Option<isize> {
         if !GetMonitorInfoW(m, &mut i).as_bool() {
             return None;
         }
+        if is_capture_overlay(ex, r, i.rcMonitor) {
+            return None;
+        }
         let style = WINDOW_STYLE(GetWindowLongW(w, GWL_STYLE) as u32);
-        is_fullscreen_window(&class(w), style, IsZoomed(w).as_bool(), r, i.rcMonitor, || GetForegroundWindow() == w && game_running()).then_some(m.0 as isize)
+        let full = is_fullscreen_window(&class(w), style, IsZoomed(w).as_bool(), r, i.rcMonitor, || GetForegroundWindow() == w && game_running());
+        (full && !unseen(crate::taskbar::alpha(w), cut(w), r, i.rcMonitor)).then_some(m.0 as isize)
     }
 }
 /// Is this a window for a moment, right over `ours`? A screenshot tool puts one over everything, and the taskbar would not show
@@ -636,6 +756,34 @@ pub fn fullscreen(h: isize) -> Option<isize> {
 pub fn lies_over(h: isize, ours: isize) -> bool {
     let top = WINDOW_EX_STYLE(unsafe { GetWindowLongW(hwnd(h), GWL_EXSTYLE) } as u32).contains(WS_EX_TOPMOST);
     top && !stays(h) && above(h, ours) && !game_running()
+}
+/// Is there such a window over ours on this monitor? A screenshot tool has one for every monitor, and only one of them is in front.
+pub fn hidden(ours: isize, monitor: isize) -> bool {
+    over(ours).any(|h| fullscreen(h) == Some(monitor) && lies_over(h, ours))
+}
+/// The windows above this one, from the closest one up.
+fn over(h: isize) -> impl Iterator<Item = isize> {
+    let next = |w: &HWND| unsafe { GetWindow(*w, GW_HWNDPREV).ok() };
+    // The order can change while we walk through it.
+    std::iter::successors(next(&hwnd(h)), next).take(1000).map(id)
+}
+/// Is this the picture of the screen that a screenshot tool lets you choose from? Not every tool puts it above all others,
+/// and `fullscreen` leaves out those that are see-through.
+pub fn captures(h: isize, monitor: isize) -> bool {
+    unsafe {
+        let w = hwnd(h);
+        // What takes longer comes last: this is asked of every window that is shown.
+        if h == 0 || !IsWindowVisible(w).as_bool() || !capture_style(WINDOW_EX_STYLE(GetWindowLongW(w, GWL_EXSTYLE) as u32)) {
+            return false;
+        }
+        let mut r = RECT::default();
+        let mut i = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
+        let there = GetWindowRect(w, &mut r).is_ok() && GetMonitorInfoW(HMONITOR(monitor as _), &mut i).as_bool() && covers(r, i.rcMonitor);
+        there && !cloaked(w) && process_path(pid(w)).is_some_and(|exe| is_shot(&exe, None))
+    }
+}
+fn capture_style(ex: WINDOW_EX_STYLE) -> bool {
+    ex.contains(WS_EX_TOPMOST) && !click_through(ex)
 }
 fn above(h: isize, other: isize) -> bool {
     let next = |w: &HWND| unsafe { GetWindow(*w, GW_HWNDNEXT).ok() };
@@ -756,13 +904,20 @@ pub fn shell_overlay(h: isize) -> bool {
     }
 }
 
+/// Whether Windows would show notifications now, or why not. It asks the taskbar, which is our tray, and that asks Explorer.
+/// While Explorer is busy, the bar must not stand still with it.
+fn notification_state() -> QUERY_USER_NOTIFICATION_STATE {
+    static STATE: OnceLock<Question<QUERY_USER_NOTIFICATION_STATE>> = OnceLock::new();
+    let ask = || unsafe { SHQueryUserNotificationState() }.unwrap_or(QUNS_ACCEPTS_NOTIFICATIONS);
+    STATE.get_or_init(|| Question::new("notification state", QUNS_ACCEPTS_NOTIFICATIONS, Duration::from_secs(5), ask)).ask(Duration::from_millis(50))
+}
 /// Windows itself says a full-screen game is running.
 pub fn game_running() -> bool {
-    unsafe { SHQueryUserNotificationState().is_ok_and(|s| s == QUNS_RUNNING_D3D_FULL_SCREEN) }
+    notification_state() == QUNS_RUNNING_D3D_FULL_SCREEN
 }
 /// Did somebody tell Windows that this is a presentation?
 pub fn presenting() -> bool {
-    unsafe { SHQueryUserNotificationState().is_ok_and(|s| s == QUNS_PRESENTATION_MODE) }
+    notification_state() == QUNS_PRESENTATION_MODE
 }
 /// Says whether Windows is in Xbox mode, the full screen experience for games: now, and whenever that changes.
 /// Says nothing on a Windows that does not have it.
@@ -848,6 +1003,8 @@ pub enum Change {
     Banner,
     /// A window like the one Windows shows the volume in; which one.
     Bubble(isize),
+    /// A screenshot tool has put its picture over a screen; the window with it.
+    Capture(isize),
 }
 
 /// Keep the banners of Windows off the screen, because we show what they say.
@@ -934,6 +1091,9 @@ pub fn watch(post: Post<Change>) {
                 Change::Moved
             }
             EVENT_OBJECT_SHOW => {
+                if captures(id(h), monitor_of(id(h))) {
+                    return tell(Change::Capture(id(h)));
+                }
                 match class(h).as_str() {
                     "Shell_TrayWnd" | "Shell_SecondaryTrayWnd" => {}
                     ISLAND if is_bubble(h) => return tell(Change::Bubble(id(h))),
@@ -1048,6 +1208,16 @@ mod tests {
     use super::*;
 
     #[test]
+    fn only_an_always_on_top_window_without_tool_or_click_through_style_is_for_alt_tab() {
+        let style = |bits: u32| WINDOW_EX_STYLE(bits);
+        assert!(alt_tab_style(style(WS_EX_TOPMOST.0)));
+        assert!(alt_tab_style(style(WS_EX_TOPMOST.0 | 0x00080000))); // WS_EX_DLGMODALFRAME, as dialogs carry
+        assert!(!alt_tab_style(style(0)), "not always on top");
+        assert!(!alt_tab_style(style(WS_EX_TOPMOST.0 | WS_EX_TOOLWINDOW.0)));
+        assert!(!alt_tab_style(style(WS_EX_TOPMOST.0 | WS_EX_NOACTIVATE.0)));
+        assert!(!alt_tab_style(style(WS_EX_TOPMOST.0 | WS_EX_TRANSPARENT.0 | WS_EX_LAYERED.0)), "clicks go through it");
+    }
+    #[test]
     fn a_banner_is_wider_than_the_notification_centre() {
         // As measured at 175 %.
         assert!(banner_wide(693, 168) && !banner_wide(630, 168) && !banner_wide(1, 168));
@@ -1073,6 +1243,40 @@ mod tests {
             assert!(icon(id(w)).is_some_and(|p| p.w > 0 && p.bgra.iter().any(|b| *b != 0)));
             DestroyWindow(w).unwrap();
             assert!(icon(id(w)).is_none(), "gone");
+        }
+    }
+    #[test]
+    fn an_untitled_main_window_stays_on_the_bar() {
+        unsafe {
+            let make = |ex, style, size| {
+                let h = CreateWindowExW(ex, w!("STATIC"), None, style, -9000, -9000, size, size, None, None, None, None).unwrap();
+                let _ = ShowWindow(h, SW_SHOWNOACTIVATE);
+                h
+            };
+            let main = make(WS_EX_WINDOWEDGE, WS_OVERLAPPEDWINDOW, 400);
+            let explicit = make(WS_EX_APPWINDOW, WS_POPUP, 100);
+            let popup = make(WINDOW_EX_STYLE(0), WS_POPUP, 100);
+            let empty = make(WS_EX_APPWINDOW, WS_POPUP, 0);
+            let tool = make(WS_EX_TOOLWINDOW, WS_OVERLAPPEDWINDOW, 400);
+            let overlay = make(WS_EX_APPWINDOW | WS_EX_NOACTIVATE, WS_OVERLAPPEDWINDOW, 400);
+            let lister = Lister::default();
+            let listed = |h| lister.list_from([h], false).into_iter().next().map(|(w, _)| w.title);
+            assert_eq!(listed(main).as_deref(), Some(""));
+            assert_eq!(listed(explicit).as_deref(), Some(""));
+            for h in [popup, empty, tool, overlay] {
+                assert_eq!(listed(h), None);
+            }
+            SetWindowTextW(main, w!("Document")).unwrap();
+            assert_eq!(listed(main).as_deref(), Some("Document"));
+            SetWindowTextW(main, w!("")).unwrap();
+            let _ = ShowWindow(main, SW_SHOWMINNOACTIVE);
+            assert!(IsIconic(main).as_bool());
+            assert_eq!(listed(main).as_deref(), Some(""));
+            let _ = ShowWindow(main, SW_HIDE);
+            assert_eq!(listed(main), None);
+            for h in [main, explicit, popup, empty, tool, overlay] {
+                DestroyWindow(h).unwrap();
+            }
         }
     }
     #[test]
@@ -1118,12 +1322,29 @@ mod tests {
         let over = RECT { left: -7, top: -7, right: 2567, bottom: 1607 };
         assert!(is_fullscreen_window("Chrome_WidgetWin_1", WS_POPUP, false, screen, screen, || false));
         assert!(is_fullscreen_window("UnityWndClass", WINDOW_STYLE(0), false, screen, screen, || false));
+        assert!(!is_fullscreen_window("Tools3000_CaptureOverlay", WS_POPUP, false, screen, screen, || false));
         assert!(is_fullscreen_window("Chrome_WidgetWin_1", WS_MAXIMIZE | WS_SYSMENU, true, screen, screen, || false), "a video in a browser that was maximised");
         assert!(!is_fullscreen_window("Chrome_WidgetWin_1", WS_CAPTION | WS_THICKFRAME | WS_MAXIMIZE, true, over, screen, || false));
         assert!(!is_fullscreen_window("Chrome_WidgetWin_1", WS_POPUP | WS_THICKFRAME | WS_MAXIMIZE, true, screen, screen, || false));
         assert!(!is_fullscreen_window("Chrome_WidgetWin_1", WS_THICKFRAME, false, screen, screen, || false));
         assert!(!is_fullscreen_window("IslandWindow", WS_POPUP, false, screen, screen, || false));
         assert!(!is_fullscreen_window("Windows.UI.Core.CoreWindow", WS_POPUP, false, screen, screen, || false));
+        assert!(is_capture_overlay(WS_EX_TOPMOST | WS_EX_TOOLWINDOW, screen, screen));
+        assert!(!is_capture_overlay(WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_APPWINDOW, screen, screen));
+        assert!(!is_capture_overlay(WS_EX_TOPMOST, screen, screen));
+    }
+    #[test]
+    fn a_window_that_shows_nothing_covers_nothing() {
+        let screen = RECT { left: 1920, top: 0, right: 3840, bottom: 1080 };
+        let over = RECT { left: 1912, top: -8, right: 3848, bottom: 1088 };
+        let whole = RECT { left: 0, top: 0, right: 1920, bottom: 1080 };
+        assert!(!unseen(None, None, screen, screen) && !unseen(Some(255), None, screen, screen));
+        assert!(!unseen(Some(1), None, screen, screen), "on its way in");
+        assert!(unseen(Some(0), None, screen, screen));
+        assert!(!unseen(None, Some(whole), screen, screen));
+        assert!(unseen(None, Some(RECT::default()), screen, screen));
+        assert!(unseen(None, Some(RECT { left: 700, top: 300, right: 1200, bottom: 680 }), screen, screen), "only a small part of it is there");
+        assert!(!unseen(None, Some(RECT { left: 8, top: 8, right: 1928, bottom: 1088 }), over, screen), "cut along the edges of the screen");
     }
     #[test]
     fn a_game_that_keeps_its_frame_is_full_screen_when_windows_says_so() {
@@ -1152,9 +1373,21 @@ mod tests {
         assert!(lies_over(shot, bar));
         assert!(!lies_over(bar, shot), "the bar would be seen in front of it");
         assert!(!lies_over(low, bar), "not above it by itself");
+        assert!(over(bar).any(|h| h == shot) && !over(bar).any(|h| h == low || h == bar));
         for h in [bar, shot, low] {
             let _ = unsafe { DestroyWindow(hwnd(h)) };
         }
+    }
+    #[test]
+    fn only_what_takes_clicks_above_all_others_is_a_capture() {
+        // Snow Shot has the first, the Snipping Tool the second.
+        assert!(capture_style(WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_LAYERED));
+        assert!(capture_style(WS_EX_TOPMOST));
+        assert!(!capture_style(WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_LAYERED | WS_EX_TRANSPARENT), "while it scrolls, clicks go through");
+        assert!(!capture_style(WS_EX_TOOLWINDOW | WS_EX_LAYERED));
+        let shown = id(unsafe { CreateWindowExW(WS_EX_TOPMOST, w!("STATIC"), None, WS_POPUP | WS_VISIBLE, 0, 0, 1, 1, None, None, None, None) }.unwrap());
+        assert!(!captures(shown, monitor_of(shown)), "too small, and of another program");
+        let _ = unsafe { DestroyWindow(hwnd(shown)) };
     }
     #[test]
     fn one_program_scales_games() {

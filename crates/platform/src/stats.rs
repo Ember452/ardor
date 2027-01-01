@@ -62,6 +62,8 @@ pub struct Ask {
     pub gpu: bool,
     /// The name of a graphics card; empty for the busiest.
     pub card: String,
+    /// The screen whose panel about the card is open, or 0. With no name, its card stands for all.
+    pub screen: isize,
     pub celsius: bool,
     /// The programs that take the most of something, and which processes have a window.
     pub top: Option<(By, HashSet<u32>)>,
@@ -81,6 +83,8 @@ pub struct Sampler {
     top_at: Option<Instant>,
     cards: Cards,
     utility: Option<Utility>,
+    /// As they were when somebody last looked.
+    disks: Vec<Disk>,
 }
 
 fn ft(t: FILETIME) -> u64 {
@@ -136,14 +140,16 @@ impl Sampler {
         let now = Instant::now();
         let secs = self.net_at.replace(now).map_or(0.0, |at| (now - at).as_secs_f64());
         let (down, up) = self.net.speed(traffic, secs);
-        let mut list = if ask.disks { disks() } else { vec![] };
+        // An island that had no room for a moment comes back with what it showed, not with 0 KB.
+        let mut list = if ask.disks { disks() } else { std::mem::take(&mut self.disks) };
         if ask.disk_activity && !list.is_empty() {
             self.activity(&mut list);
         } else {
             self.drives.clear();
         }
+        self.disks = list.clone();
         let gpus = if ask.gpu {
-            self.cards.sample(ask.celsius, &ask.card)
+            self.cards.sample(ask.celsius, &ask.card, ask.screen)
         } else {
             self.cards.rest();
             vec![]
@@ -436,5 +442,16 @@ mod tests {
         let out = s.sample(&Ask::default());
         assert!(out.disks.is_empty());
         assert!(s.drives.is_empty());
+    }
+    #[test]
+    fn disks_nobody_looks_at_keep_their_last_reading() {
+        let seen = vec![Disk { letter: 'C', free: 5 << 30, total: 9 << 30, ..Default::default() }];
+        let mut s = Sampler { disks: seen.clone(), ..Default::default() };
+        // Twice: the reading is not handed out once and then lost.
+        for _ in 0..2 {
+            assert_eq!(s.sample(&Ask::default()).disks, seen);
+        }
+        // Looked at again, they are read anew, and a drive that is gone is gone.
+        assert!(s.sample(&Ask { disks: true, ..Default::default() }).disks.iter().all(|d| d.total != 9 << 30));
     }
 }

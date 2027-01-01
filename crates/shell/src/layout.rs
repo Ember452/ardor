@@ -11,9 +11,13 @@ use std::cmp::Ordering;
 pub const GAP: f32 = 8.0;
 /// How far panels stay from the edges of the screen at least.
 const MARGIN: f32 = 8.0;
+/// How far the windows stay from the bar. One that is right at the edge of the screen touches them too.
+fn air(st: &State) -> f32 {
+    st.cfg.bar.distance.min(4.0)
+}
 /// How deep the strip is that is kept free for the bar.
 pub fn strip(st: &State) -> f32 {
-    st.cfg.bar.distance + bar::PILL_H + 4.0
+    st.cfg.bar.distance + bar::PILL_H + air(st)
 }
 
 /// Are there apps the bar of a screen has no room for?
@@ -22,8 +26,9 @@ pub fn more_apps(st: &State, sh: &Shared, mut ctx: Ctx) -> bool {
     st.tasks_on(ctx.monitor).len() > ctx.apps
 }
 /// How far the islands move towards the edge to lie in the middle of the strip, when that is one piece of glass.
+/// Never pushes them away from the edge when `distance` is already smaller than the gap on the other side.
 pub fn sink(st: &State) -> f32 {
-    ((st.cfg.bar.distance - 4.0) / 2.0).round()
+    ((st.cfg.bar.distance - air(st)) / 2.0).round().max(0.0)
 }
 
 /// Whether the islands go from right to left, as the taskbar of Windows does in such a language. An upright bar stays on the
@@ -91,14 +96,19 @@ pub fn islands(st: &State, sh: &Shared, ctx: &mut Ctx, grown: Option<(Island, (f
         placed = grow(&placed, i, s.0, hold, width, GAP, margin);
     }
     let place = |p: Placed<Island>| {
-        let rest = if p.kind == Island::Pill { bar::PILL_H } else { bar::H };
+        let rest = match p.kind {
+            Island::Pill if !edge.upright() => bar::pill_height(st, ctx.monitor).min(bar::PILL_H),
+            Island::Pill => bar::PILL_H,
+            _ => bar::H,
+        };
         let deep = match grown {
             Some((i, s)) if i == p.kind => s.1,
             _ if p.kind == Island::Pill && !edge.upright() => bar::pill_height(st, ctx.monitor),
             _ => rest,
         };
         // Panels grow away from the edge.
-        (p.kind, edge.place((ctx.w, ctx.h), Seat { at: p.x, len: p.w, off: margin + (bar::PILL_H - rest) / 2.0, deep }))
+        let off = if grown.is_some_and(|(i, _)| i == p.kind) && p.kind == Island::Pill { margin } else { margin + (bar::PILL_H - rest) / 2.0 };
+        (p.kind, edge.place((ctx.w, ctx.h), Seat { at: p.x, len: p.w, off, deep }))
     };
     let mut out: Vec<_> = placed.into_iter().map(place).collect();
     if edge.upright() && !st.pill_away(ctx.monitor) {
@@ -123,7 +133,8 @@ fn lay_pill(st: &State, sh: &Shared, ctx: Ctx, all: &mut Vec<(Island, Rect)>) {
         Some((_, r)) => {
             let most = (edge.turn(screen).0 - margin - len).max(margin);
             let at = (edge.seat(screen, *r).middle() - len / 2.0).round().clamp(margin, most);
-            *r = edge.place(screen, Seat { at, len, off: margin, deep });
+            let off = margin + (bar::PILL_H - deep.min(bar::PILL_H)) / 2.0;
+            *r = edge.place(screen, Seat { at, len, off, deep });
         }
         None if tells_beside(st, ctx.monitor) => all.push((Island::Pill, edge.place(screen, Seat { at: alone(st, ctx, len), len, off: strip(st), deep }))),
         None => {}
@@ -132,7 +143,7 @@ fn lay_pill(st: &State, sh: &Shared, ctx: Ctx, all: &mut Vec<(Island, Rect)>) {
 
 /// How far from the edge a floating panel starts. Keeps the whole row clear, even when a notification makes the pill taller.
 fn inset(st: &State, monitor: isize) -> f32 {
-    let pill = if st.cfg.bar.edge.upright() { bar::PILL_H } else { bar::pill_height(st, monitor) };
+    let pill = if st.cfg.bar.edge.upright() { bar::PILL_H } else { bar::pill_height(st, monitor).max(bar::PILL_H) };
     st.cfg.bar.distance + pill + if st.cfg.bar.magnify { 16.0 } else { 10.0 }
 }
 /// How tall a panel of an island can be.
@@ -238,13 +249,23 @@ pub fn follow_island(edge: Edge, at: (f32, f32), was: Rect, is: Rect) -> (f32, f
     let ((x, y), (was, is), (len, _)) = (edge.turn(at), (edge.turn((was.x, was.y)).0, edge.turn((is.x, is.y)).0), edge.turn((is.w, is.h)));
     edge.turn((is + (x - was).clamp(0.0, len), y))
 }
-/// A corner of the screen, clear of the bar.
-pub fn corner(st: &State, ctx: Ctx, c: Corner, s: (f32, f32)) -> Rect {
+/// A corner of the screen, as far from the edges as the bar is, and clear of the bar while that is out. `pill`: where the pill
+/// is when it came out without the others.
+pub fn corner(st: &State, ctx: Ctx, c: Corner, s: (f32, f32), out: bool, pill: Option<Rect>) -> Rect {
     let left = matches!(c, Corner::TopLeft | Corner::BottomLeft);
     let top = matches!(c, Corner::TopLeft | Corner::TopRight);
-    let far = |edge: Edge| if st.cfg.bar.edge == edge { strip(st) + MARGIN } else { MARGIN };
-    let x = if left { far(Edge::Left) } else { ctx.w - s.0 - far(Edge::Right) };
-    rect(x, if top { far(Edge::Top) } else { ctx.h - s.1 - far(Edge::Bottom) }, s.0, s.1)
+    let place = |clear: bool| {
+        let far = |edge: Edge| if clear && st.cfg.bar.edge == edge { strip(st) + MARGIN } else { st.cfg.bar.distance };
+        let x = if left { far(Edge::Left) } else { ctx.w - s.0 - far(Edge::Right) };
+        rect(x, if top { far(Edge::Top) } else { ctx.h - s.1 - far(Edge::Bottom) }, s.0, s.1)
+    };
+    let at = place(out);
+    let meets = |p: Rect| p.x < at.right() && at.x < p.right() && p.y < at.bottom() && at.y < p.bottom();
+    if pill.is_some_and(meets) {
+        place(true)
+    } else {
+        at
+    }
 }
 pub fn middle(ctx: Ctx, s: (f32, f32)) -> Rect {
     rect(((ctx.w - s.0) / 2.0).round(), ((ctx.h - s.1) / 2.0 - 12.0).max(MARGIN).round(), s.0, s.1)
@@ -255,6 +276,11 @@ pub fn aside(ctx: Ctx, s: (f32, f32), by: (f32, f32)) -> (Rect, (f32, f32)) {
     let within = |at: f32, room: f32| at.clamp(MARGIN, (room - MARGIN).max(MARGIN)).round();
     let (x, y) = (within(m.x + by.0, ctx.w - m.w), within(m.y + by.1, ctx.h - m.h));
     (rect(x, y, m.w, m.h), (x - m.x, y - m.y))
+}
+/// Offset from `middle(ctx, size)` that keeps a dragged window under `cursor` at the same `grip` point.
+pub fn drag_offset(cursor: (f32, f32), grip: (f32, f32), ctx: Ctx, size: (f32, f32)) -> (f32, f32) {
+    let m = middle(ctx, size);
+    (cursor.0 - grip.0 - m.cx(), cursor.1 - grip.1 - m.cy())
 }
 
 #[cfg(test)]
@@ -279,6 +305,21 @@ mod tests {
         a.x >= b.right() || b.x >= a.right() || a.y >= b.bottom() || b.y >= a.bottom()
     }
     #[test]
+    fn drag_offset_follows_cursor_across_monitors() {
+        let size = (960.0, 680.0);
+        let grip = (-120.0, -300.0);
+        let second = Ctx { apps: 0, monitor: 2, w: 1280.0, h: 720.0 };
+        let cursor = (500.0, 40.0);
+        let by = drag_offset(cursor, grip, second, size);
+        let (r, clamped) = aside(second, size, by);
+        assert_eq!((r.cx(), r.y), (cursor.0 - grip.0, MARGIN));
+        assert_eq!(aside(second, size, clamped).0, r);
+        let large = Ctx { apps: 0, monitor: 3, w: 2560.0, h: 1440.0 };
+        let cursor = (1400.0, 400.0);
+        let (r, _) = aside(large, size, drag_offset(cursor, grip, large, size));
+        assert_eq!((r.cx(), r.cy()), (cursor.0 - grip.0, cursor.1 - grip.1));
+    }
+    #[test]
     fn the_pill_can_rest_in_other_ways() {
         use ardor_core::config::AtRest;
         let sh = shared();
@@ -298,7 +339,18 @@ mod tests {
         st.cfg.pill.at_rest = AtRest::Weather;
         assert_eq!(width(&st), date);
         st.cfg.pill.at_rest = AtRest::Dot;
-        assert_eq!(width(&st), bar::PILL_H);
+        assert_eq!(width(&st), bar::H);
+        for edge in Edge::ALL.iter().copied() {
+            st.cfg.bar.edge = edge;
+            let all = islands(&st, &sh, &mut ctx, None);
+            let seat = |i: Island| edge.seat((ctx.w, ctx.h), all.iter().find(|p| p.0 == i).unwrap().1);
+            let (dot, status) = (seat(Island::Pill), seat(Island::Status));
+            assert_eq!((dot.len, dot.deep, dot.off), (bar::H, bar::H, status.off), "{edge:?}");
+        }
+        st.cfg.bar.edge = Edge::Bottom;
+        st.volume_until = Some(std::time::Instant::now() + std::time::Duration::from_secs(60));
+        assert_eq!(islands(&st, &sh, &mut ctx, None).iter().find(|p| p.0 == Island::Pill).unwrap().1.h, bar::PILL_H);
+        st.volume_until = None;
 
         st.cfg.pill.at_rest = AtRest::Nothing;
         let mut shown = |st: &State, grown| islands(st, &sh, &mut ctx, grown).iter().any(|i| i.0 == Island::Pill);
@@ -347,11 +399,32 @@ mod tests {
     #[test]
     fn a_card_in_a_corner_is_clear_of_the_bar() {
         let (ctx, mut st) = screen(1920.0, 1080.0);
-        for edge in Edge::ALL.iter().copied() {
-            st.cfg.bar.edge = edge;
+        for (edge, distance) in Edge::ALL.iter().flat_map(|e| [(*e, 0.0), (*e, 16.0), (*e, 24.0)]) {
+            (st.cfg.bar.edge, st.cfg.bar.distance) = (edge, distance);
             for c in [Corner::TopLeft, Corner::TopRight, Corner::BottomLeft, Corner::BottomRight] {
-                let r = corner(&st, ctx, c, (360.0, 90.0));
-                assert!(on_screen(ctx, r) && edge.seat((ctx.w, ctx.h), r).off >= strip(&st) + MARGIN, "{edge:?} {c:?} {r:?}");
+                let r = corner(&st, ctx, c, (360.0, 90.0), true, None);
+                let inside = r.x >= distance && r.right() <= ctx.w - distance && r.y >= distance && r.bottom() <= ctx.h - distance;
+                assert!(inside && edge.seat((ctx.w, ctx.h), r).off >= strip(&st) + MARGIN, "{edge:?} {distance} {c:?} {r:?}");
+            }
+        }
+    }
+    #[test]
+    fn a_card_uses_the_place_of_a_bar_that_is_away() {
+        let (ctx, mut st) = screen(1920.0, 1080.0);
+        let size = (360.0, 90.0);
+        for (edge, distance) in Edge::ALL.iter().flat_map(|e| [(*e, 0.0), (*e, 16.0), (*e, 24.0)]) {
+            (st.cfg.bar.edge, st.cfg.bar.distance) = (edge, distance);
+            for c in [Corner::TopLeft, Corner::TopRight, Corner::BottomLeft, Corner::BottomRight] {
+                let away = corner(&st, ctx, c, size, false, None);
+                let x = if matches!(c, Corner::TopLeft | Corner::BottomLeft) { distance } else { ctx.w - size.0 - distance };
+                let y = if matches!(c, Corner::TopLeft | Corner::TopRight) { distance } else { ctx.h - size.1 - distance };
+                assert_eq!(away, rect(x, y, size.0, size.1), "{edge:?} {c:?}");
+                // A pill that came out alone only matters where it is in the way.
+                let pill = |at| edge.place((ctx.w, ctx.h), Seat { at, len: 100.0, off: st.cfg.bar.distance, deep: bar::PILL_H });
+                let middle = pill((edge.turn((ctx.w, ctx.h)).0 - 100.0) / 2.0);
+                assert_eq!(corner(&st, ctx, c, size, false, Some(middle)), away, "{edge:?} {c:?}");
+                let there = pill(edge.turn(away.center_point()).0 - 50.0);
+                assert!(apart(corner(&st, ctx, c, size, false, Some(there)), there), "{edge:?} {distance} {c:?}");
             }
         }
     }
@@ -745,8 +818,25 @@ mod tests {
                 let pill = seat(v.iter().find(|i| i.0 == Island::Pill).unwrap().1);
                 let last = edge.turn((ctx.w, ctx.h)).0 - seat(v[v.len() - 1].1).end();
                 assert_eq!((pill.off, seat(v[0].1).at, last), (distance, distance, distance), "{edge:?}");
-                assert_eq!(strip(&st) - pill.far(), 4.0, "the windows end just above it");
+                assert_eq!(strip(&st) - pill.far(), if distance == 0.0 { 0.0 } else { 4.0 }, "the windows end just above it");
+                assert!(sink(&st) >= 0.0, "it never leaves the edge");
             }
+        }
+    }
+    #[test]
+    fn the_strip_never_pushes_islands_away_from_the_edge() {
+        let (_, mut st) = screen(1920.0, 1080.0);
+        for d in 0..=4 {
+            st.cfg.bar.distance = d as f32;
+            assert_eq!(sink(&st), 0.0, "distance = {d}");
+        }
+        st.cfg.bar.distance = 8.0;
+        assert_eq!(sink(&st), 2.0);
+        st.cfg.bar.distance = Bar::DISTANCE_MAX;
+        assert_eq!(sink(&st), 10.0);
+        for d in 0..=Bar::DISTANCE_MAX as u32 {
+            st.cfg.bar.distance = d as f32;
+            assert!(sink(&st) >= 0.0 && sink(&st) <= st.cfg.bar.distance, "distance = {d}");
         }
     }
 }

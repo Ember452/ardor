@@ -23,6 +23,8 @@ pub const PILL_H: f32 = 46.0;
 const KEYBOARD_PAD: f32 = 20.0;
 const KEYBOARD_NAME: f32 = 320.0;
 pub const SLOT: f32 = 42.0;
+/// How far the highlight of Start can rise before its island cuts it off.
+pub const START_ROOM: f32 = 3.0;
 /// The sprite of the mark, among those of the apps, and the picture for it among the chosen ones.
 pub const START: &str = "start:";
 pub const BIN: &str = "shell:RecycleBinFolder";
@@ -43,17 +45,37 @@ struct Flow<'u, 'a, 'p> {
     x: f32,
     h: f32,
     down: bool,
+    #[cfg(test)]
+    drawn: Vec<Rect>,
 }
-impl<'a, 'p> Flow<'_, 'a, 'p> {
+impl<'u, 'a, 'p> Flow<'u, 'a, 'p> {
     /// An island that runs down is as wide as others are high, so texts have a line each.
-    fn new<'u>(ui: Option<&'u mut Ui<'a, 'p>>, sh: &'u Shared, st: &State, ctx: Ctx, i: Island) -> Flow<'u, 'a, 'p> {
+    fn new(ui: Option<&'u mut Ui<'a, 'p>>, sh: &'u Shared, st: &State, ctx: Ctx, i: Island) -> Flow<'u, 'a, 'p> {
         let down = st.cfg.bar.edge.upright() && (i != Island::Pill || !st.pill_lies(ctx.monitor));
         let h = match i {
-            Island::Pill if down => PILL_H,
+            Island::Pill if down => {
+                if dot_at_rest(st, &st.pill(ctx.monitor)) {
+                    H
+                } else {
+                    PILL_H
+                }
+            }
             Island::Pill => pill_height(st, ctx.monitor),
             _ => H,
         };
-        Flow { ui, sh, c: st.pal, x: 0.0, h, down }
+        Flow { ui, ..Flow::plain(sh, st.pal, h, down) }
+    }
+    fn plain(sh: &'u Shared, c: Palette, h: f32, down: bool) -> Flow<'u, 'a, 'p> {
+        Flow {
+            ui: None,
+            sh,
+            c,
+            x: 0.0,
+            h,
+            down,
+            #[cfg(test)]
+            drawn: vec![],
+        }
     }
     fn size(&self) -> (f32, f32) {
         if self.down {
@@ -72,6 +94,8 @@ impl<'a, 'p> Flow<'_, 'a, 'p> {
     }
     fn add(&mut self, w: f32, f: impl FnOnce(&mut Ui<'a, 'p>, Rect)) {
         let r = if self.down { rect(0.0, self.x, self.h, w) } else { rect(self.x, 0.0, w, self.h) };
+        #[cfg(test)]
+        self.drawn.push(r);
         if let Some(ui) = &mut self.ui {
             f(ui, r);
         }
@@ -115,21 +139,28 @@ pub fn size(st: &State, sh: &Shared, ctx: Ctx, i: Island) -> (f32, f32) {
     island(&mut f, st, ctx, i);
     f.size()
 }
+/// Whether the pill is resting as a single dot, so it aligns with the other islands.
+fn dot_at_rest(st: &State, what: &Pill) -> bool {
+    *what == Pill::Idle && st.cfg.pill.at_rest == AtRest::Dot
+}
 /// How much of an upright bar the pill keeps, whatever it says and however large it is for that.
 pub fn pill_slot(st: &State, sh: &Shared) -> f32 {
-    let mut f = Flow { ui: None, sh, c: st.pal, x: 0.0, h: PILL_H, down: true };
-    brief(&mut f, st, st.pill_rest());
+    let what = st.pill_rest();
+    let h = if dot_at_rest(st, &what) { H } else { PILL_H };
+    let mut f = Flow::plain(sh, st.pal, h, true);
+    brief(&mut f, st, what);
     f.x.ceil()
 }
 /// How wide the pill is when it lies, also while it does not.
 pub fn pill_width(st: &State, sh: &Shared, ctx: Ctx) -> f32 {
-    let mut f = Flow { ui: None, sh, c: st.pal, x: 0.0, h: PILL_H, down: false };
+    let mut f = Flow::plain(sh, st.pal, pill_height(st, ctx.monitor), false);
     pill(&mut f, st, ctx);
     f.x.ceil()
 }
 pub fn pill_height(st: &State, monitor: isize) -> f32 {
     match st.pill(monitor) {
         Pill::Toast => 62.0,
+        what if dot_at_rest(st, &what) => H,
         _ => PILL_H,
     }
 }
@@ -173,14 +204,21 @@ pub fn draw(ui: &mut Ui, i: Island) {
 /// The meters, which need no new picture while what they say stays the same.
 pub fn meters(st: &State) -> [(u32, String); 5] {
     use super::topic::*;
-    [(MEMORY, Island::Memory), (CPU, Island::Cpu), (GPU, Island::Gpu), (DISKS, Island::Disk), (TRAFFIC, Island::Network)].map(|(t, i)| (t, detail(st, i, 0)))
+    [(MEMORY, Island::Memory), (CPU, Island::Cpu), (GPU, Island::Gpu), (DISKS, Island::Disk), (TRAFFIC, Island::Network)].map(|(t, i)| {
+        // Each screen may have a card of its own, so all of them count.
+        let says = match i {
+            Island::Gpu => cards_on_bars(st).map(|g| card_says(st, shows(st, Some(g)))).collect::<Vec<_>>().join(" "),
+            _ => detail(st, i, 0),
+        };
+        (t, says)
+    })
 }
 /// Those with a curve. It moves on even then.
 pub fn curves(st: &State) -> u32 {
     use super::topic::*;
     match st.cfg.bar.meters {
         _ if st.cfg.bar.edge.upright() => 0,
-        Meters::Full if gpu(st).1 == GpuShows::Load => CPU | GPU,
+        Meters::Full if cards_on_bars(st).any(|g| shows(st, Some(g)).1 == GpuShows::Load) => CPU | GPU,
         Meters::Full => CPU,
         _ => 0,
     }
@@ -194,8 +232,10 @@ fn disk(st: &State) -> Option<Disk> {
     Some(all.fold(one, |a, d| Disk { letter: ALL, free: a.free + d.free, total: a.total + d.total, busy: a.busy.max(d.busy), ..a }))
 }
 /// The graphics card, and what there is to tell about it. Not every one knows its temperature.
-fn gpu(st: &State) -> (Option<&Gpu>, GpuShows) {
-    let g = st.stats.gpus.first();
+fn gpu(st: &State, monitor: isize) -> (Option<&Gpu>, GpuShows) {
+    shows(st, st.card_on(monitor))
+}
+fn shows<'a>(st: &State, g: Option<&'a Gpu>) -> (Option<&'a Gpu>, GpuShows) {
     (g, if g.is_some_and(|g| g.celsius.is_none()) && st.cfg.bar.gpu == GpuShows::Temperature { GpuShows::Load } else { st.cfg.bar.gpu })
 }
 /// The downloaded file the pill tells about, in the list of what was copied.
@@ -204,18 +244,26 @@ pub fn offered(st: &State) -> Option<u64> {
     st.stash.items.iter().find(|i| matches!(&i.kind, StashKind::Files(f) if f[..] == [p.clone()])).map(|i| i.id)
 }
 
+fn card_says(st: &State, card: (Option<&Gpu>, GpuShows)) -> String {
+    match card {
+        (None, _) => String::new(),
+        (Some(g), GpuShows::Load) => percent(g.load),
+        (Some(g), GpuShows::Memory) => percent(part(g.used, g.total)) + comma() + &bytes(g.used),
+        (Some(g), GpuShows::Temperature) => g.celsius.map(|t| temperature(st, t)).unwrap_or_default(),
+    }
+}
+/// The cards some island can be about: the first, and those with a screen.
+fn cards_on_bars(st: &State) -> impl Iterator<Item = &Gpu> {
+    st.stats.gpus.iter().enumerate().filter(|(i, g)| *i == 0 || !g.screens.is_empty()).map(|c| c.1)
+}
+
 /// What an island says, in words.
 fn detail(st: &State, i: Island, monitor: isize) -> String {
     let s = &st.stats;
     match i {
         Island::Memory if s.mem_total > 0 => percent(part(s.mem_used, s.mem_total)) + comma() + &bytes(s.mem_used),
         Island::Cpu => percent(s.cpu),
-        Island::Gpu => match gpu(st) {
-            (None, _) => String::new(),
-            (Some(g), GpuShows::Load) => percent(g.load),
-            (Some(g), GpuShows::Memory) => percent(part(g.used, g.total)) + comma() + &bytes(g.used),
-            (Some(g), GpuShows::Temperature) => g.celsius.map(|t| temperature(st, t)).unwrap_or_default(),
-        },
+        Island::Gpu => card_says(st, gpu(st, monitor)),
         Island::Disk => disk(st).map_or(String::new(), |d| {
             let which = if d.letter == ALL { String::new() } else { format!("{}: ", d.letter) };
             which
@@ -294,6 +342,15 @@ pub fn part(used: u64, total: u64) -> f32 {
 pub fn percent(v: f32) -> String {
     ardor_core::i18n::percent((v.clamp(0.0, 1.0) * 100.0).round() as u32)
 }
+/// The same with a digit after the point next to nothing and next to all, so that a little is not taken for none.
+pub fn fine(v: f32) -> String {
+    let p = v.clamp(0.0, 1.0) as f64 * 100.0;
+    if p > 0.0 && p < 1.0 || p > 99.0 && p < 100.0 {
+        ardor_core::i18n::percent(tenths(p.clamp(0.1, 99.9)))
+    } else {
+        percent(v)
+    }
+}
 pub fn load_color(c: &Palette, v: f32) -> Color {
     if v > 0.92 {
         c.bad
@@ -320,7 +377,7 @@ pub fn words(ai: &Ai) -> &'static str {
 }
 /// How far a limit is used, in words.
 pub fn limit(ai: &Ai, used: f32) -> String {
-    words(ai).replace("{}", &percent(ai.shown(used / 100.0)))
+    words(ai).replace("{}", &fine(ai.shown(used / 100.0)))
 }
 /// Bytes in a second, told in bits if that is what is wanted.
 pub fn speed(bar: &Bar, v: f64) -> String {
@@ -666,8 +723,10 @@ fn island(f: &mut Flow, st: &State, ctx: Ctx, i: Island) {
             if let Some(l) = st.keyboard.layout() {
                 chunk(f, tr("Keyboard language"), l.name.clone(), Some(l.name.clone()), Act::Open(What::Menu(Menu::Keyboard)), &mut |f| {
                     // As wide as the widest of them, so that the clock stays where it is.
-                    let widest = st.keyboard.layouts.iter().map(|l| l.short.as_str()).max_by(|a, b| f.wide(a, 12.5, 600).total_cmp(&f.wide(b, 12.5, 600)));
-                    f.sized(st.keyboard.sign.unwrap_or(&l.short), widest.unwrap_or(""), 12.5, 600, c.dim);
+                    let sign = st.keyboard.sign.unwrap_or(&l.short);
+                    let widest = st.keyboard.layouts.iter().map(|l| l.short.as_str()).max_by(|a, b| f.wide(a, 12.5, 600).total_cmp(&f.wide(b, 12.5, 600))).unwrap_or("");
+                    let w = f.wide(sign, 12.5, 600).max(f.wide(widest, 12.5, 600)).ceil() + 1.0;
+                    f.add(w, |ui, r| ui.center(sign, r, 12.5, 600, c.dim));
                 });
             }
             let rings = if st.cfg.status.devices { rings(&st.net.devices) } else { vec![] };
@@ -769,7 +828,7 @@ fn island(f: &mut Flow, st: &State, ctx: Ctx, i: Island) {
     match i {
         Island::Memory => filled(f, form, g::MEMORY, st.stats.mem_used, st.stats.mem_total),
         Island::Cpu => busy(f, form, g::CPU, Some(st.stats.cpu), &st.cpu),
-        Island::Gpu => match gpu(st) {
+        Island::Gpu => match gpu(st, ctx.monitor) {
             (Some(g), GpuShows::Memory) => filled(f, form, CARD, g.used, g.total),
             (Some(Gpu { celsius: Some(t), .. }), GpuShows::Temperature) => {
                 if form != Meters::Number {
@@ -870,6 +929,7 @@ fn island(f: &mut Flow, st: &State, ctx: Ctx, i: Island) {
                 let ringed = !windows.is_empty();
                 match i {
                     0 if quiet && ringed => f.x = edge,
+                    0 if !f.down && !ringed => f.x = 12.0,
                     0 => f.gap(if f.down { 3.0 } else { 0.0 }),
                     _ => f.gap(if quiet && ringed { 8.0 } else { 12.0 }),
                 }
@@ -891,7 +951,7 @@ fn island(f: &mut Flow, st: &State, ctx: Ctx, i: Island) {
                 for (i, w) in windows.iter().enumerate() {
                     f.step(if i > 0 { 6.0 } else { 0.0 });
                     // A limit changes every few minutes, not all the time like a load, so no room is kept for more digits.
-                    f.sized(&percent(cfg.shown(w.used / 100.0)), "", 13.0, 600, if i > 0 { c.dim } else { c.text });
+                    f.sized(&fine(cfg.shown(w.used / 100.0)), "", 13.0, 600, if i > 0 { c.dim } else { c.text });
                 }
                 if let Some(b) = p.balance.as_ref().filter(|_| !ringed) {
                     f.text(&b.text(), 13.0, 600, if b.amount > 0.0 { c.text } else { c.bad });
@@ -899,6 +959,10 @@ fn island(f: &mut Flow, st: &State, ctx: Ctx, i: Island) {
             }
             if quiet && all.last().is_some_and(|x| !x.1.is_empty()) {
                 f.x += edge;
+                return;
+            }
+            if !f.down && !all.is_empty() && all.iter().all(|x| x.1.is_empty()) {
+                f.gap(12.0);
                 return;
             }
         }
@@ -988,6 +1052,29 @@ fn place(r: Rect, icon: f32, edge: Edge) -> Rect {
     let (x, y) = edge.inward(1.0);
     rect(r.cx() - icon / 2.0 + x, r.cy() - icon / 2.0 + y, icon, icon)
 }
+/// How long a dot is, and the gap between dots, in the Dots marks.
+const DOT: f32 = 4.0;
+const DOT_GAP: f32 = 3.0;
+
+/// The spans of the marks under an icon, from the middle out: where each begins, relative to the
+/// middle of the icon, and how long it is. Neither kind counts past three windows. Dots are dots —
+/// one per window, never joined — while Lines keeps one line that grows with the windows.
+fn mark_spans(marks: Marks, windows: usize, icon_w: f32) -> Vec<(f32, f32)> {
+    let n = windows.min(3);
+    match marks {
+        Marks::Lines => {
+            let w = icon_w * (0.5 + 0.25 * (n.saturating_sub(1) as f32));
+            vec![(-w / 2.0, w)]
+        }
+        Marks::Dots => {
+            let total = n as f32 * DOT + (n.saturating_sub(1) as f32) * DOT_GAP;
+            (0..n).map(|i| (-total / 2.0 + i as f32 * (DOT + DOT_GAP), DOT)).collect()
+        }
+        // Off shows a mark only for attention, and that one is the full line.
+        Marks::None => vec![(-icon_w / 2.0, icon_w)],
+    }
+}
+
 /// The place of a mark that begins there along the bar. Icons grow away from the edge of the screen, so it is on the side
 /// of the edge.
 fn mark(r: Rect, edge: Edge, from: f32, len: f32) -> Rect {
@@ -1065,7 +1152,13 @@ fn apps(f: &mut Flow, st: &State, ctx: Ctx) {
                 ui.p.fill(line, 0.5, c.track);
             }
             if title > 0.0 {
-                ui.text(&name, rect(r.right() - 2.0, r.y, title - 6.0, r.h), 12.5, if on { 600 } else { 400 }, if on { c.text } else { c.dim });
+                ui.out.sprites.push(Sprite {
+                    key: format!("title:{key}"),
+                    r: rect(r.right() - 2.0, r.y, title - 6.0, r.h),
+                    draw: Drawn::Label(name.clone(), if on { 600 } else { 400 }, if on { c.text } else { c.dim }),
+                    badge: None,
+                    magnify: false,
+                });
             }
             let alert = st.alert(t);
             let open = if t.windows.is_empty() || key != t.id { String::new() } else { comma().to_string() + &plural(t.windows.len() as u64, "window", "windows") };
@@ -1084,7 +1177,8 @@ fn apps(f: &mut Flow, st: &State, ctx: Ctx) {
                 _ => String::new(),
             };
             let icon = place(r, icon, edge);
-            let draw = match st.app_icon(&t.id) {
+            // A pin that stands for more than a program, as one of the consoles, shows the icon of its shortcut.
+            let draw = match st.app_icon(st.task_icon(t)) {
                 Some(b) => Drawn::Icon(b, 1.0),
                 None => Drawn::Letter(name),
             };
@@ -1107,13 +1201,6 @@ fn apps(f: &mut Flow, st: &State, ctx: Ctx) {
                 line(format!("dot:{key}"), (icon.w * p.percent as f32 / 100.0).max(4.0), col);
                 line(format!("line:{key}"), icon.w, c.faint.alpha(c.faint.a * 0.6));
             } else if !t.windows.is_empty() && (alert || st.cfg.bar.marks != Marks::None) {
-                let lines = st.cfg.bar.marks == Marks::Lines;
-                let w = match t.windows.len() {
-                    _ if lines => icon.w * if on || alert { 1.0 } else { 0.6 },
-                    _ if on || alert => 16.0,
-                    1 => 4.0,
-                    _ => 9.0,
-                };
                 let col = if alert {
                     c.warn
                 } else if on {
@@ -1121,7 +1208,11 @@ fn apps(f: &mut Flow, st: &State, ctx: Ctx) {
                 } else {
                     c.faint
                 };
-                ui.out.sprites.push(Sprite { key: format!("dot:{key}"), r: mark(r, edge, edge.turn(r.center_point()).0 - w / 2.0, w), draw: Drawn::Dot(col), badge: None, magnify: false });
+                let middle = edge.turn(r.center_point()).0;
+                for (i, (from, len)) in mark_spans(st.cfg.bar.marks, t.windows.len(), icon.w).into_iter().enumerate() {
+                    let key = if i == 0 { format!("dot:{key}") } else { format!("dot:{key}#{i}") };
+                    ui.out.sprites.push(Sprite { key, r: mark(r, edge, middle + from, len), draw: Drawn::Dot(col), badge: None, magnify: false });
+                }
             }
         });
     }
@@ -1187,9 +1278,10 @@ pub fn shot_place(st: &State) -> Option<Rect> {
     Some(rect(SHOT_GAP, (PILL_H - SHOT_H) / 2.0, w, SHOT_H))
 }
 
-/// How wide a key of the music is, and what is before the title.
+/// How wide a key of the music is, what is before the title, and the least of a title beside the keys.
 const KEY: f32 = 30.0;
 const COVER: f32 = 48.0;
+const TITLE: f32 = 40.0;
 
 fn song(ui: &mut Ui, st: &State, t: &ardor_platform::media::Track, r: Rect) {
     let c = ui.c;
@@ -1234,7 +1326,7 @@ fn sung(ui: &mut Ui, st: &State, t: &ardor_platform::media::Track, r: Rect) {
 fn pill(f: &mut Flow, st: &State, ctx: Ctx) {
     let now = st.pill(ctx.monitor);
     let wide = if matches!(now, Pill::Volume | Pill::Light | Pill::Hint) {
-        let mut below = Flow { ui: None, sh: f.sh, c: f.c, x: 0.0, h: f.h, down: false };
+        let mut below = Flow::plain(f.sh, f.c, f.h, false);
         says(&mut below, st, ctx, st.pill_below(ctx.monitor), 0.0);
         below.x.ceil()
     } else {
@@ -1248,8 +1340,8 @@ fn says(f: &mut Flow, st: &State, ctx: Ctx, what: Pill, wide: f32) {
     let c = f.c;
     match what {
         Pill::Idle => match (st.cfg.pill.at_rest, &st.weather) {
-            // As round as it gets.
-            (AtRest::Dot, _) => f.add(PILL_H, |ui, r| ui.p.circle(r.cx(), r.cy(), 3.5, c.accent)),
+            // As round as it gets, and the same height as the islands beside it.
+            (AtRest::Dot, _) => f.add(H, |ui, r| ui.p.circle(r.cx(), r.cy(), 3.5, c.accent)),
             (AtRest::Weather, Some(w)) => {
                 f.gap(16.0);
                 f.text(sky_glyph(w.sky, w.day), 16.0, 400, c.text);
@@ -1329,32 +1421,30 @@ fn says(f: &mut Flow, st: &State, ctx: Ctx, what: Pill, wide: f32) {
                 f.gap(16.0);
                 return;
             };
-            // The keys take the place of the wave, and what else they need from the title. If too little is left of that, all of it.
-            let room = keys.width - COVER;
-            let left = room - 3.0 * KEY - 14.0;
-            let step = if left >= 84.0 {
-                f.add(left, |ui, r| song(ui, st, t, r));
-                f.gap(6.0);
-                KEY
-            } else {
-                let step = ((room - 8.0) / 3.0).clamp(KEY, KEY + 10.0);
-                f.gap(((room - 8.0 - 3.0 * step) / 2.0).max(0.0));
-                step
-            };
+            // The keys take the place of the wave, and what else they need from the title. They end at the same place with every
+            // song, so that nobody has to look for them. A title with too little room for it is left out.
+            // A video on its own leads nowhere, so there is only one key.
+            let count = if t.can_prev || t.can_next { 3.0 } else { 1.0 };
+            let left = (keys.width - COVER - count * KEY - 14.0).max(0.0);
+            f.add(left, |ui, r| {
+                if left >= TITLE {
+                    song(ui, st, t, r);
+                }
+            });
+            f.gap(6.0);
             let play = if t.playing { (g::PAUSE, tr("Pause")) } else { (g::PLAY, tr("Play")) };
             let mut all = [(t.can_prev, g::PREV, tr("Previous"), Cmd::Prev), (true, play.0, play.1, Cmd::Toggle), (t.can_next, g::NEXT, tr("Next"), Cmd::Next)];
             if st.rtl {
                 // A song runs from left to right in every language.
                 all.reverse();
             }
-            for (can, glyph, label, cmd) in all {
-                f.add(step, |ui, r| {
+            for (can, glyph, label, cmd) in all.into_iter().filter(|k| count > 1.0 || k.0) {
+                f.add(KEY, |ui, r| {
                     let r = r.center(30.0, 30.0);
                     if can {
                         ui.icon_button(r, glyph, label, Act::Media(cmd));
                     } else {
-                        // It keeps its place, so that the others keep theirs.
-                        ui.p.icon(glyph, r, 15.0, c.faint);
+                        // Not there, but its place is, so that the others keep theirs.
                         ui.spot(r, label, 0.0, Act::None).glow = None;
                     }
                 });
@@ -1547,7 +1637,7 @@ fn brief(f: &mut Flow, st: &State, what: Pill) {
                 f.text(&st.day_number(day), 17.0, 600, c.text);
                 f.gap(9.0);
             }
-            _ => f.add(PILL_H, |ui, r| ui.p.circle(r.cx(), r.cy(), 3.5, c.accent)),
+            _ => f.add(f.h, |ui, r| ui.p.circle(r.cx(), r.cy(), 3.5, c.accent)),
         },
         Pill::Agents => {
             let list = st.busy_agents();
@@ -1959,6 +2049,25 @@ mod tests {
     }
 
     #[test]
+    fn the_keys_of_the_music_end_at_the_same_place_with_every_song() {
+        use super::*;
+        use crate::ui::tests::{screen, state, Easel};
+        let (easel, ctx) = (Easel::new(), screen(1080.0));
+        let sh = ardor_compose::Gfx::fonts().unwrap();
+        let mut st = state();
+        for title in ["Lights", "Northern Lights", "Lights over the Harbour", "Northern Lights over the Old Harbour"] {
+            st.track = Some(ardor_platform::media::Track { title: title.into(), ..crate::state::tests::track("player", true) });
+            st.keys = None;
+            let width = pill_width(&st, &sh, ctx);
+            st.keys = Some(Keys { monitor: 0, width, hold: false });
+            assert_eq!(pill_width(&st, &sh, ctx), width, "{title}");
+            let out = easel.draw(&st, ctx, (width, PILL_H), |ui| draw(ui, Island::Pill));
+            let keys: Vec<f32> = out.spots.iter().filter(|s| matches!(s.act, Act::Media(_))).map(|s| width - s.r.right()).collect();
+            assert_eq!(keys, [68.0, 38.0, 8.0], "{title}");
+        }
+    }
+
+    #[test]
     fn a_magnified_icon_leaves_its_dot_free() {
         use super::*;
         use ardor_core::config::Bar;
@@ -2020,9 +2129,87 @@ mod tests {
         assert_eq!(look(8, false, false, true), (g::SAVER[1], c.bad), "nearly empty counts for more");
     }
     #[test]
+    fn app_titles_move_as_keyed_label_sprites() {
+        use super::*;
+        let easel = crate::ui::tests::Easel::new();
+        let mut st = State::new(Default::default(), plain());
+        st.cfg.bar.titles = true;
+        st.cfg.bar.several = Several::Apart;
+        st.active = 1;
+        st.wins = vec![
+            ardor_platform::wins::Win { hwnd: 1, title: "Alpha".into(), aumid: String::new(), exe: String::new(), pid: 1, minimized: false, monitor: 0, topmost: false },
+            ardor_platform::wins::Win { hwnd: 2, title: "Beta".into(), aumid: String::new(), exe: String::new(), pid: 2, minimized: false, monitor: 0, topmost: false },
+        ];
+        st.tasks = vec![ardor_core::tasks::Task { id: "a".into(), windows: vec![1], ..Default::default() }, ardor_core::tasks::Task { id: "b".into(), windows: vec![2], ..Default::default() }];
+        let ctx = Ctx { apps: 2, monitor: 0, w: 1920.0, h: 1080.0 };
+        let sh = ardor_compose::Gfx::fonts().unwrap();
+        let (w, h) = size(&st, &sh, ctx, Island::Apps);
+        let out = easel.draw(&st, ctx, (w, h), |ui| draw(ui, Island::Apps));
+        for (id, hwnd, title) in [("a", 1, "Alpha"), ("b", 2, "Beta")] {
+            let key = st.icon_of(id, hwnd);
+            assert!(out.sprites.iter().any(|s| s.key == key), "missing icon sprite for {title}");
+            assert!(out.sprites.iter().any(|s| s.key == format!("title:{key}") && !s.magnify && matches!(&s.draw, Drawn::Label(t, _, _) if t == title)), "missing label sprite for {title}");
+        }
+    }
+    #[test]
     fn codes_are_split_in_half() {
         assert_eq!(super::spaced("482913"), "482 913");
         assert_eq!(super::spaced("1234"), "1234");
         assert_eq!(super::spaced("AB-12-CD"), "AB-12-CD");
+    }
+
+    #[test]
+    fn marks_count_the_windows_up_to_three() {
+        use super::*;
+        let icon = 26.0;
+        // Dots: one separate dot per window, centred under the icon, never past three.
+        assert_eq!(mark_spans(Marks::Dots, 1, icon), [(-2.0, DOT)]);
+        assert_eq!(mark_spans(Marks::Dots, 2, icon), [(-5.5, DOT), (1.5, DOT)]);
+        assert_eq!(mark_spans(Marks::Dots, 7, icon), [(-9.0, DOT), (-2.0, DOT), (5.0, DOT)]);
+        for n in 0..=9 {
+            let spans = mark_spans(Marks::Dots, n, icon);
+            assert_eq!(spans.len(), n.min(3), "{n} windows");
+            let (first, last) = (spans.first().map(|s| s.0), spans.last().map(|s| s.0 + s.1));
+            if let (Some(a), Some(b)) = (first, last) {
+                assert!((a + b).abs() < 0.01, "{n} windows are centred: {spans:?}");
+                assert!(b - a <= icon, "{n} windows fit under the icon: {spans:?}");
+            }
+            assert!(spans.windows(2).all(|w| w[0].0 + w[0].1 <= w[1].0), "{n} windows do not run together: {spans:?}");
+        }
+        // Lines: one line that grows with the windows, to the icon's width at three.
+        assert_eq!(mark_spans(Marks::Lines, 1, icon), [(-6.5, 13.0)]);
+        assert_eq!(mark_spans(Marks::Lines, 2, icon), [(-9.75, 19.5)]);
+        assert_eq!(mark_spans(Marks::Lines, 3, icon), [(-13.0, 26.0)]);
+        assert_eq!(mark_spans(Marks::Lines, 9, icon), mark_spans(Marks::Lines, 3, icon));
+        // Off: the mark a call for attention gets is still the full line, whatever the count.
+        assert_eq!(mark_spans(Marks::None, 1, icon), [(-13.0, 26.0)]);
+        assert_eq!(mark_spans(Marks::None, 5, icon), [(-13.0, 26.0)]);
+    }
+    #[test]
+    fn a_balance_only_ai_pill_is_padded_evenly() {
+        use super::*;
+        let sh = ardor_compose::Gfx::fonts().unwrap();
+        let ctx = Ctx { apps: 0, monitor: 0, w: 1920.0, h: 1080.0 };
+        let mut st = State::new(Default::default(), plain());
+        let pad = |st: &State| {
+            let mut f = Flow::new(None, &sh, st, ctx, Island::Ai);
+            island(&mut f, st, ctx, Island::Ai);
+            let w = f.size().0;
+            let x_min = f.drawn.iter().map(|r| r.x).fold(f32::INFINITY, f32::min);
+            let x_max = f.drawn.iter().map(|r| r.right()).fold(0.0_f32, f32::max);
+            (x_min, w - x_max)
+        };
+        st.accounts = vec![Plan { id: "openrouter".into(), name: "OpenRouter".into(), maker: "OpenRouter".into(), balance: ardor_core::usage::Money::new(12.4, "USD"), ..Default::default() }];
+        for detail in Detail::ALL {
+            st.cfg.ai.detail = *detail;
+            assert_eq!(pad(&st), (12.0, 12.0), "{detail:?}");
+        }
+        st.accounts =
+            vec![Plan { id: "claude".into(), name: "Claude".into(), maker: "Claude".into(), windows: vec![Window { used: 42.0, length: 5 * 3600, ..Default::default() }], ..Default::default() }];
+        st.cfg.ai.detail = Detail::Rings;
+        let edge = (H - 23.5) / 2.0;
+        assert_eq!(pad(&st), (edge, edge));
+        st.cfg.ai.detail = Detail::Numbers;
+        assert_eq!(pad(&st), (10.0, 14.0));
     }
 }

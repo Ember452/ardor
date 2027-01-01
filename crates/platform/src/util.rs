@@ -4,8 +4,9 @@ use std::collections::HashMap;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::OnceLock;
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::sync::mpsc::{sync_channel, SyncSender};
+use std::sync::{Arc, Condvar, Mutex, OnceLock};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use windows::core::*;
 use windows::Win32::Devices::Display::*;
 use windows::Win32::Foundation::*;
@@ -312,6 +313,16 @@ pub fn system_look() -> SystemLook {
     }
 }
 
+/// Whether Windows smooths text with the colours of the pixels, not in greys.
+pub fn cleartype() -> bool {
+    unsafe {
+        let (mut on, mut kind) = (BOOL(0), 0u32);
+        let _ = SystemParametersInfoW(SPI_GETFONTSMOOTHING, 0, Some(&mut on as *mut _ as _), Default::default());
+        let _ = SystemParametersInfoW(SPI_GETFONTSMOOTHINGTYPE, 0, Some(&mut kind as *mut _ as _), Default::default());
+        on.as_bool() && kind == FE_FONTSMOOTHINGCLEARTYPE
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct Monitor {
     pub id: isize,
@@ -422,6 +433,12 @@ pub fn open(target: &str) -> bool {
 }
 pub fn run(target: &str, args: &str, admin: bool) -> bool {
     let dir = std::path::Path::new(target).parent().filter(|p| p.is_dir()).map(|p| p.to_string_lossy().into_owned()).unwrap_or_default();
+    // An elevated Ardor hands its rights to anything it opens; a plain program keeps the
+    // desktop's. Anything that is not a program file keeps the shell's own way of opening it.
+    let exe = plain_program(target);
+    if !admin && exe.is_some() && elevated() && run_plain(exe.as_ref().unwrap(), args, &dir) {
+        return true;
+    }
     unsafe {
         // Asked without a window of ours in front, Windows takes it for something in the background, and its question
         // waits minimized on the taskbar that is out of sight.
@@ -430,6 +447,118 @@ pub fn run(target: &str, args: &str, admin: bool) -> bool {
         r.0 as isize > 32
     }
 }
+/// The file to start plainly, when `target` is a program: itself, or, named bare, the one of
+/// Windows with that name.
+fn plain_program(target: &str) -> Option<String> {
+    let exe = |p: &str| {
+        let p = Path::new(p);
+        p.is_file() && p.extension().is_some_and(|e| e.eq_ignore_ascii_case("exe"))
+    };
+    if exe(target) {
+        Some(target.to_string())
+    } else if !target.contains(['\\', '/']) {
+        let p = system(target);
+        exe(&p).then_some(p)
+    } else {
+        None
+    }
+}
+/// Whether this process runs as administrator. Unlike `wins::elevated`, unknown does not count:
+/// there a wrong yes only keeps the old launch behavior, while that one guards the clipboard.
+pub fn elevated() -> bool {
+    use windows::Win32::Security::*;
+    unsafe {
+        let mut t = HANDLE::default();
+        let mut e = TOKEN_ELEVATION::default();
+        let mut n = 0;
+        let ok = OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut t).is_ok()
+            && GetTokenInformation(t, TokenElevation, Some(&mut e as *mut _ as _), size_of::<TOKEN_ELEVATION>() as u32, &mut n).is_ok();
+        let _ = CloseHandle(t);
+        ok && e.TokenIsElevated != 0
+    }
+}
+
+/// Start a program with the rights of the desktop shell instead of ours. Only sound when we run
+/// higher than it does: an elevated Ardor must not hand its elevation to every program it opens.
+fn run_plain(target: &str, args: &str, dir: &str) -> bool {
+    use std::os::windows::ffi::OsStrExt;
+    use windows::Win32::Security::*;
+    unsafe {
+        let mut pid = 0;
+        GetWindowThreadProcessId(GetShellWindow(), Some(&mut pid));
+        let proc = OpenProcess(PROCESS_QUERY_INFORMATION, false, pid).ok().filter(|h| !h.is_invalid());
+        let Some(proc) = proc else { return false };
+        let mut tok = HANDLE::default();
+        let opened = OpenProcessToken(proc, TOKEN_DUPLICATE | TOKEN_QUERY | TOKEN_ASSIGN_PRIMARY | TOKEN_ADJUST_DEFAULT | TOKEN_ADJUST_SESSIONID, &mut tok).is_ok();
+        let _ = CloseHandle(proc);
+        if !opened {
+            return false;
+        }
+        let mut dup = HANDLE::default();
+        let access = TOKEN_DUPLICATE | TOKEN_ASSIGN_PRIMARY | TOKEN_QUERY | TOKEN_ADJUST_DEFAULT | TOKEN_ADJUST_SESSIONID;
+        if DuplicateTokenEx(tok, access, None, SecurityImpersonation, TokenPrimary, &mut dup).is_err() {
+            let _ = CloseHandle(tok);
+            return false;
+        }
+        let _ = CloseHandle(tok);
+        // Down to the shell's rights, whatever they may be today. The label and its SID share one
+        // allocation, the SID right behind the struct, as token buffers are laid out.
+        let mut sid = vec![0u32; 17]; // SECURITY_MAX_SID_SIZE bytes, word-aligned
+        let sid_src = PSID(sid.as_mut_ptr() as *mut _);
+        let mut sid_len = (sid.len() * 4) as u32;
+        if CreateWellKnownSid(WinMediumLabelSid, None, Some(sid_src), &mut sid_len).is_err() {
+            let _ = CloseHandle(dup);
+            return false;
+        }
+        let head = size_of::<TOKEN_MANDATORY_LABEL>();
+        let total = head + sid_len as usize;
+        let mut buf = vec![0usize; total.div_ceil(8)];
+        let base = buf.as_mut_ptr() as *mut u8;
+        // SE_GROUP_INTEGRITY_ENABLED, as an integrity label carries.
+        let label = TOKEN_MANDATORY_LABEL { Label: SID_AND_ATTRIBUTES { Sid: PSID(base.add(head) as *mut _), Attributes: 0x20 } };
+        std::ptr::write(base as *mut TOKEN_MANDATORY_LABEL, label);
+        std::ptr::copy_nonoverlapping(sid.as_ptr() as *const u8, base.add(head), sid_len as usize);
+        if SetTokenInformation(dup, TokenIntegrityLevel, base as *const _, total as u32).is_err() {
+            let _ = CloseHandle(dup);
+            return false;
+        }
+        let line = if args.is_empty() { format!("\"{target}\"") } else { format!("\"{target}\" {args}") };
+        let mut cmd: Vec<u16> = line.encode_utf16().chain([0]).collect();
+        let mut env: Vec<u16> = vec![];
+        for (k, v) in std::env::vars_os() {
+            env.extend(k.as_os_str().encode_wide());
+            env.push('=' as u16);
+            env.extend(v.as_os_str().encode_wide());
+            env.push(0);
+        }
+        env.push(0);
+        let cwd = HSTRING::from(dir);
+        let si = STARTUPINFOW { cb: size_of::<STARTUPINFOW>() as u32, ..Default::default() };
+        let mut pi = PROCESS_INFORMATION::default();
+        let at = if dir.is_empty() { PCWSTR::null() } else { PCWSTR(cwd.as_ptr()) };
+        let done = CreateProcessAsUserW(
+            Some(dup),
+            PCWSTR::null(),
+            Some(PWSTR(cmd.as_mut_ptr())),
+            None,
+            None,
+            false,
+            CREATE_UNICODE_ENVIRONMENT | CREATE_BREAKAWAY_FROM_JOB,
+            Some(env.as_ptr() as _),
+            at,
+            &si,
+            &mut pi,
+        )
+        .is_ok();
+        if done {
+            let _ = CloseHandle(pi.hProcess);
+            let _ = CloseHandle(pi.hThread);
+        }
+        let _ = CloseHandle(dup);
+        done
+    }
+}
+
 /// Open a file with the program that changes such files.
 pub fn edit(path: &str) -> bool {
     unsafe { ShellExecuteW(None, w!("edit"), &HSTRING::from(path), None, None, SW_SHOWNORMAL).0 as isize > 32 }
@@ -504,18 +633,43 @@ fn for_dialogs() {
 /// Bring a window to the front and give it the keyboard.
 pub fn foreground(w: HWND) {
     unsafe {
-        // Windows grants the right to do so to whoever sent the last input. While some games or Qt/layered apps
-        // hold focus or foreground lock, `SetForegroundWindow` can silently fail or fail to raise the target in
-        // Z-order; fall back to `SwitchToThisWindow` (the same path Windows Alt+Tab uses) and `BringWindowToTop`.
+        if !IsWindow(Some(w)).as_bool() {
+            return;
+        }
+        let raise = || {
+            let _ = BringWindowToTop(w);
+            let _ = SetWindowPos(w, Some(HWND_TOP), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW);
+        };
+        if GetForegroundWindow() == w {
+            raise();
+            return;
+        }
+        // Windows grants the right to do so to whoever sent the last input. While some games run it takes no input from
+        // programs; then only the way Alt+Tab goes is open.
         let nothing = [INPUT { r#type: INPUT_MOUSE, ..Default::default() }];
-        let _ = SendInput(&nothing, size_of::<INPUT>() as i32);
-        let ok = SetForegroundWindow(w).as_bool() && GetForegroundWindow() == w;
-        if !ok {
+        if SendInput(&nothing, size_of::<INPUT>() as i32) == 1 && SetForegroundWindow(w).as_bool() && GetForegroundWindow() == w {
+            raise();
+            return;
+        }
+        // Attach to the current foreground thread's input queue when Windows rejects a plain SetForegroundWindow
+        // (common when switching between desktop apps like WeChat and maximized Chromium/Electron windows).
+        let cur_tid = GetCurrentThreadId();
+        let fg = GetForegroundWindow();
+        let fg_tid = if !fg.is_invalid() { GetWindowThreadProcessId(fg, None) } else { 0 };
+        let target_tid = GetWindowThreadProcessId(w, None);
+        let att_fg = fg_tid != 0 && fg_tid != cur_tid && AttachThreadInput(cur_tid, fg_tid, true).as_bool();
+        let att_target = target_tid != 0 && target_tid != cur_tid && target_tid != fg_tid && AttachThreadInput(cur_tid, target_tid, true).as_bool();
+        raise();
+        let _ = SetForegroundWindow(w);
+        if att_target {
+            let _ = AttachThreadInput(cur_tid, target_tid, false);
+        }
+        if att_fg {
+            let _ = AttachThreadInput(cur_tid, fg_tid, false);
+        }
+        if GetForegroundWindow() != w && !SetForegroundWindow(w).as_bool() {
             SwitchToThisWindow(w, true);
-            if GetForegroundWindow() != w {
-                let _ = BringWindowToTop(w);
-                let _ = SetForegroundWindow(w);
-            }
+            raise();
         }
     }
 }
@@ -527,6 +681,51 @@ pub fn thread(name: &str, f: impl FnOnce() + Send + 'static) {
     });
     if let Err(e) = r {
         eprintln!("cannot start a thread: {e}");
+    }
+}
+
+/// Something that is mostly known at once, but can also take seconds. Another thread finds it out: who asks waits for it a
+/// moment, and then goes on with what it was before.
+pub struct Question<T> {
+    ask: SyncSender<()>,
+    last: Arc<(Mutex<Last<T>>, Condvar)>,
+    /// What is so while nobody knows better.
+    usual: T,
+    /// An older answer says nothing about now.
+    lasts: Duration,
+}
+struct Last<T> {
+    answer: T,
+    at: Instant,
+    /// The next one is on its way.
+    asked: bool,
+}
+impl<T: Copy + Send + 'static> Question<T> {
+    pub fn new(name: &str, usual: T, lasts: Duration, find: impl Fn() -> T + Send + 'static) -> Self {
+        let (ask, asked) = sync_channel(1);
+        let last = Arc::new((Mutex::new(Last { answer: usual, at: Instant::now(), asked: false }), Condvar::new()));
+        let to = last.clone();
+        thread(name, move || {
+            for () in asked {
+                let answer = find();
+                *to.0.lock().unwrap() = Last { answer, at: Instant::now(), asked: false };
+                to.1.notify_all();
+            }
+        });
+        Self { ask, last, usual, lasts }
+    }
+    pub fn ask(&self, patience: Duration) -> T {
+        let mut last = self.last.0.lock().unwrap();
+        // Once is enough to wait for the same answer.
+        if !last.asked {
+            if last.at.elapsed() >= self.lasts {
+                last.answer = self.usual;
+            }
+            last.asked = true;
+            let _ = self.ask.try_send(());
+            last = self.last.1.wait_timeout_while(last, patience, |l| l.asked).unwrap().0;
+        }
+        last.answer
     }
 }
 
@@ -718,19 +917,39 @@ pub mod session {
         let able = unsafe { GetPwrCapabilities(&mut c) } && c.SystemS4 && c.HiberFilePresent && c.HiberFileType != HIBERFILE_REDUCED;
         able && super::reg_u32(super::HKEY_LOCAL_MACHINE, MENU, "ShowHibernateOption") != Some(0)
     }
-    /// With `recovery`, Windows shows its recovery options before it starts again.
+    /// With `recovery`, Windows shows its recovery options before it starts again. Open apps that can be restarted come back if that is
+    /// switched on in the sign-in options of Windows, where it is off at first.
     pub fn restart(recovery: bool) {
+        const SIGN_IN: &str = r"SOFTWARE\Microsoft\Windows NT\CurrentVersion\Winlogon";
         let _ = allow();
-        let how = EWX_REBOOT | EWX_RESTARTAPPS;
+        let reopen = super::reg_u32(super::HKEY_CURRENT_USER, SIGN_IN, "RestartApps") == Some(1);
         unsafe {
-            let _ = ExitWindowsEx(if recovery { how | EWX_BOOTOPTIONS } else { how }, SHTDN_REASON_FLAG_PLANNED);
+            let _ = ExitWindowsEx(restart_flags(recovery, reopen), SHTDN_REASON_FLAG_PLANNED);
         }
+    }
+    fn restart_flags(recovery: bool, reopen: bool) -> EXIT_WINDOWS_FLAGS {
+        let mut how = EWX_REBOOT;
+        if recovery {
+            how |= EWX_BOOTOPTIONS;
+        }
+        if reopen {
+            how |= EWX_RESTARTAPPS;
+        }
+        how
     }
     pub fn shut_down() {
         let _ = allow();
         unsafe {
             let _ = ExitWindowsEx(EWX_POWEROFF | EWX_HYBRID_SHUTDOWN, SHTDN_REASON_FLAG_PLANNED);
         }
+    }
+
+    #[test]
+    fn a_restart_reopens_apps_only_if_wanted() {
+        assert_eq!(restart_flags(false, false), EWX_REBOOT);
+        assert_eq!(restart_flags(false, true), EWX_REBOOT | EWX_RESTARTAPPS);
+        assert_eq!(restart_flags(true, false), EWX_REBOOT | EWX_BOOTOPTIONS);
+        assert_eq!(restart_flags(true, true), EWX_REBOOT | EWX_BOOTOPTIONS | EWX_RESTARTAPPS);
     }
 }
 
@@ -746,6 +965,28 @@ pub fn give_back() {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_slow_answer_keeps_nobody_waiting() {
+        use std::time::Duration;
+        let (moment, long) = (Duration::from_millis(10), Duration::from_secs(60));
+        let question = |lasts| {
+            let (say, answers) = std::sync::mpsc::channel();
+            (say, super::Question::new("question", 0, lasts, move || answers.recv().unwrap_or(-1)))
+        };
+        let (say, q) = question(long);
+        assert_eq!(q.ask(moment), 0, "nothing is known yet");
+        // Nobody waits twice, however patient.
+        assert_eq!(q.ask(long), 0);
+        (1..=2).for_each(|n| say.send(n).unwrap());
+        // The first answer belongs to the question from before.
+        while q.ask(long) != 2 {
+            std::thread::yield_now();
+        }
+        assert_eq!(q.ask(moment), 2, "the last one counts until there is another");
+        let (say, q) = question(Duration::ZERO);
+        say.send(1).unwrap();
+        assert_eq!([q.ask(long), q.ask(moment)], [1, 0], "but not for ever");
+    }
     #[test]
     fn no_whole_drive_goes_to_the_recycle_bin() {
         assert!([r"C:\a.txt", r"D:\Old things\", r"\\server\share\a.txt"].iter().all(|f| super::can_go(f)));
@@ -768,6 +1009,20 @@ mod tests {
     fn knows_the_language_of_windows() {
         let name = super::ui_language();
         assert!(name.len() >= 2 && name.is_ascii(), "{name}");
+    }
+    #[test]
+    fn only_a_plain_program_is_started_plainly() {
+        assert_eq!(super::plain_program("cmd.exe"), Some(super::system("cmd.exe")), "bare, as Windows has it");
+        assert_eq!(super::plain_program("no-such-program-ardor.exe"), None);
+        let cmd = super::system("cmd.exe");
+        assert_eq!(super::plain_program(&cmd), Some(cmd.clone()));
+        assert_eq!(super::plain_program(&cmd.replace("cmd.exe", "cmd.com")), None, "not a program CreateProcessAsUser starts");
+        assert_eq!(super::plain_program("ms-settings:"), None);
+    }
+    #[test]
+    fn our_own_elevation_is_asked_strictly() {
+        let pid = std::process::id();
+        assert_eq!(super::elevated(), crate::wins::elevated(pid), "both ask the token, and here asking works");
     }
     #[test]
     fn programs_of_windows_are_where_they_should_be() {

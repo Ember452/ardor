@@ -25,7 +25,15 @@ const APPROVED: &str = r"Software\Microsoft\Windows\CurrentVersion\Explorer\Star
 const REMOVE: &str = r"Software\Microsoft\Windows\CurrentVersion\Uninstall\Ardor";
 
 fn exe() -> PathBuf {
-    std::env::current_exe().unwrap_or_default()
+    found(std::env::current_exe().unwrap_or_default(), std::process::id())
+}
+/// Where the program is that was started from there. Somebody may have moved or renamed it since. An update does so too, but
+/// puts the new one in its place.
+fn found(start: PathBuf, pid: u32) -> PathBuf {
+    if start.is_file() {
+        return start;
+    }
+    util::process_path(pid).map_or(start, PathBuf::from)
 }
 fn wrong(m: impl std::fmt::Display) -> Error {
     Error::new(E_FAIL, m.to_string())
@@ -114,10 +122,12 @@ pub fn install() -> Done {
         util::reg_set_u32(HKEY_CURRENT_USER, REMOVE, k, v)?;
     }
     if from != to {
-        // From now on Windows starts the installed copy, not the downloaded one.
-        if util::reg_text(HKEY_CURRENT_USER, RUN, APP).is_some() {
-            util::reg_set_text(HKEY_CURRENT_USER, RUN, APP, &format!("\"{path}\""))?;
-        }
+        // Installing is the moment to make Windows start this copy: an entry that only updates
+        // an existing one leaves a first install with no autostart at all. It names the copy that
+        // was just installed, not the program that installed it, and a switch-off in Task
+        // Manager goes with it. Whoever does not want it turns it off in the settings.
+        util::reg_delete(HKEY_CURRENT_USER, APPROVED, APP);
+        util::reg_set_text(HKEY_CURRENT_USER, RUN, APP, &format!("\"{path}\""))?;
         let spawn = |flags: u32| Command::new(&to).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).creation_flags(flags).spawn();
         let base = CREATE_NEW_PROCESS_GROUP.0 | DETACHED_PROCESS.0;
         spawn(base | CREATE_BREAKAWAY_FROM_JOB.0).or_else(|_| spawn(base)).map_err(wrong)?;
@@ -328,9 +338,28 @@ pub fn claude_line() {
 
 #[cfg(test)]
 mod tests {
-    use super::{copy, starts};
-    use std::path::Path;
+    use super::*;
 
+    #[test]
+    fn finds_a_program_that_was_moved_while_it_runs() {
+        let dir = std::env::temp_dir().join(format!("ardor-moved-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("Programs")).unwrap();
+        let (start, moved) = (dir.join("a.exe"), dir.join("Programs").join("b (1).exe"));
+        std::fs::copy(util::system("ping.exe"), &start).unwrap();
+        let mut running = Command::new(&start).args(["-n", "60", "127.0.0.1"]).stdout(Stdio::null()).creation_flags(CREATE_NO_WINDOW.0).spawn().unwrap();
+        let at_first = found(start.clone(), running.id());
+        std::fs::rename(&start, &moved).unwrap();
+        let later = found(start.clone(), running.id());
+        // An update puts another file there.
+        std::fs::write(&start, "new").unwrap();
+        let updated = found(start.clone(), running.id());
+        let _ = running.kill();
+        let _ = running.wait();
+        let same = later.canonicalize().ok() == moved.canonicalize().ok();
+        let _ = std::fs::remove_dir_all(dir);
+        assert_eq!((at_first, updated), (start.clone(), start));
+        assert!(same, "{later:?}");
+    }
     #[test]
     fn notices_that_the_copy_to_start_is_gone() {
         let here = std::env::current_exe().unwrap().display().to_string();

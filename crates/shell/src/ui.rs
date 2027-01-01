@@ -203,6 +203,8 @@ pub enum Drawn {
     /// Name to take a letter from while there is no icon.
     Letter(String),
     Dot(Color),
+    /// Text that glides together with its icon.
+    Label(String, u16, Color),
     /// The mark of Start.
     Mark,
     /// The same as four plain squares.
@@ -220,6 +222,7 @@ impl PartialEq for Drawn {
             (Drawn::Icon(a, x), Drawn::Icon(b, y)) => Rc::ptr_eq(a, b) && x == y,
             (Drawn::Letter(a), Drawn::Letter(b)) => a == b,
             (Drawn::Dot(a), Drawn::Dot(b)) => a == b,
+            (Drawn::Label(a, aw, ac), Drawn::Label(b, bw, bc)) => a == b && aw == bw && ac == bc,
             (Drawn::Mark, Drawn::Mark) | (Drawn::Squares, Drawn::Squares) => true,
             _ => false,
         }
@@ -559,16 +562,31 @@ impl<'a, 'p> Ui<'a, 'p> {
     }
     /// Who a notification is from: their picture with the app in the corner, or just the app.
     pub fn sender(&self, n: &ardor_platform::notify::Note, r: Rect) {
-        let app = if n.aumid.is_empty() { IconRef::Glyph(g::BELL) } else { IconRef::App(self.st.sender(n)) };
+        let draw = |r: Rect| {
+            if !self.p.sees(r) {
+                return;
+            }
+            if n.aumid.is_empty() {
+                return self.p.icon(g::BELL, r, r.h * 0.56, self.c.text);
+            }
+            let k = self.st.sender(n);
+            match self.st.app_icon(&k) {
+                Some(b) => self.p.image_fit(&b, r, 1.0),
+                None => {
+                    let name = if n.app.is_empty() { self.st.app_name(&k) } else { n.app.clone() };
+                    letter(self.p, &self.c, &name, r)
+                }
+            }
+        };
         match n.face.as_ref().filter(|_| self.p.sees(r)).and_then(|f| Some((self.st.icon(&format!("{}{}", crate::icons::FACE, f.path))?, f.round))) {
             Some((b, round)) => {
                 self.p.image(&b, r, if round { r.h / 2.0 } else { r.h * 0.26 }, 1.0);
                 if !n.aumid.is_empty() {
                     let s = (r.h * 0.5).round();
-                    self.picture(&app, rect(r.right() - s + 3.0, r.bottom() - s + 3.0, s, s));
+                    draw(rect(r.right() - s + 3.0, r.bottom() - s + 3.0, s, s));
                 }
             }
-            None => self.picture(&app, r),
+            None => draw(r),
         }
     }
     pub fn empty(&self, r: Rect, glyph: char, title: &str, sub: &str) {
@@ -601,6 +619,7 @@ pub fn draw_sprite(p: &Painter, c: &Palette, d: &Drawn, r: Rect) {
         Drawn::Icon(b, o) => p.image_fit(b, r, *o),
         Drawn::Letter(n) => letter(p, c, n, r),
         Drawn::Dot(col) => p.fill(r, r.h / 2.0, *col),
+        Drawn::Label(text, weight, color) => p.text(text, r, Ui::style(12.5, *weight, *color, Align::Left)),
         // Four drops around a point, or four squares; the same in every language.
         Drawn::Mark | Drawn::Squares => {
             for (dx, dy) in [(-1.0, -1.0), (1.0, -1.0), (-1.0, 1.0), (1.0, 1.0)] {
@@ -647,7 +666,7 @@ pub mod tests {
 
     /// Draws views out of sight, to see what they record.
     pub struct Easel {
-        gfx: Rc<ardor_compose::Gfx>,
+        pub gfx: Rc<ardor_compose::Gfx>,
         _queue: DispatcherQueueController,
     }
     impl Easel {
@@ -683,6 +702,34 @@ pub mod tests {
         Ctx { apps: 0, monitor: 0, w: 1920.0, h }
     }
 
+    #[test]
+    fn text_has_coloured_edges_only_on_a_known_ground() {
+        let easel = Easel::new();
+        let pal = state().pal;
+        let ground = pal.ground(true).unwrap();
+        let paint = |under: Option<Color>, col| {
+            let view = |p: &mut Painter| {
+                p.ground(under);
+                p.text("Willow", p.area(), Ui::style(13.0, 400, col, Align::Left));
+            };
+            easel.gfx.offscreen(80, 24, 1.25, view).unwrap()
+        };
+        // On the ground it is meant for: whether any pixel has another colour than the text and the ground mixed evenly.
+        let coloured = |px: &[u8]| {
+            px.as_chunks::<4>().0.iter().any(|p| {
+                let part = |v: u8, g: f32, t: f32| (v as f32 / 255.0 - g * p[3] as f32 / 255.0) / (t - g);
+                let (b, r) = (part(p[0], ground.b, pal.text.b), part(p[2], ground.r, pal.text.r));
+                (b - r).abs() > 0.1
+            })
+        };
+        let (grey, fine) = (paint(None, pal.text), paint(Some(ground), pal.text));
+        assert!(!coloured(&grey) && coloured(&fine));
+        // Between and around the letters the glass still shows, and what lights up below them.
+        assert!(fine.as_chunks::<4>().0.iter().filter(|p| p[3] == 0).count() > 80 * 24 / 2);
+        assert!(fine.as_chunks::<4>().0.iter().all(|p| p[..3].iter().all(|v| *v <= p[3])));
+        // Dark words on a bright button do not lie on the ground.
+        assert_eq!(paint(Some(ground), pal.on_accent), paint(None, pal.on_accent));
+    }
     #[test]
     fn the_plus_adds_what_was_typed() {
         let easel = Easel::new();

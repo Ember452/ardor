@@ -4,7 +4,7 @@ use crate::util::{reg_bytes, reg_keys, reg_text, reg_u32, take};
 use crate::Post;
 use ardor_core::removal::{self, Entries, Entry, Remove};
 use ardor_core::tasks::{Shortcut, EXPLORER};
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use windows::core::*;
 use windows::Win32::Foundation::*;
 use windows::Win32::Graphics::Gdi::DeleteObject;
@@ -36,6 +36,8 @@ pub struct App {
     /// The folder it is in, in the Start menu of Windows. Only found out when asked for.
     pub folder: String,
     pub remove: Remove,
+    /// It only takes a program off the computer.
+    pub uninstalls: bool,
 }
 
 fn prop(i: &IShellItem2, k: &PROPERTYKEY) -> String {
@@ -103,7 +105,10 @@ fn on_desktop(known: &[(App, bool)]) -> Vec<(App, bool)> {
         let target = prop(&i, &PKEY_Link_TargetParsingPath);
         // Asking for a file on the network could wake a computer that sleeps.
         let program = target.to_lowercase().ends_with(".exe") && !target.starts_with("\\\\") && Path::new(&target).is_file();
-        program.then(|| (App { id, target, ..app }, !prop(&i, &PKEY_Link_Arguments).is_empty()))
+        program.then(|| {
+            let args = prop(&i, &PKEY_Link_Arguments);
+            (App { id, uninstalls: removal::uninstalls(&target, &args), target, ..app }, !args.is_empty())
+        })
     });
     found.collect()
 }
@@ -124,31 +129,40 @@ fn new_ones(known: &[(App, bool)], found: Vec<(App, bool)>) -> Vec<(App, bool)> 
     out
 }
 
-/// Fill in the folders of the Start menu. The app list of Windows does not tell them, only the shortcuts it is made of.
-pub fn sort_into_folders(apps: &mut [App]) {
+/// The shortcuts below a folder: their names, and the folders in it if they are in one.
+fn filed(root: &Path, skip: &[PathBuf]) -> Vec<(String, Option<String>)> {
     // As Windows shows it, which can be in another language than on the disk.
-    let shown = |p: &Path| item(&p.to_string_lossy()).and_then(|i| unsafe { i.GetDisplayName(SIGDN_NORMALDISPLAY) }).map(take).ok();
-    fn walk(at: &Path, folder: Option<&str>, depth: u32, shown: &dyn Fn(&Path) -> Option<String>, skip: &[PathBuf], out: &mut Vec<(String, Option<String>)>) {
+    fn shown(i: &IShellItem) -> Option<String> {
+        unsafe { i.GetDisplayName(SIGDN_NORMALDISPLAY) }.map(take).ok()
+    }
+    fn walk(at: &Path, parent: &IShellItem, folder: Option<&str>, depth: u32, skip: &[PathBuf], out: &mut Vec<(String, Option<String>)>) {
         for f in std::fs::read_dir(at).into_iter().flatten().flatten() {
             let p = f.path();
+            // Windows takes some milliseconds to find its way through a whole path, and next to none from the folder.
+            let here = || unsafe { SHCreateItemFromRelativeName::<_, _, _, IShellItem>(parent, &HSTRING::from(f.file_name()), None) }.ok();
             if f.file_type().is_ok_and(|t| t.is_dir()) {
                 if depth < 5 && !skip.contains(&p) {
+                    let Some(i) = here() else { continue };
                     // Windows shows one level: what is in a folder of a folder is in the first one.
-                    let name = folder.map(str::to_string).or_else(|| shown(&p));
-                    walk(&p, name.as_deref(), depth + 1, shown, skip, out);
+                    let name = folder.map(str::to_string).or_else(|| shown(&i));
+                    walk(&p, &i, name.as_deref(), depth + 1, skip, out);
                 }
             } else if p.extension().is_some_and(|e| ["lnk", "url", "appref-ms"].iter().any(|x| e.eq_ignore_ascii_case(x))) {
-                out.extend(shown(&p).map(|n| (n, folder.map(str::to_string))));
+                out.extend(here().and_then(|i| shown(&i)).map(|n| (n, folder.map(str::to_string))));
             }
         }
     }
+    let mut out = vec![];
+    if let Ok(i) = item(&root.to_string_lossy()) {
+        walk(root, &i, None, 0, skip, &mut out);
+    }
+    out
+}
+/// Fill in the folders of the Start menu. The app list of Windows does not tell them, only the shortcuts it is made of.
+pub fn sort_into_folders(apps: &mut [App]) {
     // What starts with Windows is not in its list.
     let skip: Vec<PathBuf> = [&FOLDERID_Startup, &FOLDERID_CommonStartup].into_iter().filter_map(known_dir).collect();
-    let mut out = vec![];
-    for root in [&FOLDERID_CommonPrograms, &FOLDERID_Programs].into_iter().filter_map(known_dir) {
-        walk(&root, None, 0, &shown, &skip, &mut out);
-    }
-    let homes = ardor_core::applist::homes(out);
+    let homes = ardor_core::applist::homes([&FOLDERID_CommonPrograms, &FOLDERID_Programs].into_iter().filter_map(known_dir).flat_map(|root| filed(&root, &skip)).collect());
     for a in apps.iter_mut().filter(|a| !a.id.contains('!')) {
         a.folder = homes.get(&a.name.to_lowercase()).cloned().unwrap_or_default();
     }
@@ -177,7 +191,9 @@ pub fn installed() -> Vec<App> {
                     a.place = get(&PACKAGE_PLACE);
                     a.remove = removable(get(&PACKAGE_NAME));
                 }
-                out.push((a, !get(&PKEY_Link_Arguments).is_empty()));
+                let args = get(&PKEY_Link_Arguments);
+                a.uninstalls = removal::uninstalls(&a.target, &args);
+                out.push((a, !args.is_empty()));
             }
             Ok(out)
         }
@@ -425,16 +441,15 @@ pub fn icon(id: &str, px: i32, light: bool) -> Option<Pixels> {
 /// Is there an icon in this program, or in what a shortcut names? Some only give one to their windows.
 pub fn has_icon(path: &str) -> bool {
     let any = |p: PCWSTR| unsafe { ExtractIconExW(p, -1, None, None, 0) > 0 };
-    if !path.to_lowercase().ends_with(".lnk") {
-        return any(PCWSTR(HSTRING::from(path).as_ptr()));
-    }
     let named = || unsafe {
         let x: IExtractIconW = item(path).ok()?.BindToHandler(None, &BHID_SFUIObject).ok()?;
         let (mut file, mut index, mut how) = ([0u16; 1024], 0, 0);
         x.GetIconLocation(GIL_FORSHELL, &mut file, &mut index, &mut how).ok()?;
         (how & GIL_NOTFILENAME == 0 && file[0] != 0 && any(PCWSTR(file.as_ptr()))).then_some(())
     };
-    named().is_some() || any(PCWSTR(HSTRING::from(behind(path).0).as_ptr()))
+    let own = if path.to_lowercase().ends_with(".lnk") { named().is_some() } else { any(PCWSTR(HSTRING::from(path).as_ptr())) };
+    // Windows lists many programs by a folder it knows, as in `{1AC14E77-…}\cmd.exe`. That is no place on the disk.
+    own || any(PCWSTR(HSTRING::from(behind(path).0).as_ptr()))
 }
 /// What the icon of an app is made from: the folder of its package, which is another one with each version, or the file it
 /// is in, which one there, and when that file was last written. Nothing while that file is missing, as during an update.
@@ -594,6 +609,19 @@ pub fn listener(id: &str) -> Option<GUID> {
 fn class(s: &str) -> Option<GUID> {
     let digits: String = s.trim().trim_start_matches('{').trim_end_matches('}').split('-').collect();
     (digits.len() == 32).then(|| u128::from_str_radix(&digits, 16).ok()).flatten().map(GUID::from_u128)
+}
+/// The executable named by a desktop sender ID, before the app list is ready.
+pub fn sender_exe(id: &str) -> Option<String> {
+    let (folder, relative) = id.strip_prefix('{')?.split_once("}\\")?;
+    let folder = class(folder)?;
+    if ![FOLDERID_ProgramFiles, FOLDERID_ProgramFilesX64, FOLDERID_ProgramFilesX86, FOLDERID_LocalAppData].contains(&folder) {
+        return None;
+    }
+    let relative = Path::new(relative);
+    if !relative.components().all(|part| matches!(part, Component::Normal(_))) || !relative.extension()?.eq_ignore_ascii_case("exe") {
+        return None;
+    }
+    known_dir(&folder)?.join(relative).to_str().map(str::to_owned)
 }
 /// The picture a program registered for its notifications, when it is no app Windows knows.
 pub fn sender_icon(id: &str) -> Option<Pixels> {
@@ -1042,6 +1070,22 @@ mod tests {
         std::fs::remove_dir_all(&dir).unwrap();
     }
     #[test]
+    fn shortcuts_are_in_the_first_folder_on_the_way_to_them() {
+        let _ = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
+        let dir = std::env::temp_dir().join(format!("ardor-filed-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        for f in ["Top.lnk", r"Tools\One.lnk", r"Tools\More\Two & 3.url", r"Tools\readme.txt", r"Zażółć\Gra.LNK", r"Startup\Never.lnk"] {
+            let f = dir.join(f);
+            std::fs::create_dir_all(f.parent().unwrap()).unwrap();
+            std::fs::write(f, "").unwrap();
+        }
+        let mut all = filed(&dir, &[dir.join("Startup")]);
+        all.sort();
+        let _ = std::fs::remove_dir_all(&dir);
+        let of = |name: &str, folder: Option<&str>| (name.to_string(), folder.map(String::from));
+        assert_eq!(all, [of("Gra", Some("Zażółć")), of("One", Some("Tools")), of("Top", None), of("Two & 3", Some("Tools"))]);
+    }
+    #[test]
     fn the_picture_without_a_plate() {
         let names = [
             "Logo.scale-200.png",
@@ -1073,8 +1117,10 @@ mod tests {
     }
     #[test]
     fn programs_with_and_without_an_icon() {
+        let _ = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
         assert!(has_icon(&format!("{}\\explorer.exe", std::env::var("SystemRoot").unwrap())));
         assert!(!has_icon(&std::env::current_exe().unwrap().to_string_lossy()), "tests are built without one");
+        assert!(has_icon(r"{1AC14E77-02E7-4E5D-B744-2EB1AE5198B7}\cmd.exe"), "how the Start menu calls it");
     }
     #[test]
     fn a_shortcut_of_a_program_without_an_icon_has_none_either() {

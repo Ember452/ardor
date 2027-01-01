@@ -7,7 +7,7 @@ use crate::surface::{Poke, STEP};
 use crate::views::topic;
 use crate::win;
 use ardor_core::agents::Maker;
-use ardor_core::config::{Island, Several, Tool, Tools};
+use ardor_core::config::{Edge, Island, Several, Tool, Tools};
 use ardor_core::edit::TextBox;
 use ardor_core::i18n::tr;
 use ardor_core::layout::Seat;
@@ -58,7 +58,7 @@ fn brings_nothing(a: &Act) -> bool {
             | Act::ResetIcon(_)
             | Act::HideApp(_)
             | Act::CloseApp(_)
-            | Act::EndTask(_)
+            | Act::EndTask(..)
             | Act::EndProcess(_)
             | Act::EndProgram(_)
             | Act::Set(_)
@@ -82,20 +82,23 @@ impl App {
         });
     }
     pub fn show_desktop(&mut self) {
-        self.close(false);
+        self.close_popover(false);
         if !taskbar::toggle_desktop() {
             self.say(tr("Show desktop"), tr("That did not work"));
         }
     }
     /// Does something with the virtual desktops, or says that Windows did not take it.
     fn at_desks(&mut self, done: impl FnOnce() -> bool) {
-        self.close(false);
+        self.close_popover(false);
         if !self.run.hands_off && !done() {
             self.say(tr("Virtual desktops"), tr("That did not work"));
         }
     }
     /// So many desktops further, but not past the last or the first one.
     pub fn next_desk(&mut self, by: isize) {
+        if self.st.desks.all.is_empty() {
+            return;
+        }
         let now = self.st.desks.shown as isize;
         let to = (now + by).clamp(0, self.st.desks.all.len() as isize - 1);
         if to != now {
@@ -178,7 +181,7 @@ impl App {
             Act::Admin(id) => self.launch(id, true),
             Act::Jump(exe, args) => {
                 self.expect();
-                self.close(false);
+                self.close_popover(false);
                 util::thread("launch", move || {
                     util::run(&exe, &args, false);
                 });
@@ -243,7 +246,9 @@ impl App {
             Act::HideApp(id) => {
                 let profile = self.st.profile(&id).cloned();
                 self.set(|c| {
-                    c.bar.hidden_apps.push(id.clone());
+                    if !c.bar.hidden_apps.contains(&id) {
+                        c.bar.hidden_apps.push(id.clone());
+                    }
                     c.bar.profiles.extend(profile.map(|p| (id, p)));
                 });
             }
@@ -259,10 +264,8 @@ impl App {
                     wins::close(h);
                 }
             }
-            Act::EndTask(id) => {
-                let mut pids: Vec<u32> = self.st.wins.iter().filter(|w| self.st.owner.get(&w.hwnd) == Some(&id)).map(|w| w.pid).collect();
-                pids.sort_unstable();
-                pids.dedup();
+            Act::EndTask(id, window) => {
+                let pids = self.st.programs(&id, window);
                 let failed = pids.into_iter().filter(|p| !wins::end_task(*p)).count();
                 if failed > 0 {
                     self.say(tr("Windows did not allow it"), &self.st.app_name(&id));
@@ -279,10 +282,7 @@ impl App {
                 }
                 self.later(Tick::Stats, 200);
             }
-            Act::Window(h) => {
-                self.close(false);
-                wins::activate(h);
-            }
+            Act::Window(h) => self.go_to(h),
             Act::ShowDesktop => self.show_desktop(),
             Act::Desktop(n) if n == self.st.desks.shown => self.at_desks(desks::task_view),
             Act::Desktop(n) => self.next_desk(n as isize - self.st.desks.shown as isize),
@@ -291,22 +291,22 @@ impl App {
             Act::TaskView => self.at_desks(desks::task_view),
             Act::EmptyRecycleBin => {
                 self.expect();
-                self.close(false);
+                self.close_popover(false);
                 util::thread("empty bin", util::empty_recycle_bin);
             }
-            Act::Hush(id, flash) => {
+            Act::Hush(id, raw, flash) => {
                 if self.st.toast.as_ref().is_some_and(|t| self.st.sender(&t.note) == id) {
                     self.st.toast = None;
                     self.dirty |= topic::NOTES;
                 }
-                self.set(|c| {
-                    let list = if flash { &mut c.alerts.no_flash } else { &mut c.alerts.muted };
-                    if list.contains(&id) {
-                        list.retain(|x| *x != id);
-                    } else {
-                        list.push(id);
-                    }
-                });
+                let alerts = &self.st.cfg.alerts;
+                let mut list = if flash { alerts.no_flash.clone() } else { alerts.muted.clone() };
+                let before = list.len();
+                list.retain(|saved| if flash { saved != &id } else { !self.st.same_sender(saved, &id, &raw) });
+                if list.len() == before {
+                    list.push(id);
+                }
+                self.set(|c| if flash { c.alerts.no_flash = list } else { c.alerts.muted = list });
             }
             Act::Eject(n) => {
                 if let Some(d) = self.st.drives.iter().find(|d| d.number == n && !self.st.ejecting.contains(&n)).cloned() {
@@ -523,16 +523,7 @@ impl App {
                 self.dirty |= topic::NET;
             }
             Act::RefreshWifi => self.after(Tick::Rescan, 0),
-            Act::Airplane(on) => {
-                self.st.net.airplane = Some(on);
-                if on {
-                    for x in [&mut self.st.net.wifi, &mut self.st.net.bluetooth] {
-                        *x = x.map(|_| false);
-                    }
-                }
-                self.switch(net::Cmd::Airplane(on));
-                self.dirty |= topic::NET;
-            }
+            Act::Airplane(on) => self.switch(net::Cmd::Airplane(on)),
             Act::Hotspot(on) => {
                 self.st.net.hotspot = Some(on);
                 self.switch(net::Cmd::Hotspot(on));
@@ -616,7 +607,7 @@ impl App {
                 let _ = self.to.audio.send(audio::Cmd::MuteMicrophones(on));
             }
             Act::MuteApp(exe, on) => {
-                for s in self.st.sound.sessions.iter_mut().filter(|s| s.exe == exe) {
+                for s in self.st.sound.sessions.iter_mut().filter(|s| s.exe.eq_ignore_ascii_case(&exe)) {
                     s.muted = on;
                 }
                 let _ = self.to.audio.send(audio::Cmd::SessionMute(exe, on));
@@ -635,13 +626,19 @@ impl App {
 
             Act::Tray(i) => {
                 let again = self.tray_click.take().is_some_and(|(k, t)| k == i && t.elapsed() < tray::double_click_time());
-                if !again {
+                if again {
+                    self.cancel(Tick::TrayClick);
+                } else {
                     self.tray_click = Some((i, Instant::now()));
                     self.later(Tick::TrayClick, tray::double_click_time().as_millis() as u64);
                 }
                 self.tray_icon(i, at, if again { tray::Click::Double } else { tray::Click::Left });
             }
-            Act::TrayMenu(i) => self.tray_icon(i, at, tray::Click::Right),
+            Act::TrayMenu(i) => {
+                self.tray_click = None;
+                self.cancel(Tick::TrayClick);
+                self.tray_icon(i, at, tray::Click::Right);
+            }
 
             Act::Wallpaper(p) => {
                 let (x, y) = self.screen(at.monitor).map_or((0, 0), |s| (s.m.x + s.m.w / 2, s.m.y + s.m.h / 2));
@@ -802,20 +799,18 @@ impl App {
         let away = front.is_some_and(|i| wins::minimized(w[i]));
         match front.filter(|_| !away) {
             Some(i) if w.len() == 1 => {
-                self.close(false);
+                self.close_popover(false);
                 self.poke(id, Poke::Dip);
                 wins::minimize(w[i]);
             }
             Some(_) => {
-                self.close(false);
-                self.poke(id, Poke::Hop(STEP));
                 // The one at the very back comes next, so clicking again goes through all of them.
-                wins::activate(*w.last().unwrap());
+                self.go_to(*w.last().unwrap());
+                self.poke(id, Poke::Hop(STEP));
             }
             None => {
-                self.close(false);
+                self.go_to(w[0]);
                 self.poke(id, Poke::Hop(STEP));
-                wins::activate(w[0]);
             }
         }
     }
@@ -853,7 +848,7 @@ impl App {
     fn call_back(&mut self, id: &str, i: &tray::Icon) {
         let front = wins::foreground();
         self.expect();
-        self.close(false);
+        self.close_popover(false);
         self.starts(id);
         let (x, y) = self.pointer();
         tray::click(i, tray::Click::Left, x, y, windows::Win32::Foundation::RECT { left: x, top: y, right: x + 1, bottom: y + 1 });
@@ -875,31 +870,33 @@ impl App {
         let Some(w) = window else {
             return self.launch(id.to_string(), false);
         };
-        self.close(false);
+        self.go_to(w);
         self.poke(&self.st.icon_of(id, w), Poke::Hop(STEP));
-        wins::activate(w);
     }
     fn launch(&mut self, id: String, admin: bool) {
         self.expect();
-        self.close(false);
+        self.close_popover(false);
         self.starts(&id);
-        let profile = self.st.profile(&id).cloned();
+        let profile = self.st.profile(self.st.stands_for(&id)).cloned();
+        // A pin that stands for more than a program starts through its shortcut, which is where the arguments
+        // are: Hyper-V Manager is one console file of many in mmc.exe, and only the shortcut names it.
+        let target = if admin { id } else { ardor_core::tasks::pin_file(&id, &self.st.shortcuts).to_string() };
         util::thread("launch", move || {
             if let Some(p) = profile {
                 let (program, args) = p.start();
                 util::run(&program, &args, admin);
             } else {
-                apps::launch(&id, admin);
+                apps::launch(&target, admin);
             }
         });
     }
     /// Files were dropped on an app: it opens them.
     pub fn open_files(&mut self, id: String, files: Vec<String>) {
         self.expect();
-        self.close(false);
+        self.close_popover(false);
         self.starts(&id);
         let exe = self.st.wins.iter().find(|w| self.st.owner.get(&w.hwnd) == Some(&id)).map(|w| w.exe.clone()).unwrap_or_default();
-        let (link, name, profile) = (self.link.clone(), self.st.app_name(&id), self.st.profile(&id).cloned());
+        let (link, name, profile) = (self.link.clone(), self.st.app_name(&id), self.st.profile(self.st.stands_for(&id)).cloned());
         util::thread("open", move || {
             let opened =
                 if let Some((program, own)) = profile.map(|p| p.start()) { util::run(&program, &ardor_core::tasks::arguments(&own, &files), false) } else { apps::open_files(&id, &exe, &files) };
@@ -934,17 +931,13 @@ impl App {
     fn tray_icon(&mut self, i: usize, at: At, c: tray::Click) {
         // Keyboard users can have their pointer on an entirely different monitor.
         if let (Some(t), Some(screen)) = (self.st.tray.get(i).cloned(), self.screen(at.monitor)) {
-            let mut point = (at.x, at.y);
-            if screen.edge.upright() && matches!(at.slot, Slot::Bar(_)) {
-                // Programs open their menus at that point, above or below it. This way it is beside the bar.
-                let s = Seat { off: crate::layout::strip(&self.st), ..screen.seat(rect(at.x, at.y, 0.0, 0.0)) };
-                let r = screen.edge.place((screen.ctx.w, screen.ctx.h), s);
-                point = (r.x, r.y);
-            }
+            let point = tray_anchor(screen.edge, (screen.ctx.w, screen.ctx.h), crate::layout::strip(&self.st), (at.x, at.y), matches!(at.slot, Slot::Bar(_)));
             let (x, y, place) = screen.on_desktop(point, at.from);
-            // Some programs open their menu with the left button too.
-            if c == tray::Click::Right || self.shown.panel.is_none() {
-                self.begin_tray_menu(screen.input, t.hwnd, tray::owner_pid(&t));
+            // Some programs open their menu with the left button too, from the bar or a panel.
+            if matches!(c, tray::Click::Left | tray::Click::Right) || self.shown.panel.is_none() {
+                self.begin_tray_menu(screen.input, t.hwnd, tray::owner_pid(&t), c == tray::Click::Right);
+            } else {
+                self.prepare_tray_click(screen.input);
             }
             tray::click(&t, c, x, y, place);
         }
@@ -1135,5 +1128,31 @@ impl App {
         self.st.todos.retain(|t| !(t.done && t.day < today));
         let old = self.st.now - 90 * 86400;
         self.st.own.retain(|e| e.start > old);
+    }
+}
+
+/// Place a bar tray click on the inner edge of the bar so native menus open clear of it instead of underneath it.
+fn tray_anchor(edge: Edge, screen: (f32, f32), strip: f32, at: (f32, f32), on_bar: bool) -> (f32, f32) {
+    if !on_bar {
+        return at;
+    }
+    let s = Seat { off: strip, ..edge.seat(screen, rect(at.0, at.1, 0.0, 0.0)) };
+    let r = edge.place(screen, s);
+    (r.x, r.y)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn bar_tray_clicks_anchor_on_inner_edge() {
+        let screen = (1920.0, 1080.0);
+        let strip = 42.0;
+        assert_eq!(tray_anchor(Edge::Top, screen, strip, (1600.0, 20.0), true), (1600.0, 42.0));
+        assert_eq!(tray_anchor(Edge::Bottom, screen, strip, (1600.0, 1060.0), true), (1600.0, 1038.0));
+        assert_eq!(tray_anchor(Edge::Left, screen, strip, (20.0, 600.0), true), (42.0, 600.0));
+        assert_eq!(tray_anchor(Edge::Right, screen, strip, (1900.0, 600.0), true), (1878.0, 600.0));
+        assert_eq!(tray_anchor(Edge::Top, screen, strip, (1600.0, 200.0), false), (1600.0, 200.0));
     }
 }

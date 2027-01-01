@@ -55,6 +55,11 @@ cheapest that still looks like glass) and *solid* (also used when Windows is tol
 Windows 10 there is no *live*, and the wallpaper stands in. From there to Windows 11 it needs a call without documentation
 (`util::see_behind`).
 
+ClearType has to know what is behind a letter, and a painted surface does not. So if Windows uses ClearType, text is drawn elsewhere on the colour
+the glass will have (`Palette::ground`), and lifted off it again (`Painter::cleartype`). The surface stays as transparent as before, and what lights
+up below the text still shows. Solid glass has one colour, so there the result is exact. Behind other glass a middle grey is assumed: the tint
+hides most of what is there, and only the edges of letters are a little off. When the tint is too weak for that, text is smoothed in greys.
+
 While power is saved (`State::saving`, by default while Windows saves energy), the wallpaper takes the place of live glass, the springs are
 the calm ones, and nothing moves without end: no sound wave, no title that scrolls by. Windows says when that begins and ends; nobody asks it.
 
@@ -93,6 +98,9 @@ Three things move on layers of their own, so that they never have to know about 
 To put a moving value somewhere *at once*, start an animation of a millisecond (`glass::put`). Stopping the old one and setting the value looks right
 and is wrong now and then: the compositor skips a value it believes to be there already, and does not know where an animation has left it.
 For the same reason a spring from a value to the same value is not started at all.
+
+A spring does not end by itself. Once it has come to rest, Windows wakes the thread that started it for every picture on the screen, until something takes
+its place. So all of them are started in `compose/springs.rs`, which puts each one where it ends when it has got there. Measured on Windows 10.
 
 If Windows is set to show no animations, or `look.animations` says so, values jump and only short fades remain.
 
@@ -150,6 +158,11 @@ has refused a key, until it takes one again. Not at every press: other programs 
 fails, Windows never hears that Win is down, and what it would have done with Win+E and the like is done by the shell (`Key::Native`). In a game only
 Win on its own and Alt+Tab are taken, everything else stays with Windows. A Store app in full screen, or a small one kept on top, gives way to nobody but Windows,
 so there Alt+Tab is left to it, too.
+
+Some games are on top of everything while they have the keyboard, and put themselves in front of all ordinary windows when they notice that it is gone. Those
+with SDL up to 2.0.20 do. A window that came to the front before that has the keyboard, but nobody sees it. So over a game Alt+Tab takes the keyboard at once,
+even if the press turns out to be a quick one that shows nothing (`App::take_from_game`). And the chosen window comes to the front before what is open closes
+(`App::go_to`), or else the game would have the keyboard back in between.
 
 The hook hears nothing at all while a program that runs as administrator is in front, and some games have the same effect. There Windows opens its own
 Start, whatever we do. But it also tells everybody which window comes to the front. When that is its Start, and the key is ours, theirs is closed with the
@@ -210,6 +223,7 @@ Windows refuses while a file is open, and the pill passes that on.
 
 Pointing at the music brings its keys, 140 ms later, so that a pointer passing by changes nothing. The pill keeps the width it had (`state::Keys`)
 until the pointer leaves, also when the next song has another title. Otherwise the keys and the neighbours would run away from the pointer.
+The keys always end at the same distance from the end of the pill, and the title gets what is left.
 
 The words of a song (`core/lyrics.rs`) are off until somebody wants them. Then lrclib.net is asked once for each song, a little after it has begun,
 and what it says stays in memory. Only a recording of the same length is taken, or the words would come at the wrong time. So nobody is asked
@@ -299,7 +313,9 @@ reserved, so no line of the desktop shows between it and a maximised window. The
 (`Glass::bare`) and move to the middle of the strip; a panel that grows out of one has them back while it is open. Next to something full screen
 there is no strip, and without the setting it is not even built.
 When our tray host forwards an app bar message to Explorer, it re-allocates the shared `APPBARDATA` block for Explorer's process and
-copies Explorer's updated rectangle back, so in-process, elevated, and third-party app bars work without spawning helper processes.
+copies Explorer's updated rectangle back, so in-process, elevated, and third-party app bars work without spawning helper processes. Any program can send such a message, and Windows follows a wrong number of a block
+as an address (`shared.rs`): only a number that another process can have is opened, and the block is copied before it is read. Ardor's own bar
+therefore asks Explorer directly (`tray::set_appbar`).
 
 Windows asks every shell hook where a window goes when it is minimised (`HSHELL_GETMINRECT`) and waits only a moment for the answer. The
 main thread may be waiting for the next frame then, so the hook has a thread of its own (`win::listener`). It knows where the icons on the bar
@@ -341,8 +357,12 @@ reaches it), whether the pointer called it back, whether something of it is open
 - In Xbox mode every screen counts as covered by a game, and the bar reserves no space. Windows says when that mode begins and ends.
 - Pointing at “Show desktop” shows the desktop by the same effect of Windows as the preview of a window, if peeking is on.
 - “Show desktop” puts the desktop in front of a program in full screen without minimising it. What is behind the desktop covers nothing.
-- The window of a screenshot tool lies over everything, the bar too, and the taskbar would not show it. The bar stays where it is below it, instead of
-  leaving and coming back for every screenshot.
+- - Nor does a window that has the size of the screen but cannot be seen: wholly see-through, or cut to a smaller shape.
+The window of a screenshot tool lies over everything, the bar too, and the taskbar would not show it. The bar stays where it is below it, instead of
+  leaving and coming back for every screenshot. Such a tool has a window for every screen, and only one of them is in front. Some tools, Snow Shot for one,
+  show that window again without putting it above all others. So Ardor hears of it when it is shown (`Change::Capture`), goes right behind it, and is not
+  raised above it until it is gone. So nothing of ours is raised on
+  a screen where one lies over it (`wins::hidden`), or the open settings would be there twice: in the picture and above it.
 - The space between an island and the edge belongs to the island. The pointer that called the bar is right there, so it already points at something,
   and the edge is easy to hit.
 - To notice windows that come close, Ardor listens to the end of every move, and to changes of place only from the thread of the window in
@@ -360,7 +380,7 @@ one of them at most). `core/layout.rs` places them.
 - A panel that grows out of an island at an end opens towards the middle, and moves only those it touches.
 - A dragged island goes to the place that would be closest to where it is held (`drop_at`). That is worked out from the pointer alone, not from what the
   bar looks like in the meantime, or a wide island would jump to and fro.
-- Out in a corner of the screen a click means the island next to it.
+- Out in a corner of the screen a click means the island next to it, and beside a small button on an island it means that button (`close_to`).
 
 ## An upright bar
 
@@ -433,6 +453,7 @@ panel with the icons. No window is asked more than eight times, so all of this c
 
 Some messengers let their icon blink when somebody writes, and do nothing else. No message says so, but the picture is blank every other
 time. Twice within 2.5 seconds is blinking (`core/blink.rs`): the app turns amber on the bar like one whose window flashes, and the pill names it if it does so for windows.
+The window stays amber until somebody has looked, but its icon hops with every message: a window that was quiet for 2.5 seconds begins anew.
 If the app has no window, a click on either is passed on to that icon, because starting some of these programs again gives a second one. When nothing
 has come of it after a second, it is started after all. In general a click on an icon in the notification area may just as well open a menu, so for an app that
 does not blink this is a line in its menu, off at first.
@@ -450,6 +471,8 @@ talking to Explorer until it is started again. How far a program is with somethi
 
 The numbers of apps from the Store are not sent to any window. They are in the database that notifications are read from, and `badges.rs` waits for
 changes there the same way.
+
+Only the switch of Ardor decides whether they are shown (`bar.badges`), not the one for the taskbar of Windows.
 
 ## Search
 
@@ -485,8 +508,8 @@ works in WSL, `wsl.exe` reads the same files there, every five minutes at most a
 Who has several accounts of Claude gives each a folder with `CLAUDE_CONFIG_DIR`, and the status line of each writes a file of its own, named after that
 folder. A session that waits keeps repeating the limits it heard last, so a reading only counts if it is not what the same session said before.
 
-The symbols of services (`views/marks.rs`) are outlines of Simple Icons, which are in the public domain (CC0), as short lists of points and always in the
-colour of the text. A service without one has its first letter. Where its program is installed, the panel shows the icon of that.
+The symbols of services (`views/marks.rs`) are outlines of Simple Icons, which are in the public domain (CC0), and for Antigravity of Lobe Icons (MIT), as
+short lists of points and always in the colour of the text. A service without one has its first letter. Where its program is installed, the panel shows the icon of that.
 
 Claude Code and Codex can be asked for the numbers of right now (`shell/ask.rs`, two switches, both off at first). Codex is asked through the server it brings
 for editors, `codex app-server`. Claude Code is asked `/usage`, which it answers by itself, with `--safe-mode` so that hooks and plugins stay out of it; if the
@@ -521,7 +544,8 @@ question itself has changed the file. Then the icon of the app is shown instead 
 The same text can say where a click leads. An address that anybody can open is opened; what only the sender understands is not guessed at, and the app
 comes forward instead. A message never puts a window away, as a click on the icon does.
 
-New ones show in the pill or on a card in a corner. The card lies below whatever is open, and login codes stay in the pill. Whether others see the
+New ones show in the pill or on a card in a corner. The card is as far from the edges as the bar is, and moves clear of the bar only while that is out
+(`layout::corner`). It lies below whatever is open, and login codes stay in the pill. Whether others see the
 screen is only asked when there is something to tell (`platform/privacy.rs`): Windows knows about presentations, screens that show the same, and programs that
 take the picture through it. Those that take it from the graphics card go unnoticed.
 
@@ -559,7 +583,8 @@ at work. Before, it was how much it got done compared with its normal clock (`% 
 Windows counts for every engine of every graphics card how long it ran for which program (`GPU Engine`), whoever made the card. `platform/counters.rs`
 asks for these counters directly. The library that is meant for it (PDH) gives the same numbers, but takes a third of a second and 6 MB to begin with; a
 reading takes less than a millisecond either way. `core/gpu.rs` adds up the programs on each engine, and the busiest engine stands for the card. With
-several cards the busiest one is shown, and it stays until another has clearly more to do, unless one was chosen by its name. The temperature comes from the
+several cards the busiest one is shown, and it stays until another has clearly more to do, unless one was chosen by its name. Where screens hang on
+more than one card, the island and the panel of a screen are about the card that drives it instead (`EnumOutputs` of DXGI says which). The temperature comes from the
 driver through Windows (`D3DKMT_ADAPTER_PERFDATA`), where it tells one, and is asked for only of the card that is shown: a card that sleeps in a laptop
 would wake up for it. So one that was chosen does not show it either while it has nothing to do, if it is not the one with the main screen.
 
@@ -584,6 +609,8 @@ well are none. Then, and for everything without an entry, the menu leads to *Ins
 Packages are removed by Windows directly, games by Steam, and the rest by their own uninstaller. Quite a few of those ask nothing, so Ardor does, and
 names what the entry says: “Git”, not the “Git Bash” that was clicked. As uninstallers copy themselves elsewhere and end at once, the end of the
 process means nothing. An app counts as gone when its entry is, and only then do its pins go.
+
+A shortcut that only starts an uninstaller is not among all apps in Start. The search still finds it.
 
 ## Updating
 
@@ -627,7 +654,7 @@ Every file is written next to the old one and then swapped in, so a power cut le
 ## Trying things
 
 - `ardor --try` starts beside the taskbar and takes no keys.
-- `ardor --render <view> out.png [light] [pl|ru] [scale=1.5] [scroll=300] [set=status.seconds=true] [wall=picture.jpg]` paints one view with made-up data and no window: `bar`, `home`,
+- `ardor --render <view> out.png [light] [pl|ru] [scale=1.5] [scroll=300] [set=status.seconds=true] [wall=picture.jpg] [cleartype=on|off]` paints one view with made-up data and no window: `bar`, `home`,
   `month`, `calendar`, `notes`, `notes-many`, `note`, `start`, `start-insert`, `start-new-folder`, `start-folders`, `start-folder`, `start-rename`, `search`, `clips`, `clips-pictures`, `clips-large`, `shot`, `quick`, `wifi`, `sound`, `weather`, `switcher`, `settings-look`, `widget-ai`, `pill-timer`, `pill-weather`, `pill-music-lyrics`, `lyrics`, `bar-quiet`, `update`, `updating`…
 - `ardor --render layers <folder> <view>…` takes views apart: the content without the glass, icons on their own, and `layers.json` with where it all goes.
   Views can have a value there, such as `pill-volume:0.4` or `search:timer 10`. Pictures and the film are put together from these.

@@ -1,11 +1,12 @@
 //! Devices shared by the whole process, and surfaces to paint on.
 use crate::painter::{Painter, Shared};
+use ardor_shapes::color::Color;
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use windows::core::*;
 use windows::Foundation::Size;
 use windows::Graphics::DirectX::{DirectXAlphaMode, DirectXPixelFormat};
-use windows::Win32::Foundation::{HMODULE, POINT};
+use windows::Win32::Foundation::{D2DERR_RECREATE_TARGET, HMODULE, POINT};
 use windows::Win32::Graphics::Direct2D::Common::*;
 use windows::Win32::Graphics::Direct2D::*;
 use windows::Win32::Graphics::Direct3D::*;
@@ -25,6 +26,19 @@ pub struct Gfx {
     pub shared: Rc<Shared>,
     /// Bumped when the graphics device is replaced; every surface must be painted again.
     generation: Cell<u64>,
+    ground: Cell<Option<Color>>,
+    desk: RefCell<Option<Desk>>,
+    /// Set when Direct2D asks for a new target even though the D3D device reports healthy (e.g. WARP).
+    recreate: Cell<bool>,
+}
+
+/// Where letters are drawn on a ground without gaps, as ClearType needs it, and then read.
+pub(crate) struct Desk {
+    pub dc: ID2D1DeviceContext,
+    pub target: ID2D1Bitmap1,
+    pub read: ID2D1Bitmap1,
+    size: (u32, u32),
+    generation: u64,
 }
 
 /// Painting happens on the processor: a page is a few milliseconds of work, once, and every
@@ -53,7 +67,18 @@ impl Gfx {
             let d3d = d3d_device()?;
             let device = factory.CreateDevice(&d3d.cast::<IDXGIDevice>()?)?;
             let surfaces = compositor.cast::<ICompositorInterop>()?.CreateGraphicsDevice(&device)?;
-            Ok(Rc::new(Gfx { compositor, shared: Rc::new(Shared::new(&factory)?), factory, device: RefCell::new(device), d3d: RefCell::new(d3d), surfaces, generation: Cell::new(1) }))
+            Ok(Rc::new(Gfx {
+                compositor,
+                shared: Rc::new(Shared::new(&factory)?),
+                factory,
+                device: RefCell::new(device),
+                d3d: RefCell::new(d3d),
+                surfaces,
+                generation: Cell::new(1),
+                ground: Cell::new(None),
+                desk: RefCell::new(None),
+                recreate: Cell::new(false),
+            }))
         }
     }
     /// Only what is needed to measure text.
@@ -63,10 +88,42 @@ impl Gfx {
     pub fn generation(&self) -> u64 {
         self.generation.get()
     }
+    fn note<T>(&self, r: Result<T>) -> Result<T> {
+        if r.as_ref().is_err_and(|e| e.code() == D2DERR_RECREATE_TARGET) {
+            self.recreate.set(true);
+        }
+        r
+    }
+    /// The colour behind all that is painted on the screen, or a good guess. Text is drawn with ClearType then.
+    pub fn set_ground(&self, ground: Option<Color>) {
+        self.ground.set(ground);
+    }
+    /// At least `w`×`h` pixels, kept for the next text.
+    pub(crate) fn desk<T>(&self, w: u32, h: u32, on: impl FnOnce(&Desk) -> Result<T>) -> Result<T> {
+        let mut slot = self.desk.borrow_mut();
+        let now = self.generation.get();
+        let had = slot.as_ref().filter(|d| d.generation == now).map_or((0, 0), |d| d.size);
+        if had.0 < w || had.1 < h {
+            let size = (had.0.max(w).next_multiple_of(64), had.1.max(h).next_multiple_of(64));
+            unsafe {
+                let dc = self.device.borrow().CreateDeviceContext(D2D1_DEVICE_CONTEXT_OPTIONS_NONE)?;
+                let make = |options| {
+                    let format = D2D1_PIXEL_FORMAT { format: DXGI_FORMAT_B8G8R8A8_UNORM, alphaMode: D2D1_ALPHA_MODE_IGNORE };
+                    let props = D2D1_BITMAP_PROPERTIES1 { pixelFormat: format, dpiX: 96.0, dpiY: 96.0, bitmapOptions: options, ..Default::default() };
+                    dc.CreateBitmap(D2D_SIZE_U { width: size.0, height: size.1 }, None, 0, &props)
+                };
+                let (target, read) = (make(D2D1_BITMAP_OPTIONS_TARGET)?, make(D2D1_BITMAP_OPTIONS_CPU_READ | D2D1_BITMAP_OPTIONS_CANNOT_DRAW)?);
+                dc.SetTarget(&target);
+                dc.SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_CLEARTYPE);
+                *slot = Some(Desk { dc, target, read, size, generation: now });
+            }
+        }
+        on(slot.as_ref().unwrap())
+    }
     /// Call when the display changes or painting fails. Returns true when everything must be repainted.
     pub fn recover(&self) -> bool {
         unsafe {
-            if self.d3d.borrow().GetDeviceRemovedReason().is_ok() {
+            if self.d3d.borrow().GetDeviceRemovedReason().is_ok() && !self.recreate.get() {
                 return false;
             }
             let made = (|| -> Result<()> {
@@ -78,6 +135,7 @@ impl Gfx {
                 Ok(())
             })();
             if made.is_ok() {
+                self.recreate.set(false);
                 self.generation.set(self.generation.get() + 1);
             }
             made.is_ok()
@@ -85,6 +143,7 @@ impl Gfx {
     }
     /// Give back memory kept for speed; called when nothing is open.
     pub fn trim(&self) {
+        self.desk.take();
         unsafe {
             self.device.borrow().ClearResources(0);
             if let Ok(d) = self.d3d.borrow().cast::<IDXGIDevice3>() {
@@ -117,7 +176,7 @@ impl Gfx {
             dc.Clear(None);
             let base = Matrix3x2 { M11: scale, M12: 0.0, M21: 0.0, M22: scale, M31: 0.0, M32: 0.0 };
             draw(&mut Painter::new(&dc, self, base, scale, (w as f32 / scale, h as f32 / scale)));
-            dc.EndDraw(None, None)?;
+            self.note(dc.EndDraw(None, None))?;
             read.CopyFromBitmap(None, &target, None)?;
             let m = read.Map(D2D1_MAP_OPTIONS_READ)?;
             let mut out = Vec::with_capacity((w * h * 4) as usize);
@@ -147,7 +206,11 @@ impl Layer {
         unsafe {
             let mut slot = self.surface.borrow_mut();
             if slot.is_none() {
-                let s = self.gfx.surfaces.CreateDrawingSurface(Size { Width: px.0 as f32, Height: px.1 as f32 }, DirectXPixelFormat::B8G8R8A8UIntNormalized, DirectXAlphaMode::Premultiplied)?;
+                let s = self.gfx.note(self.gfx.surfaces.CreateDrawingSurface(
+                    Size { Width: px.0 as f32, Height: px.1 as f32 },
+                    DirectXPixelFormat::B8G8R8A8UIntNormalized,
+                    DirectXAlphaMode::Premultiplied,
+                ))?;
                 self.brush.SetSurface(&s)?;
                 self.brush.SetStretch(CompositionStretch::None)?;
                 self.brush.SetHorizontalAlignmentRatio(0.0)?;
@@ -158,18 +221,21 @@ impl Layer {
             }
             let interop: ICompositionDrawingSurfaceInterop = slot.as_ref().unwrap().cast()?;
             if self.size.get() != px {
-                interop.Resize(windows::Win32::Foundation::SIZE { cx: px.0, cy: px.1 })?;
+                self.gfx.note(interop.Resize(windows::Win32::Foundation::SIZE { cx: px.0, cy: px.1 }))?;
                 self.size.set(px);
             }
             self.visual.SetSize(Vector2 { X: px.0 as f32, Y: px.1 as f32 })?;
             let mut at = POINT::default();
-            let dc: ID2D1DeviceContext = interop.BeginDraw(None, &mut at)?;
+            let dc: ID2D1DeviceContext = self.gfx.note(interop.BeginDraw(None, &mut at))?;
             dc.SetDpi(96.0, 96.0);
             let base = Matrix3x2 { M11: scale, M12: 0.0, M21: 0.0, M22: scale, M31: at.x as f32, M32: at.y as f32 };
             dc.SetTransform(&base);
             dc.Clear(None);
-            draw(&mut Painter::new(&dc, &self.gfx, base, scale, (w, h)));
-            interop.EndDraw()?;
+            let mut p = Painter::new(&dc, &self.gfx, base, scale, (w, h));
+            p.ground(self.gfx.ground.get());
+            draw(&mut p);
+            drop(p);
+            self.gfx.note(interop.EndDraw())?;
             self.painted.set(self.gfx.generation());
             Ok(())
         }

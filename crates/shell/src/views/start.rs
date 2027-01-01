@@ -15,7 +15,8 @@ pub const ICON_SIZE: f32 = 40.0;
 pub const FOLDER_RADIUS: f32 = 11.5;
 const HEADER: f32 = 30.0;
 const FOLDER_COLS: usize = 4;
-pub const ROWS: usize = 7;
+/// How many results are in sight at least. The others are a scroll away.
+const ROWS: usize = 7;
 const ROW: f32 = 50.0;
 /// The card next to the results: its picture, names and button, and a line for everything else that can be done.
 const CARD: f32 = 198.0;
@@ -44,10 +45,10 @@ pub fn cols(st: &State, folder: bool) -> usize {
         shape(st).0
     }
 }
-/// The apps listed below the pins.
+/// The apps listed below the pins. What only uninstalls one is left to the search.
 fn listed(st: &State) -> Vec<&ardor_platform::apps::App> {
     let s = &st.cfg.search;
-    st.apps.iter().filter(|a| s.all_apps && !s.hidden.contains(&a.id)).collect()
+    st.apps.iter().filter(|a| s.all_apps && !a.uninstalls && !s.hidden.contains(&a.id)).collect()
 }
 /// The same as a list.
 fn rows(st: &State) -> Vec<Row> {
@@ -114,7 +115,7 @@ pub fn size(st: &State, ctx: Ctx) -> (f32, f32) {
     if searching(st) {
         let list = (st.results.len().min(ROWS) as f32 * ROW).max(CARD + 3.0 * LINE);
         // Enough for any of them, so that it stays as it is while going through the list.
-        let list = st.results.iter().take(ROWS).map(|h| CARD + h.more.len() as f32 * LINE).fold(list, f32::max);
+        let list = st.results.iter().map(|h| CARD + h.more.len() as f32 * LINE).fold(list, f32::max);
         return (800.0f32.min(ctx.w - 24.0), PAD + 48.0 + 12.0 + list + 12.0 + 20.0 + PAD);
     }
     rest(st, ctx)
@@ -328,7 +329,10 @@ fn grid(ui: &mut Ui, a: &mut Rect, folder: Option<u32>) {
             let act = Act::StartTile(tile.clone());
             match tile {
                 Tile::App(id) => {
-                    ui.spot(q, &st.app_name(id), 16.0, act).alt = Act::Open(What::Menu(Menu::StartApp(id.clone())));
+                    let name = st.app_name(id);
+                    let s = ui.spot(q, &name, 16.0, act);
+                    s.alt = Act::Open(What::Menu(Menu::StartApp(id.clone())));
+                    s.tip = Some(name);
                 }
                 Tile::Folder(id) => {
                     let Some(f) = st.cfg.bar.start_pins.as_ref().and_then(|p| p.folder(*id)) else { continue };
@@ -351,6 +355,9 @@ fn grid(ui: &mut Ui, a: &mut Rect, folder: Option<u32>) {
 pub fn body(ui: &mut Ui) {
     let (st, c) = (ui.st, ui.c);
     let mut a = ui.p.area();
+    if searching(st) {
+        return result_rows(ui, a);
+    }
     if st.cfg.search.pinned {
         ui.text(tr("Pinned"), a.cut_top(HEADER).inset(6.0, 0.0), 13.0, 600, c.dim);
         grid(ui, &mut a, None);
@@ -385,7 +392,9 @@ pub fn body(ui: &mut Ui) {
     for row in listed(st).chunks(cols) {
         for (app, r) in row.iter().zip(a.cut_top(TILE).columns(cols, 0.0)) {
             let q = r.inset(4.0, 3.0);
-            ui.spot(q, &app.name, 16.0, Act::Launch(app.id.clone())).alt = Act::Open(What::Menu(Menu::StartApp(app.id.clone())));
+            let s = ui.spot(q, &app.name, 16.0, Act::Launch(app.id.clone()));
+            s.alt = Act::Open(What::Menu(Menu::StartApp(app.id.clone())));
+            s.tip = Some(app.name.clone());
             app_icon(ui, tile_icon(q), &app.id);
             tile_name(ui, r, &app.name);
         }
@@ -414,9 +423,15 @@ fn list(ui: &mut Ui, mut a: Rect) {
                 let app = all[at];
                 let by = if inside { 32.0 } else { 0.0 };
                 let r = rect(r.x + by, r.y, r.w - by, r.h);
-                ui.spot(r, &app.name, 12.0, Act::Launch(app.id.clone())).alt = Act::Open(What::Menu(Menu::StartApp(app.id.clone())));
+                let label_w = text.w - by;
+                let cut = ui.p.measure(&app.name, 13.0, 400) > label_w;
+                let s = ui.spot(r, &app.name, 12.0, Act::Launch(app.id.clone()));
+                s.alt = Act::Open(What::Menu(Menu::StartApp(app.id.clone())));
+                if cut {
+                    s.tip = Some(app.name.clone());
+                }
                 app_icon(ui, pic.offset(by, 0.0), &app.id);
-                ui.text(&app.name, rect(text.x + by, r.y, text.w - by, r.h), 13.0, 400, c.text);
+                ui.text(&app.name, rect(text.x + by, r.y, label_w, r.h), 13.0, 400, c.text);
             }
         }
     }
@@ -441,32 +456,7 @@ fn results(ui: &mut Ui, mut a: Rect) {
         ui.empty(a, g::SEARCH, tr("Nothing found"), st.draft(Field::Search));
         return;
     }
-    for (i, h) in st.results.iter().take(ROWS).enumerate() {
-        let r = a.cut_top(ROW);
-        let q = r.inset(0.0, 1.5);
-        if i == st.selected {
-            ui.out.ring = Some((q, 13.0));
-        }
-        let s = ui.spot(q, &format!("{}. {}", h.title, h.kind), 13.0, Act::Result(i));
-        s.role = Role::Radio(i == st.selected);
-        s.alt = match (&h.act, &h.icon) {
-            (Act::Launch(id), _) => Act::Open(What::Menu(Menu::StartApp(id.clone()))),
-            (_, IconRef::File(p)) => Act::Open(What::Menu(Menu::File(p.clone()))),
-            _ => Act::None,
-        };
-        let mut r = q.inset(10.0, 0.0);
-        ui.picture(&h.icon, r.cut_left(30.0).center(28.0, 28.0));
-        r.cut_left(12.0);
-        let w = ui.p.measure(h.kind, 11.5, 400) + 4.0;
-        ui.right(h.kind, r.cut_right(w), 11.5, 400, c.faint);
-        r.cut_right(8.0);
-        if h.sub.is_empty() {
-            ui.text(&h.title, r, 13.5, 600, c.text);
-        } else {
-            ui.text(&h.title, rect(r.x, r.y + 5.0, r.w, 20.0), 13.5, 600, c.text);
-            ui.text(&h.sub, rect(r.x, r.y + 24.0, r.w, 17.0), 11.5, 400, c.dim);
-        }
-    }
+    ui.out.body = Some((a, st.results.len() as f32 * ROW));
     let Some(h) = st.results.get(st.selected) else { return };
     ui.card(side);
     side = side.inset(14.0, 16.0);
@@ -493,6 +483,36 @@ fn results(ui: &mut Ui, mut a: Rect) {
         ui.p.icon(*gl, r.cut_left(18.0), 14.0, if bad { c.bad } else { c.dim });
         r.cut_left(10.0);
         ui.text(l, r, 13.0, 400, if bad { c.bad } else { c.text });
+    }
+}
+
+fn result_rows(ui: &mut Ui, mut a: Rect) {
+    let (st, c) = (ui.st, ui.c);
+    for (i, h) in st.results.iter().enumerate() {
+        let r = a.cut_top(ROW);
+        let q = r.inset(0.0, 1.5);
+        if i == st.selected {
+            ui.out.ring = Some((q, 13.0));
+        }
+        let s = ui.spot(q, &format!("{}. {}", h.title, h.kind), 13.0, Act::Result(i));
+        s.role = Role::Radio(i == st.selected);
+        s.alt = match (&h.act, &h.icon) {
+            (Act::Launch(id), _) => Act::Open(What::Menu(Menu::StartApp(id.clone()))),
+            (_, IconRef::File(p)) => Act::Open(What::Menu(Menu::File(p.clone()))),
+            _ => Act::None,
+        };
+        let mut r = q.inset(10.0, 0.0);
+        ui.picture(&h.icon, r.cut_left(30.0).center(28.0, 28.0));
+        r.cut_left(12.0);
+        let w = ui.p.measure(h.kind, 11.5, 400) + 4.0;
+        ui.right(h.kind, r.cut_right(w), 11.5, 400, c.faint);
+        r.cut_right(8.0);
+        if h.sub.is_empty() {
+            ui.text(&h.title, r, 13.5, 600, c.text);
+        } else {
+            ui.text(&h.title, rect(r.x, r.y + 5.0, r.w, 20.0), 13.5, 600, c.text);
+            ui.text(&h.sub, rect(r.x, r.y + 24.0, r.w, 17.0), 11.5, 400, c.dim);
+        }
     }
 }
 
@@ -526,6 +546,22 @@ mod tests {
         }
     }
     #[test]
+    fn every_result_has_a_row_in_the_list() {
+        use crate::ui::tests::{screen, Easel};
+        let easel = Easel::new();
+        let mut st = state(Config::default());
+        st.drafts.insert(Field::Search, ardor_core::edit::TextBox::new("app"));
+        st.apps = (0..20).map(|i| ardor_platform::apps::App { id: i.to_string(), name: format!("App {i}"), ..Default::default() }).collect();
+        st.results = crate::search::results(&st, "app");
+        st.selected = st.results.len() - 1;
+        let ctx = screen(1080.0);
+        let (area, whole) = easel.draw(&st, ctx, super::size(&st, ctx), super::draw).body.unwrap();
+        let list = easel.draw(&st, ctx, (area.w, whole), super::body);
+        assert!(area.h < whole && list.spots.len() == st.results.len());
+        assert!(matches!(list.spots.last().unwrap().act, Act::Result(i) if i == st.selected));
+        assert!(list.ring.unwrap().0.bottom() > area.h, "the chosen one is below what is seen at first");
+    }
+    #[test]
     fn a_letter_leads_to_where_its_apps_are() {
         let mut st = state(Config::default());
         st.apps = ["Alpha", "Beta", "Bravo", "Calc", "Delta", "Echo", "Fax", "Golf"].map(|n| ardor_platform::apps::App { id: n.into(), name: n.into(), ..Default::default() }).into();
@@ -536,6 +572,8 @@ mod tests {
         assert_eq!(list_height(&st), top + 7.0 * LETTER + 8.0 * APP);
         st.cfg.search.hidden = vec!["Alpha".into()];
         assert_eq!(letters(&st)[0], ('B', top));
+        st.apps[1].uninstalls = true;
+        assert_eq!(listed(&st).len(), 6);
         (st.cfg.search.pinned, st.cfg.search.all_apps) = (false, false);
         assert_eq!(list_height(&st), 0.0);
     }
@@ -556,5 +594,38 @@ mod tests {
                 assert!(icons[0].bottom() < icons[2].y);
             }
         }
+    }
+
+    #[test]
+    fn start_apps_show_their_full_name_in_a_tooltip() {
+        let easel = crate::ui::tests::Easel::new();
+        let mut st = state(Config::default());
+        let ae24 = "Adobe After Effects 2024";
+        let ae25 = "Adobe After Effects 2025";
+        st.apps =
+            [ardor_platform::apps::App { id: "ae24".into(), name: ae24.into(), ..Default::default() }, ardor_platform::apps::App { id: "ae25".into(), name: ae25.into(), ..Default::default() }].into();
+        st.taskbar_pins = vec!["ae24".into(), "ae25".into()];
+        let out = easel.draw(&st, crate::ui::tests::screen(1080.0), (604.0, 400.0), body);
+        let pinned = out.spots.iter().find(|s| matches!(&s.act, Act::StartTile(Tile::App(id)) if id == "ae24"));
+        assert_eq!(pinned.and_then(|s| s.tip.as_deref()), Some(ae24));
+        let all_app = out.spots.iter().find(|s| matches!(&s.act, Act::Launch(id) if id == "ae25"));
+        assert_eq!(all_app.and_then(|s| s.tip.as_deref()), Some(ae25));
+
+        let mut pins = st.start_pins();
+        pins.group(&Tile::App("ae25".into()), &Tile::App("ae24".into()), "Adobe");
+        st.cfg.bar.start_pins = Some(pins);
+        st.start_folder = Some(1);
+        let folder_out = easel.draw(&st, crate::ui::tests::screen(1080.0), (400.0, 200.0), folder_body);
+        let in_folder = folder_out.spots.iter().find(|s| matches!(&s.act, Act::StartTile(Tile::App(id)) if id == "ae24"));
+        assert_eq!(in_folder.and_then(|s| s.tip.as_deref()), Some(ae24));
+
+        // In list view, long names get a tooltip when they do not fit.
+        let long = "Adobe After Effects 2025 Enterprise Edition With Extra Long Name";
+        st.apps.push(ardor_platform::apps::App { id: "long".into(), name: long.into(), ..Default::default() });
+        st.cfg.search.apps_as = AppsAs::List;
+        st.cfg.search.pinned = false;
+        let list_out = easel.draw(&st, crate::ui::tests::screen(1080.0), (200.0, 400.0), body);
+        let long_row = list_out.spots.iter().find(|s| matches!(&s.act, Act::Launch(id) if id == "long"));
+        assert_eq!(long_row.and_then(|s| s.tip.as_deref()), Some(long));
     }
 }

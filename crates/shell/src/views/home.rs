@@ -188,19 +188,21 @@ pub fn draw(ui: &mut Ui) {
             list.cut_bottom(6.0);
         }
         let rows = rows(st, on);
-        if on == Tab::Notes && rows > 0 {
-            ui.button(list.cut_bottom(28.0).center(170.0, 28.0), None, tr("Clear everything"), Kind::Quiet, Act::NotesClear);
+        // Keep actions outside the scrolling body, even with a long clipboard history.
+        if rows > 0 && matches!(on, Tab::Stash | Tab::Notes) {
+            let footer = list.cut_bottom(28.0);
             list.cut_bottom(6.0);
-        }
-        if on == Tab::Stash && rows > 0 {
-            // The two buttons wait below the rows, and only the rows scroll: at the end of a long list
-            // they would be a scroll away.
-            let foot = list.cut_bottom(28.0);
-            if let [more, clear] = foot.center(foot.w.min(340.0), 28.0).columns(2, 8.0)[..] {
-                ui.button(more, None, tr("Show everything"), Kind::Quiet, Act::Open(What::Clips));
-                ui.button(clear, None, tr("Clear everything"), Kind::Quiet, Act::StashClear);
+            let clear = tr("Clear everything");
+            if on == Tab::Stash {
+                let can_clear = st.stash.items.iter().any(|i| !i.pinned);
+                let buttons = footer.columns(if can_clear { 2 } else { 1 }, 8.0);
+                ui.button(buttons[0], None, tr("Show everything"), Kind::Quiet, Act::Open(What::Clips));
+                if can_clear {
+                    ui.button(buttons[1], Some(g::DELETE), clear, Kind::Normal, Act::StashClear);
+                }
+            } else {
+                ui.button(footer.center(206.0, footer.h), Some(g::DELETE), clear, Kind::Normal, Act::NotesClear);
             }
-            list.cut_bottom(6.0);
         }
         if rows == 0 {
             match on {
@@ -331,7 +333,7 @@ fn media(ui: &mut Ui, r: Rect) {
         if st.rtl {
             ends.reverse();
         }
-        let mut row = rect(a.x, a.y + 3.0, a.w, 14.0);
+        let mut row = a;
         ui.text(&ends[0], row.cut_left(w), 11.5, 400, c.dim);
         ui.right(&ends[1], row.cut_right(w), 11.5, 400, c.dim);
         let line = row;
@@ -356,12 +358,7 @@ fn media(ui: &mut Ui, r: Rect) {
 /// The volume of the program that plays, not of the computer.
 fn loudness(ui: &mut Ui, mut r: Rect, source: &str) {
     let (st, c) = (ui.st, ui.c);
-    let app = st.apps.iter().find(|a| a.id.eq_ignore_ascii_case(source));
-    let windows = st.wins.iter().flat_map(|w| [w.aumid.as_str(), st.owner.get(&w.hwnd).map_or("", String::as_str)].map(|id| (id, w.exe.as_str())));
-    let programs = windows.chain(app.map(|a| (a.id.as_str(), a.target.as_str())));
-    let mixer = &st.sound.sessions;
-    let found = ardor_core::tasks::media_audio(source, mixer.iter().map(|s| s.exe.as_str()), programs, app.map_or("", |a| a.place.trim_end_matches('\\')));
-    let Some(s) = found.and_then(|exe| mixer.iter().find(|s| s.exe == exe)) else { return };
+    let Some(s) = st.session_of(source) else { return };
     let (name, v) = (player_name(st, source), if s.muted { 0.0 } else { s.volume.clamp(0.0, 1.0) });
     let icon = ui.icon_button(
         r.cut_left(28.0).center(28.0, 28.0),
@@ -370,7 +367,8 @@ fn loudness(ui: &mut Ui, mut r: Rect, source: &str) {
         Act::MuteApp(s.exe.clone(), !s.muted),
     );
     icon.role = Role::Toggle(s.muted);
-    let line = rect(r.x + 4.0, r.y, r.w - 10.0, r.h);
+    // No higher than this, or `input` takes it for a thick slider and the handle runs ahead of the pointer.
+    let line = rect(r.x + 4.0, r.cy() - 13.0, r.w - 10.0, 26.0);
     let bar = rect(line.x, line.cy() - 2.0, line.w, 4.0);
     ui.p.fill(bar, 2.0, c.track);
     ui.p.fill(rect(bar.x, bar.y, (bar.w * v).max(4.0), 4.0), 2.0, c.dim);
@@ -722,6 +720,76 @@ mod tests {
         (1..=n)
             .map(|id| Note { id, app: "Mail".into(), aumid: String::new(), title: "Hi".into(), body: String::new(), at: 0, face: None, click: None, source: None, tray: None, asks: false })
             .collect()
+    }
+
+    #[test]
+    fn a_thin_slider_of_the_player_is_not_taken_for_a_thick_one() {
+        let easel = Easel::new();
+        let mut st = state();
+        let now = std::time::Instant::now();
+        st.track = Some(ardor_platform::media::Track {
+            app: "player.exe".into(),
+            title: "Song".into(),
+            artist: String::new(),
+            cover: None,
+            playing: false,
+            position: 30.0,
+            duration: 200.0,
+            at: now,
+            can_next: true,
+            can_prev: true,
+            can_seek: true,
+            source: None,
+            sources: 1,
+        });
+        st.sound.sessions = vec![ardor_platform::audio::Session { exe: "player.exe".into(), volume: 0.5, muted: false, playing: true }];
+        let ctx = screen(1080.0);
+        let out = easel.draw(&st, ctx, size(&st, ctx), draw);
+        let sliders: Vec<_> = out.spots.iter().filter(|s| matches!(s.act, Act::Slide(Slide::Seek | Slide::App(_)))).collect();
+        assert_eq!(sliders.len(), 2);
+        // Above this height the pointer is read as on a slider with round ends, which these do not have.
+        for s in sliders {
+            assert!(s.r.h <= 26.0, "{}: {} high, {} wide", s.label, s.r.h, s.r.w);
+        }
+    }
+
+    #[test]
+    fn the_song_can_be_scrubbed_across_the_whole_gap_above_the_controls() {
+        let easel = Easel::new();
+        let mut st = state();
+        st.track = Some(crate::state::tests::track("player", false));
+        for rtl in [false, true] {
+            st.rtl = rtl;
+            let out = easel.draw(&st, screen(1080.0), player_size(&st), draw_player);
+            let seek = out.spots.iter().find(|s| matches!(s.act, Act::Slide(Slide::Seek))).unwrap().r;
+            assert_eq!((seek.y, seek.bottom()), (PAD + 12.0 + 40.0, PAD + 116.0 - 12.0 - 32.0));
+        }
+    }
+
+    #[test]
+    fn clipboard_actions_stay_in_view_and_clear_only_unpinned_items() {
+        let easel = Easel::new();
+        let (ctx, mut st) = (screen(768.0), state());
+        st.tab = Tab::Stash;
+        let draw_home = |st: &State| easel.draw(st, ctx, size(st, ctx), draw);
+        let clear = |out: &Out| out.spots.iter().find(|s| matches!(s.act, Act::StashClear)).map(|s| s.r);
+        assert!(clear(&draw_home(&st)).is_none());
+        for i in 0..15 {
+            st.stash.push(StashKind::Text(i.to_string()), i, None);
+        }
+        st.stash.items[0].pinned = true;
+        let out = draw_home(&st);
+        let (list, total) = out.body.unwrap();
+        assert!(total > list.h);
+        assert!(clear(&out).unwrap().y >= list.bottom());
+        assert!(out.spots.iter().any(|s| matches!(s.act, Act::Open(What::Clips)) && s.r.y >= list.bottom()));
+        assert!(!out.spots.iter().any(|s| matches!(s.act, Act::NotesClear)));
+        assert!(clear(&easel.draw(&st, ctx, (list.w, total), body)).is_none());
+        st.stash.clear();
+        assert_eq!(st.stash.items.len(), 1);
+        assert!(clear(&draw_home(&st)).is_none());
+        st.tab = Tab::Todo;
+        assert!(!draw_home(&st).spots.iter().any(|s| matches!(s.act, Act::StashClear | Act::NotesClear)));
     }
 
     #[test]

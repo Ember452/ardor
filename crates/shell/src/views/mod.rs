@@ -164,7 +164,12 @@ pub fn key(st: &State, w: &What, monitor: isize) -> Key {
     let (shell, content) = match w {
         What::Island(I::Pill) => (
             match st.pill(monitor) {
-                Pill::Media => format!("m{}", st.track.as_ref().map_or("", |t| t.title.as_str())),
+                // Live sessions (calls, streams) report zero duration and update their title mid-session; key by app so updates stay in place.
+                Pill::Media => match &st.track {
+                    Some(t) if t.duration <= 0.0 => format!("live:{}", t.app),
+                    Some(t) => format!("m:{}", t.title),
+                    None => "m:".into(),
+                },
                 Pill::Shot => format!("s{}", st.shot.map_or(0, |s| s.id)),
                 Pill::Toast => st.toast.as_ref().map_or(String::new(), |t| format!("t{}{}", t.note.id, t.note.title)),
                 Pill::Hint => st.hint.as_ref().map_or(String::new(), |h| format!("h{}{}", h.what, h.how)),
@@ -189,7 +194,7 @@ pub fn key(st: &State, w: &What, monitor: isize) -> Key {
         What::Home => ("home".into(), format!("{:?}", st.tab)),
         What::Player => ("player".into(), (st.tab == Tab::Lyrics).to_string()),
         What::Clips => (format!("clips{}", st.peek), format!("{:?}", st.sort)),
-        // The results are chrome, not a list, and the panel changes size: a page change.
+        // The results are another list, and the panel changes size: a page change.
         What::Start => (format!("start{}", st.draft(Field::Search).trim().is_empty()), String::new()),
         What::Update => (format!("update{:?}", std::mem::discriminant(&st.update.stage)), String::new()),
         What::Settings(_) if settings::finding(st) => ("settings".into(), "find".into()),
@@ -298,6 +303,24 @@ pub fn body(ui: &mut Ui, w: &What) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn a_live_media_title_change_stays_on_the_same_page() {
+        let look = ardor_platform::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, language: "en", accent: None };
+        let mut st = State::new(Default::default(), look);
+        let mut call = crate::state::tests::track("chrome", true);
+        call.duration = 0.0;
+        st.track = Some(call);
+        let pill = |st: &State| key(st, &What::Island(ardor_core::config::Island::Pill), 0);
+        let first = pill(&st);
+        st.track.as_mut().unwrap().title = "Call 2".into();
+        assert_eq!(change(&first, &pill(&st)), Change::InPlace, "live metadata changes update the same surface");
+        st.track.as_mut().unwrap().app = "meet".into();
+        assert_eq!(change(&first, &pill(&st)), Change::Page, "another app is another source");
+        st.track = Some(crate::state::tests::track("player", true));
+        let song = pill(&st);
+        st.track.as_mut().unwrap().title = "Another song".into();
+        assert_eq!(change(&song, &pill(&st)), Change::Page, "a new finite track still cross-fades");
+    }
     #[test]
     fn only_the_list_changes_under_the_same_chrome() {
         let look = ardor_platform::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, language: "en", accent: None };

@@ -3,7 +3,7 @@
 use crate::state::{Act, Field, State, What};
 use crate::ui::{draw_sprite, Ctx, Drawn, Out, Spot, Sprite, Ui};
 use crate::views;
-use ardor_compose::glass::{fade, go, scale, zoom};
+use ardor_compose::glass::{fade, go, put, scale, zoom};
 use ardor_compose::parts::{glide, push, soft_edges, Caret, Frame, Lens, Marquee, Verse, Wave};
 use ardor_compose::play;
 use ardor_compose::reading::reads_rtl;
@@ -45,8 +45,28 @@ fn tile(k: f32) -> f32 {
 }
 /// How long a list goes on after a finger has pushed it, in seconds: by then it has lost two thirds of its speed.
 const PUSHED: f32 = 0.3;
-/// How wide the edge is that a list can be dragged by.
-const GRIP: f32 = 8.0;
+/// The margin beside a list that belongs to its mark, so that the mark covers nothing. No panel leaves less.
+pub const MARGIN: f32 = 7.0;
+/// What stays free above and below the mark, for the round corner of a menu.
+const ENDS: f32 = 6.0;
+const SHORTEST: f32 = 24.0;
+/// The same for a list this high. A very low one has no room to spare.
+fn ends(h: f32) -> f32 {
+    ((h - SHORTEST) / 2.0).clamp(0.0, ENDS)
+}
+/// Where the margin begins beside a list this wide: where lines end.
+fn margin(list: f32, rtl: bool) -> f32 {
+    if rtl {
+        -MARGIN
+    } else {
+        list
+    }
+}
+/// Where the mark begins beside a list this wide, and how wide it is, in pixels.
+fn beside(list: f32, rtl: bool, held: bool, k: f32) -> (f32, f32) {
+    let w = (if held { 5.0 } else { 3.0 } * k).round();
+    (((margin(list, rtl) + MARGIN / 2.0) * k - w / 2.0).round(), w)
+}
 
 pub fn px(r: Rect, k: f32) -> Rect {
     let (x, y) = ((r.x * k).round(), (r.y * k).round());
@@ -101,6 +121,8 @@ struct Body {
     caret: Option<Caret>,
     /// The mark that shows how far down the list is.
     thumb: SpriteVisual,
+    /// Gives it round ends.
+    ends: RectangleClip,
     /// The pointer is at it, so it stays in sight and can be dragged.
     held: bool,
     area: Rect,
@@ -134,7 +156,8 @@ impl Body {
         let clip = c.CreateContainerVisual()?;
         clip.SetOffset(Vector3 { X: a.x, Y: a.y, Z: 0.0 })?;
         clip.SetSize(Vector2 { X: a.w, Y: a.h })?;
-        clip.SetClip(&c.CreateInsetClip()?)?;
+        let m = (MARGIN * k).round();
+        clip.SetClip(&c.CreateRectangleClipWithSides(-m, 0.0, a.w + m, a.h)?)?;
         let scroller = c.CreateContainerVisual()?;
         clip.Children()?.InsertAtTop(&scroller)?;
         let hover = hover(cx, (a.w, total * k))?;
@@ -142,6 +165,8 @@ impl Body {
         let thumb = c.CreateSpriteVisual()?;
         thumb.SetBrush(&c.CreateColorBrushWithColor(ardor_compose::glass::ui_color(cx.st.pal.faint))?)?;
         thumb.SetOpacity(0.0)?;
+        let ends = c.CreateRectangleClip()?;
+        thumb.SetClip(&ends)?;
         clip.Children()?.InsertAtTop(&thumb)?;
         host.Children()?.InsertAtTop(&clip)?;
         Ok(Body {
@@ -154,6 +179,7 @@ impl Body {
             focus: None,
             caret: None,
             thumb,
+            ends,
             held: false,
             area,
             total,
@@ -327,18 +353,26 @@ impl Body {
     fn limit(&self) -> f32 {
         (self.total - self.area.h).max(0.0)
     }
-    /// Put the mark on the edge where lines end, as far down as the scrolling has got to.
+    /// Put the mark beside the list where the scrolling has got to.
     fn mark(&self, k: f32, spring: Option<Spring>) -> Result<()> {
         let (y, h) = self.marked();
-        let w = if self.held { 6.0 } else { 3.0 };
-        self.thumb.SetSize(Vector2 { X: (w * k).round(), Y: h * k })?;
-        let x = if self.rtl { 1.0 } else { self.area.w - w - 1.0 };
-        glide(&self.thumb, (x * k).round(), y * k, spring)
+        let ((x, w), h) = (beside(self.area.w, self.rtl, self.held, k), h * k);
+        self.thumb.SetSize(Vector2 { X: w, Y: h })?;
+        self.ends.SetRight(w)?;
+        self.ends.SetBottom(h)?;
+        let round = Vector2 { X: w / 2.0, Y: w / 2.0 };
+        self.ends.SetTopLeftRadius(round)?;
+        self.ends.SetTopRightRadius(round)?;
+        self.ends.SetBottomLeftRadius(round)?;
+        self.ends.SetBottomRightRadius(round)?;
+        glide(&self.thumb, x, y * k, spring)
     }
     /// Where the mark is, and how long.
     fn marked(&self) -> (f32, f32) {
-        let h = (self.area.h * self.area.h / self.total.max(1.0)).max(24.0);
-        ((self.area.h - h) * self.scroll / self.limit().max(1.0), h)
+        let ends = ends(self.area.h);
+        let room = self.area.h - 2.0 * ends;
+        let h = (room * self.area.h / self.total.max(1.0)).max(SHORTEST);
+        (ends + (room - h) * self.scroll / self.limit().max(1.0), h)
     }
     fn go(&mut self, cx: &Cx, w: &What, to: f32, spring: Option<Spring>) -> Result<()> {
         let to = to.clamp(0.0, self.limit());
@@ -771,7 +805,7 @@ impl Page {
                     d.go(r, q, cx.motion.follow(), cx.motion.content_in())?;
                 }
                 _ => {
-                    let changed = live.sprite.draw != s.draw || live.sprite.r.w != s.r.w;
+                    let changed = live.sprite.draw != s.draw || live.sprite.r.w != s.r.w || live.sprite.r.h != s.r.h;
                     if live.pic.is_none() {
                         let (holder, l) = (cx.gfx.compositor.CreateContainerVisual()?, cx.gfx.layer()?);
                         holder.Children()?.InsertAtTop(&l.visual)?;
@@ -790,14 +824,19 @@ impl Page {
                         l.visual.SetSize(Vector2 { X: r.w, Y: r.h })?;
                         holder.SetSize(Vector2 { X: r.w, Y: r.h })?;
                     }
-                    if fresh {
-                        // It stands on the edge of the screen; the mark turns around its middle.
+                    if fresh || changed {
+                        // It stands on the edge of the screen; the mark turns around its middle. One can take the place of the other.
                         let ground = if s.draw.turns() { (0.5, 0.5) } else { edge.anchor() };
                         l.visual.SetCenterPoint(Vector3 { X: r.w * ground.0, Y: r.h * ground.1, Z: 0.0 })?;
+                        // A picture that came while Start is open does not lie on its side.
+                        let angle = if s.draw.turns() && self.turned { 90.0 } else { 0.0 };
+                        put(&l.visual, h!("RotationAngleInDegrees"), angle)?;
                     }
-                    if fresh && s.magnify {
-                        let ground = edge.anchor();
-                        holder.SetCenterPoint(Vector3 { X: r.w * ground.0, Y: r.h * ground.1, Z: 0.0 })?;
+                    if (fresh || changed) && s.magnify {
+                        // Pictures stand on the edge. The mark takes its highlight along, and rises no further than that has room.
+                        let (up, half) = (edge.inward(1.0), edge.turn((r.w, r.h)).1 / 2.0);
+                        let foot = if s.draw.turns() { half.min(views::bar::START_ROOM * k / (cx.st.cfg.bar.grows() - 1.0)) } else { half };
+                        holder.SetCenterPoint(Vector3 { X: r.w / 2.0 - up.0 * foot, Y: r.h / 2.0 - up.1 * foot, Z: 0.0 })?;
                         if cx.st.cfg.bar.magnify && !cx.motion.reduced {
                             cx.lens.attach(&holder.cast()?, 92.0 * k, cx.st.cfg.bar.grows(), edge.upright())?;
                         }
@@ -807,7 +846,9 @@ impl Page {
                     }
                     if fresh && !first {
                         fade(holder, Some(0.0), 1.0, cx.motion.content_in(), Duration::ZERO)?;
-                        scale(&l.visual, Some(0.35), 1.0, cx.motion.bounce(), Duration::ZERO)?;
+                        if !matches!(s.draw, Drawn::Label(..)) {
+                            scale(&l.visual, Some(0.35), 1.0, cx.motion.bounce(), Duration::ZERO)?;
+                        }
                     }
                 }
             }
@@ -817,9 +858,12 @@ impl Page {
         }
         let out = cx.motion.popover();
         for (_, l) in old {
+            let is_label = matches!(l.sprite.draw, Drawn::Label(..));
             let v: Visual = match (&l.pic, &l.dot) {
                 (Some((holder, l)), _) => {
-                    zoom(&l.visual, None, 0.4, out)?;
+                    if !is_label {
+                        zoom(&l.visual, None, 0.4, out)?;
+                    }
                     holder.cast()?
                 }
                 (_, Some(d)) => d.visual.cast()?,
@@ -883,6 +927,22 @@ impl Page {
         }
         Ok(())
     }
+    /// Put the pictures and dots where they belong, for the reason `Glass::settle` gives. `k`: the scale of the screen.
+    pub fn settle(&self, k: f32) -> Result<()> {
+        for (key, l) in &self.sprites {
+            if let Some(d) = &l.dot {
+                d.settle()?;
+            }
+            let Some((holder, p)) = &l.pic else { continue };
+            if self.held.as_ref() != Some(key) {
+                let r = px(l.sprite.r, k);
+                glide(holder, r.x, r.y, None)?;
+            }
+            glide(&p.visual, 0.0, 0.0, None)?;
+            scale(&p.visual, None, 1.0, None, Duration::ZERO)?;
+        }
+        Ok(())
+    }
     /// The mark lies on its side while Start is open.
     pub fn turn(&mut self, cx: &Cx, on: bool) -> Result<()> {
         if std::mem::replace(&mut self.turned, on) == on {
@@ -915,6 +975,7 @@ impl Page {
             _ => (self.root.clone(), self.chrome.visual.cast()?, x, y),
         };
         let v = play::bloom(cx.gfx, px(r, k), q * k, (x * k, y * k), light, time)?;
+        self.go_along(p, &v.cast()?, v.Offset()?)?;
         host.Children()?.InsertAbove(&v, &above)?;
         self.gone.push((host, v.cast()?, Instant::now() + time));
         Ok(())
@@ -946,6 +1007,14 @@ impl Page {
             }
         }
         self.out.spots.iter().rposition(|s| s.r.contains(x, y)).map(Place::Chrome)
+    }
+    /// The button of an island that is meant when none is hit: a small one is easily missed by a little. Not one that can be
+    /// moved by itself, because beside it is where its island is taken.
+    pub fn close_to(&self, x: f32, y: f32) -> Option<Place> {
+        let far = |r: Rect| (r.x - x).max(x - r.right()).max(0.0).hypot((r.y - y).max(y - r.bottom()).max(0.0));
+        let (i, s) = self.out.spots.iter().enumerate().min_by(|a, b| far(a.1.r).total_cmp(&far(b.1.r)))?;
+        let still = s.drag.is_none() && s.take.is_none() && !matches!(s.act, Act::Slide(_) | Act::None);
+        (still && far(s.r) <= 8.0).then_some(Place::Chrome(i))
     }
     /// Grid position including the gutters, in the same coordinates as the painted cells.
     pub fn pin_cell(&self, x: f32, y: f32) -> Option<Zone> {
@@ -999,6 +1068,19 @@ impl Page {
         })
     }
 
+    /// The mark of Start is smaller than its highlight. What lights up there moves with it as it grows, so it stays in the middle.
+    fn go_along(&self, p: Place, v: &Visual, at: Vector3) -> Result<()> {
+        let mark = self.spot(p).and_then(|s| self.sprites.get(s.pic.as_ref()?)).filter(|l| l.sprite.draw.turns());
+        let Some((mark, _)) = mark.and_then(|l| l.pic.as_ref()) else {
+            v.StopAnimation(h!("Offset"))?;
+            return v.SetOffset(at);
+        };
+        let e = v.Compositor()?.CreateExpressionAnimationWithExpression(h!("at + (Vector3(m.Size.X / 2, m.Size.Y / 2, 0) - m.CenterPoint) * (m.Scale.X - 1)"))?;
+        e.SetReferenceParameter(h!("m"), mark)?;
+        e.SetVector3Parameter(h!("at"), at)?;
+        v.StartAnimation(h!("Offset"), &e)
+    }
+
     pub fn hover(&mut self, cx: &Cx, p: Option<Place>) -> Result<()> {
         let k = cx.scale;
         let glow = p.and_then(|p| self.spot(p).and_then(|s| Some((p, s.r, s.glow?))));
@@ -1006,7 +1088,7 @@ impl Page {
         // Within a list the highlight slides, across the page it does not.
         let near = |f: &Frame, r: Rect| spring.filter(|_| f.seen().is_some_and(|a| hover_neighbors(a, r)));
         match glow {
-            Some((Place::Chrome(_), r, q)) => {
+            Some((p @ Place::Chrome(_), r, q)) => {
                 if self.hover.is_none() {
                     let f = hover(cx, (self.size.w, self.size.h))?;
                     self.root.Children()?.InsertAbove(&f.visual, &self.chrome.visual)?;
@@ -1015,6 +1097,7 @@ impl Page {
                 let f = self.hover.as_ref().unwrap();
                 let r = px(r, k);
                 f.go(r, q * k, near(f, r), time)?;
+                self.go_along(p, &f.visual.cast()?, Vector3::default())?;
             }
             Some((p, r, q)) => {
                 if let Some(b) = self.part(p) {
@@ -1115,14 +1198,14 @@ impl Page {
             (Some(b), Pull::Push(speed)) => b.push(cx, w, speed).map(|_| true),
         }
     }
-    /// The edge a list is dragged by, if that is where the point is: how far down the mark it is held.
+    /// The margin a list is dragged by, if that is where the point is: how far down the mark it is held.
     pub fn edge(&self, x: f32, y: f32) -> Option<f32> {
         let b = self.body.as_ref().filter(|b| b.limit() > 0.0)?;
         let ((top, h), down) = (b.marked(), y - b.area.y);
-        let on = rect(if b.rtl { b.area.x } else { b.area.right() - GRIP }, b.area.y, GRIP, b.area.h).contains(x, y);
+        let on = rect(b.area.x + margin(b.area.w, b.rtl), b.area.y, MARGIN, b.area.h).contains(x, y);
         on.then(|| if (top..=top + h).contains(&down) { down - top } else { h / 2.0 })
     }
-    /// The pointer has come to that edge, or left it.
+    /// The pointer has come to that margin, or left it.
     pub fn hold(&mut self, cx: &Cx, on: bool) -> Result<()> {
         let Some(b) = &mut self.body else { return Ok(()) };
         b.held = on;
@@ -1132,8 +1215,9 @@ impl Page {
     /// Scroll until the mark is at `top`.
     pub fn drag(&mut self, cx: &Cx, w: &What, top: f32) -> Result<()> {
         let Some(b) = &mut self.body else { return Ok(()) };
-        let room = (b.area.h - b.marked().1).max(1.0);
-        b.go(cx, w, (top - b.area.y) / room * b.limit(), None)
+        let ends = ends(b.area.h);
+        let room = (b.area.h - 2.0 * ends - b.marked().1).max(1.0);
+        b.go(cx, w, (top - b.area.y - ends) / room * b.limit(), None)
     }
 
     /// Let the glass start opening before revealing its contents.
@@ -1323,6 +1407,43 @@ fn hover_neighbors(a: Rect, r: Rect) -> bool {
 mod tests {
     use super::*;
     #[test]
+    fn what_got_stuck_on_its_way_is_put_in_place() {
+        use crate::ui::tests::{screen, state, Easel};
+        use windows::Win32::UI::WindowsAndMessaging::*;
+        let easel = Easel::new();
+        let (st, lens, k) = (state(), Lens::new(&easel.gfx).unwrap(), 1.5);
+        let cx = Cx { gfx: &easel.gfx, st: &st, motion: Motion::default(), ctx: screen(1080.0), scale: k, lens: &lens };
+        let style = GlassStyle::new(&easel.gfx, ardor_compose::Backdrop::Solid, k, (1.0, 1.0), (0.0, 1.0)).unwrap();
+        let s = Surface::new(&cx, &style, (2880.0, 1620.0), &What::Island(ardor_core::config::Island::Apps), rect(100.0, 1000.0, 60.0, 48.0), (0.5, 0.5)).unwrap();
+        let island = play::Carrier::new(&easel.gfx, &s.glass).unwrap();
+        let mark = &s.page.sprites[views::bar::START];
+        let (holder, picture) = mark.pic.as_ref().unwrap();
+        let (all, at): ([Visual; 3], _) = ([island.visual.cast().unwrap(), picture.visual.cast().unwrap(), holder.cast().unwrap()], px(mark.sprite.r, k));
+        // The numbers of what runs in the compositor only come back while messages are handled.
+        let become_so = |want: [(f32, f32, f32, f32); 3]| {
+            let now = || all.each_ref().map(|v| (v.Scale().unwrap(), v.Offset().unwrap())).map(|(s, o)| (s.X, s.Y, o.X, o.Y));
+            let until = Instant::now() + Duration::from_secs(10);
+            while now() != want && Instant::now() < until {
+                let mut m = MSG::default();
+                while unsafe { PeekMessageW(&mut m, None, 0, 0, PM_REMOVE) }.as_bool() {
+                    unsafe { DispatchMessageW(&m) };
+                }
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            assert_eq!(now(), want);
+        };
+        // The lens sees to the size of the holder.
+        for (v, small) in all.iter().zip([0.5, 0.25, 1.0]) {
+            for (name, to) in [(h!("Offset.X"), 7.0), (h!("Offset.Y"), 9.0), (h!("Scale.X"), small), (h!("Scale.Y"), small)].into_iter().take(if small < 1.0 { 4 } else { 2 }) {
+                go(v, name, None, to, None, Duration::ZERO).unwrap();
+            }
+        }
+        become_so([(0.5, 0.5, 7.0, 9.0), (0.25, 0.25, 7.0, 9.0), (1.0, 1.0, 7.0, 9.0)]);
+        s.page.settle(k).unwrap();
+        island.settle().unwrap();
+        become_so([(1.0, 1.0, 0.0, 0.0), (1.0, 1.0, 0.0, 0.0), (1.0, 1.0, at.x, at.y)]);
+    }
+    #[test]
     fn tray_hover_slides_in_both_directions_at_110_dpi() {
         let [a, b, c] = [5.0, 37.0, 69.0].map(|x| px(rect(x, 0.0, 32.0, 32.0), 110.0 / 96.0));
         for (from, to) in [(a, b), (b, a), (b, c), (c, b)] {
@@ -1331,6 +1452,51 @@ mod tests {
         assert!(!hover_neighbors(a, c));
         assert!(!hover_neighbors(a, b.offset(0.0, 2.0)));
         assert!(!hover_neighbors(a, rect(b.x, b.y, a.w + 2.0, b.h)));
+    }
+    #[test]
+    fn the_mark_of_start_turns_around_its_middle_after_a_picture_too() {
+        let easel = crate::ui::tests::Easel::new();
+        let (st, lens) = (crate::ui::tests::state(), Lens::new(&easel.gfx).unwrap());
+        let motion = Motion { style: Default::default(), speed: Default::default(), reduced: true };
+        let cx = Cx { gfx: &easel.gfx, st: &st, motion, ctx: crate::ui::tests::screen(1080.0), scale: 1.0, lens: &lens };
+        let glass = Glass::new(&easel.gfx, (1920.0, 1080.0)).unwrap();
+        let mut page = Page::new(&cx, &glass).unwrap();
+        let mut middle = |draw| {
+            page.out.sprites = vec![Sprite { key: "start:".into(), r: rect(10.0, 10.0, 24.0, 24.0), draw, badge: None, magnify: true }];
+            page.sprites(&cx).unwrap();
+            let c = page.sprites["start:"].pic.as_ref().unwrap().1.visual.CenterPoint().unwrap();
+            (c.X, c.Y)
+        };
+        // A picture stands on the edge of the screen.
+        let picture = || Drawn::Letter("a".into());
+        assert_eq!(middle(picture()), (12.0, 24.0));
+        assert_eq!(middle(Drawn::Mark), (12.0, 12.0));
+        assert_eq!(middle(picture()), (12.0, 24.0));
+    }
+    #[test]
+    fn the_highlight_of_start_goes_with_its_mark() {
+        use ardor_core::config::{Bar, Island};
+        let easel = crate::ui::tests::Easel::new();
+        let (mut st, lens) = (crate::ui::tests::state(), Lens::new(&easel.gfx).unwrap());
+        let motion = Motion { style: Default::default(), speed: Default::default(), reduced: false };
+        for edge in Edge::ALL.iter().copied() {
+            for (size, growth) in [(26.0, 1.4), (26.0, Bar::GROWTH_MIN), (26.0, Bar::GROWTH_MAX), (Bar::ICON_SIZE_MIN, Bar::GROWTH_MAX), (Bar::ICON_SIZE_MAX, Bar::GROWTH_MAX)] {
+                (st.cfg.bar.edge, st.cfg.bar.icon_size, st.cfg.bar.growth) = (edge, size, growth);
+                let cx = Cx { gfx: &easel.gfx, st: &st, motion, ctx: crate::ui::tests::screen(1080.0), scale: 1.0, lens: &lens };
+                let glass = Glass::new(&easel.gfx, (1920.0, 1080.0)).unwrap();
+                let mut page = Page::new(&cx, &glass).unwrap();
+                let (w, h) = views::bar::size(&st, &easel.gfx.shared, cx.ctx, Island::Apps);
+                page.paint(&cx, &glass, &What::Island(Island::Apps), rect(0.0, 0.0, w, h), false).unwrap();
+                let light = page.spot(Place::Chrome(0)).unwrap().r;
+                page.hover(&cx, Some(Place::Chrome(0))).unwrap();
+                page.press(&cx, Place::Chrome(0), Some(light.center_point())).unwrap();
+                let (more, mark) = (st.cfg.bar.grows() - 1.0, &page.sprites[views::bar::START]);
+                let (r, c) = (mark.sprite.r, mark.pic.as_ref().unwrap().0.CenterPoint().unwrap());
+                let light = light.offset((r.w / 2.0 - c.X) * more, (r.h / 2.0 - c.Y) * more);
+                assert!((r.h * 0.285 + 1.0) * (1.0 + more) < light.w.min(light.h) / 2.0, "{edge:?} {size} {growth}: the mark stays inside");
+                assert!(light.x >= 1.0 && light.y >= 1.0 && light.right() <= w - 1.0 && light.bottom() <= h - 1.0, "{edge:?} {size} {growth}: nothing is cut off");
+            }
+        }
     }
     #[test]
     fn strips_meet_without_sharing_a_pixel() {
@@ -1347,6 +1513,27 @@ mod tests {
         }
     }
 
+    #[test]
+    fn the_mark_stays_in_the_margin() {
+        for k in [0.88, 1.0, 1.1, 1.25, 1.5, 1.75, 2.0, 2.25, 3.0] {
+            for list in [200.0, 313.5, 388.0] {
+                for held in [false, true] {
+                    let ((x, w), end, m) = (beside(list, false, held, k), (list * k).round(), (MARGIN * k).round());
+                    assert!(w >= 3.0 && x >= end && x + w <= end + m, "{list} at {k}");
+                    let (x, w) = beside(list, true, held, k);
+                    assert!(w >= 3.0 && x >= -m && x + w <= 0.0, "{list} at {k}, from right to left");
+                }
+            }
+        }
+    }
+    #[test]
+    fn the_mark_stays_inside_the_corner_of_a_menu() {
+        // Seen from the middle of the corner. The list of a menu begins as far from the top as it ends from the side.
+        let (corner, w) = (18.0, beside(0.0, false, true, 1.0).1);
+        let (x, y) = (corner - MARGIN / 2.0, corner - MARGIN - ENDS - w / 2.0);
+        assert!(f32::hypot(x, y) + w / 2.0 < corner);
+        assert_eq!([20.0, 26.0, 300.0].map(ends), [0.0, 1.0, ENDS]);
+    }
     #[test]
     fn ring_skips_glide_when_live_thumbnails_are_present() {
         let s = Some(Spring::new(18.0, 0.9));

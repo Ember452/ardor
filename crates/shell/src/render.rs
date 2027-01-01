@@ -49,6 +49,8 @@ pub fn run(args: &[String]) -> Result<()> {
         crate::icons::LIGHT.store(has("light"), std::sync::atomic::Ordering::Relaxed);
         let scroll: f32 = val("scroll").and_then(|s| s.parse().ok()).unwrap_or(0.0);
         let mut st = demo(!has("light"), val("wall"), val("accent").and_then(Color::parse));
+        // As Windows has it, or `cleartype=on` and `cleartype=off` for the same picture everywhere.
+        st.cleartype = val("cleartype").map_or_else(os::util::cleartype, |v| v == "on");
         if has("12h") {
             st.cfg.general.clock = ardor_core::config::Clock::H12;
         }
@@ -339,7 +341,7 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
             let id = "MSEdge";
             st.players.push(os::media::Player { key: 1, app: id.into(), playing: name == "media-preview", can_play_pause: true, can_prev: true, can_next: true });
             st.owner.insert(401, id.into());
-            st.wins.push(os::wins::Win { hwnd: 401, title: "Northern Lights – The Quiet Hours".into(), aumid: id.into(), exe: String::new(), pid: 1, minimized: true, monitor: 1 });
+            st.wins.push(os::wins::Win { hwnd: 401, title: "Northern Lights – The Quiet Hours".into(), aumid: id.into(), exe: String::new(), pid: 1, minimized: true, monitor: 1, topmost: false });
             What::Windows(id.into())
         }
         "carried" => What::Carried(61),
@@ -457,7 +459,7 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
             st.cfg.weather.town = None;
             What::Settings(Page::Feeds)
         }
-        "menu-sender" => What::Menu(Menu::Sender("Notes".into(), true)),
+        "menu-sender" => What::Menu(Menu::Sender("Notes".into(), "Notes".into(), true)),
         "menu-tray" => {
             (st.in_tray, st.cfg.bar.by_tray) = (true, vec!["Notes".into()]);
             What::Menu(Menu::App("Notes".into()))
@@ -550,6 +552,11 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
                     "music-line" => st.cfg.pill.progress = true,
                     "music-lyrics" => sing(st),
                     "music-keys" => st.keys = Some(Keys { monitor: 1, width: 0.0, hold: false }),
+                    "music-video" => {
+                        let t = st.track.as_mut()?;
+                        (t.can_next, t.can_prev) = (false, false);
+                        st.keys = Some(Keys { monitor: 1, width: 0.0, hold: false });
+                    }
                     "music-long" => {
                         st.track.as_mut()?.title = "Northern Lights over the Old Harbour".into();
                         st.keys = Some(Keys { monitor: 1, width: 0.0, hold: false });
@@ -603,7 +610,7 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
 /// Somebody pays for more than one plan, all of them on the bar.
 fn many(st: &mut State) {
     let utc = os::util::now();
-    let win = |label: &str, used, left: i64, days: i64| Window { label: label.into(), used, resets_at: utc + left, length: if days == 0 { 18000 } else { days * 86400 }, worth: None };
+    let win = |label: &str, used, left: i64, days: i64| Window { label: label.into(), used, resets_at: utc + left, length: if days == 0 { 18000 } else { days * 86400 }, ..Default::default() };
     let month = |used| win("", used, 12 * 86400, 30);
     let plan = |name: &str, maker: &str, windows| Plan { id: name.into(), name: name.into(), maker: maker.into(), windows, seen: utc, ..Default::default() };
     st.accounts = vec![
@@ -786,6 +793,9 @@ fn glass(p: &mut Painter, st: &State, r: Rect, radius: f32) {
         let g = i as f32 * 1.6;
         p.fill(rect(r.x - g, r.y - g + 5.0, r.w + 2.0 * g, r.h + 2.0 * g), radius + g, Color::BLACK.alpha(shadow));
     }
+    if st.solid_glass() {
+        p.fill(r, radius, st.pal.solid);
+    }
     p.fill_gradient(r, radius, &[(0.0, st.pal.tint.0), (1.0, st.pal.tint.1)], false);
     p.stroke(r, radius, if st.pal.edge.is_some() { 2.0 } else { 1.0 }, st.pal.rim.0);
 }
@@ -888,6 +898,7 @@ fn paint(gfx: &Rc<Gfx>, st: &State, list: &[What], open: Option<&What>, screen: 
     };
     let (pw, ph) = ((w * scale) as u32, (h * scale) as u32);
     let px = gfx.offscreen(pw, ph, scale, |p| {
+        p.ground(st.ground());
         match st.desktops.get(&ctx.monitor) {
             Some(b) => p.image(b, p.area(), 0.0, 1.0),
             None => p.fill_gradient(p.area(), 0.0, &[(0.0, rgb(0x3a4a7a)), (1.0, rgb(0xb0688c))], true),
@@ -940,7 +951,7 @@ fn paint(gfx: &Rc<Gfx>, st: &State, list: &[What], open: Option<&What>, screen: 
 }
 
 /// A made-up day, so that every view has something to show.
-fn demo(dark: bool, wall: Option<&str>, accent: Option<Color>) -> State {
+pub fn demo(dark: bool, wall: Option<&str>, accent: Option<Color>) -> State {
     let mut cfg = Config::default();
     cfg.general.name = "Ada".into();
     cfg.bar.order = vec![Island::Wallpaper, Island::Github, Island::Cpu, Island::Memory, Island::Status, Island::Pill, Island::Apps, Island::Ai, Island::Disk];
@@ -1010,7 +1021,7 @@ fn demo(dark: bool, wall: Option<&str>, accent: Option<Color>) -> State {
                 62 => "Recipes",
                 _ => "Ideas for the garden",
             };
-            st.wins.push(os::wins::Win { hwnd: *w, title: title.into(), aumid: t.id.clone(), exe: String::new(), pid: 1, minimized: w % 4 == 3, monitor: 1 });
+            st.wins.push(os::wins::Win { hwnd: *w, title: title.into(), aumid: t.id.clone(), exe: String::new(), pid: 1, minimized: w % 4 == 3, monitor: 1, topmost: false });
         }
     }
     st.left_out = vec![("MSEdge".into(), Aside::ClickThrough), ("Notes".into(), Aside::Asked)];
@@ -1065,6 +1076,7 @@ fn demo(dark: bool, wall: Option<&str>, accent: Option<Color>) -> State {
     st.net = os::net::Net {
         online: true,
         name: "Lighthouse".into(),
+        wifi_name: Some("Lighthouse".into()),
         wireless: true,
         bars: 3,
         wifi: Some(true),
@@ -1104,7 +1116,7 @@ fn demo(dark: bool, wall: Option<&str>, accent: Option<Color>) -> State {
     st.plans = vec![os::power::Plan { id: 1, name: "Balanced".into(), active: true }, os::power::Plan { id: 2, name: "High performance".into(), active: false }];
     const GB: u64 = 1 << 30;
     let disk = |letter, label: &str, free, total, busy| os::stats::Disk { letter, label: label.into(), free: free * GB, total: total * GB, busy };
-    let gpu = |id, name: &str, load, used, total, celsius| os::stats::Gpu { id, name: name.into(), load, used, total, celsius };
+    let gpu = |id, name: &str, load, used, total, celsius| os::stats::Gpu { id, name: name.into(), load, used, total, celsius, screens: vec![] };
     st.stats = os::stats::Stats {
         cpu: 0.41,
         uptime: 3 * 86400 + 4 * 3600,
@@ -1182,7 +1194,7 @@ fn demo(dark: bool, wall: Option<&str>, accent: Option<Color>) -> State {
             })
             .collect(),
     });
-    let win = |label: &str, used, left, length| Window { label: label.into(), used, resets_at: utc + left, length, worth: None };
+    let win = |label: &str, used, left, length| Window { label: label.into(), used, resets_at: utc + left, length, ..Default::default() };
     let plan = |id: &str, name: &str, maker: &str, windows, ago| Plan { id: id.into(), name: name.into(), maker: maker.into(), windows, seen: utc - ago, ..Default::default() };
     st.accounts = vec![
         plan("claude", "Claude", "Claude", vec![win("", 58.0, 7200, 18000), win("", 34.0, 4 * 86400, 7 * 86400)], 0),
@@ -1199,4 +1211,42 @@ fn demo(dark: bool, wall: Option<&str>, accent: Option<Color>) -> State {
     st.wallpapers = os::wallpaper::choices(12);
     st.towns = vec![];
     st
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The mark of a list and the pointer that drags it need room of their own.
+    #[test]
+    fn nothing_is_in_the_margin_beside_a_list() {
+        let easel = crate::ui::tests::Easel::new();
+        let ctx = Ctx { apps: 0, monitor: 0, w: 1366.0, h: 600.0 };
+        let lists = "month notes-many start start-small start-large start-list start-folder search clips clips-pictures quick quick-all mixer wifi bluetooth vpn sound lyrics power weather update find menu menu-fonts menu-language menu-letters menu-start menu-bar menu-system";
+        let pages = Page::ALL.map(What::Settings);
+        let (mut seen, mut bad) = (0, vec![]);
+        for (name, rtl) in lists.split(' ').chain(["home"]).flat_map(|n| [(n, false), (n, true)]) {
+            let mut st = demo(true, None, None);
+            st.rtl = rtl;
+            st.fonts = (0..90).map(|i| format!("Font {i}")).collect();
+            let mut views = pick(&mut st, name).unwrap_or_else(|| panic!("{name}"));
+            if name == "home" {
+                views.extend(pages.iter().cloned());
+            }
+            for w in views {
+                let size = views::size(&st, &easel.gfx.shared, ctx, &w);
+                let out = easel.draw(&st, ctx, size, |ui| views::draw(ui, &w));
+                for (a, _) in out.body.into_iter().chain(out.day) {
+                    seen += 1;
+                    let m = rect(if rtl { a.x - crate::surface::MARGIN } else { a.right() }, a.y, crate::surface::MARGIN, a.h);
+                    let over = |r: Rect| r.x < m.right() && r.right() > m.x && r.y < m.bottom() && r.bottom() > m.y;
+                    if m.x < 0.0 || m.right() > size.0 {
+                        bad.push(format!("{name} {rtl} {w:?}: {a:?} in {size:?}"));
+                    }
+                    bad.extend(out.spots.iter().filter(|s| over(s.r)).map(|s| format!("{name} {rtl} {w:?}: {} {:?}", s.label, s.r)));
+                }
+            }
+        }
+        assert!(bad.is_empty() && seen > 60, "{seen} lists\n{}", bad.join("\n"));
+    }
 }

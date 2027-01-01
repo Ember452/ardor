@@ -331,7 +331,8 @@ pub fn media_audio<'a>(source: &str, mixer: impl Iterator<Item = &'a str>, apps:
         .filter(|exe| !exe.is_empty())
         .filter(|exe| same(exe) || file && exe.rsplit('\\').next().is_some_and(same) || apps.clone().any(|(id, program)| same(id) && exe.eq_ignore_ascii_case(program)) || inside(exe));
     let first = all.next()?;
-    all.next().is_none().then_some(first)
+    let Some(second) = all.next() else { return Some(first) };
+    (inside(first) && inside(second) && all.all(inside)).then_some(first)
 }
 
 /// Something pinned to the Windows taskbar.
@@ -389,6 +390,13 @@ pub fn own_shortcut<'a>(aumid: &str, shortcuts: &'a [Shortcut], apps: &[(&str, &
     (s.program.is_empty() && !s.file.is_empty() && !apps.iter().any(|a| a.0.eq_ignore_ascii_case(aumid))).then_some(&s.file)
 }
 
+/// Where a pin that stands for more than a program goes: the shortcut. A console file sits in the program that
+/// shows it, so the icon is in the shortcut, and so are the arguments — Hyper-V Manager is one console file of many
+/// in mmc.exe.
+pub fn pin_file<'a>(id: &'a str, shortcuts: &'a [Shortcut]) -> &'a str {
+    shortcuts.iter().find(|s| s.id == id).filter(|s| s.program.is_empty() && !s.file.is_empty()).map_or(id, |s| &s.file)
+}
+
 /// Whether an id is that of one profile of the browser `app`: they add the profile to their own id, after a dot. The first
 /// profile goes by the id of the browser.
 pub fn is_profile(id: &str, app: &str) -> bool {
@@ -410,6 +418,13 @@ pub fn pinned_as<'a>(app: &'a str, pins: &'a [String], shortcuts: &[Shortcut]) -
     }
     let mut files = shortcuts.iter().filter(|s| !app.is_empty() && s.id.eq_ignore_ascii_case(app)).filter_map(|s| pin(&s.file));
     files.next().filter(|f| files.all(|o| o == *f)).map_or(app, |f| f)
+}
+
+/// The button of a browser its only open profile goes to, if just the browser itself is pinned: `pin` is that button and `id`
+/// the one the profile would get. As soon as a second one is `open`, or it is pinned itself, they stay apart.
+pub fn only_profile<'a>(id: &str, pin: &str, pins: &[String], mut open: impl Iterator<Item = &'a str>) -> bool {
+    let pinned = |id: &str| pins.iter().any(|p| p.eq_ignore_ascii_case(id));
+    pinned(pin) && !pinned(id) && open.all(|o| o == id)
 }
 
 #[cfg(test)]
@@ -697,6 +712,14 @@ mod tests {
         assert_eq!(pinned("", &[r"C:\Pins\Browser.lnk"]), "");
     }
     #[test]
+    fn one_profile_alone_goes_to_the_pin_of_its_browser() {
+        let alone = |pins: &[&str], open: &[&str]| only_profile("B.Profile1", "B", &s(pins), open.iter().copied());
+        assert!(alone(&["A", "B"], &["B.Profile1", "B.Profile1"]), "two windows of it");
+        assert!(!alone(&["B"], &["B.Profile1", "B.Profile2"]) && !alone(&["B"], &["B", "B.Profile1"]), "there are two");
+        assert!(!alone(&["B", "b.profile1"], &["B.Profile1"]), "it has a pin of its own");
+        assert!(!alone(&["A"], &["B.Profile1"]), "the browser has none");
+    }
+    #[test]
     fn pins_that_come_late_still_lead() {
         let w = [(1, "c".to_string()), (2, "x".into()), (3, "a".into())];
         let mut o = vec![];
@@ -754,6 +777,13 @@ mod tests {
         assert_eq!(find("Store!Music", r"C:\Apps"), Some(player));
         assert_eq!((find("player.exe", ""), find("", ""), find("Unknown", "")), (None, None, None));
         assert_eq!(media_audio("PLAYER.EXE", ["", player].into_iter(), apps.into_iter(), ""), Some(player));
+        let pkg = r"C:\Program Files\WindowsApps\AppleInc.AppleMusicWin_1.5.0.0_x64__nzyj5cx40ttqa";
+        let (agent, ui) = (
+            r"C:\Program Files\WindowsApps\AppleInc.AppleMusicWin_1.5.0.0_x64__nzyj5cx40ttqa\AMPLibraryAgent.exe",
+            r"C:\Program Files\WindowsApps\AppleInc.AppleMusicWin_1.5.0.0_x64__nzyj5cx40ttqa\AppleMusic.exe",
+        );
+        assert_eq!(media_audio("AppleInc.AppleMusicWin_nzyj5cx40ttqa!App", [agent, ui].into_iter(), [].into_iter(), pkg), Some(agent));
+        assert_eq!(media_audio("AppleInc.AppleMusicWin_nzyj5cx40ttqa!App", [agent, other].into_iter(), [("AppleInc.AppleMusicWin_nzyj5cx40ttqa!App", other)].into_iter(), pkg), None);
     }
     #[test]
     fn the_window_with_the_song_in_its_title() {
@@ -762,6 +792,18 @@ mod tests {
         assert_eq!([1, 3].map(|active| playing("In another tab", &all, active)), [Some(1), Some(3)]);
         assert_eq!((playing(" ", &all, 9), playing("Northern Lights", &[], 1)), (Some(1), None));
     }
+    #[test]
+    fn a_pin_with_arguments_goes_by_its_shortcut() {
+        // Hyper-V Manager is a console file in mmc.exe: the icon and the arguments are both in the shortcut.
+        let shortcuts = [
+            Shortcut { id: r"C://Windows//System32//mmc.exe".into(), program: String::new(), file: r"C://Pins//Hyper-V Manager.lnk".into() },
+            Shortcut { id: r"C://Pins//Editor.exe".into(), program: r"C://Pins//Editor.exe".into(), file: r"C://Pins//Editor.lnk".into() },
+        ];
+        assert_eq!(pin_file(&shortcuts[0].id, &shortcuts), r"C://Pins//Hyper-V Manager.lnk");
+        assert_eq!(pin_file(&shortcuts[1].id, &shortcuts), r"C://Pins//Editor.exe", "a program of its own starts as it is");
+        assert_eq!(pin_file("gone", &shortcuts), "gone", "nothing known about it");
+    }
+
     #[test]
     fn whose_window() {
         let apps = [

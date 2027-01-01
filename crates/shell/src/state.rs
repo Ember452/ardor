@@ -4,7 +4,7 @@ use ardor_compose::Bitmap;
 use ardor_core::agents::{Agent, Maker, Phase};
 use ardor_core::calendars::{self, Day};
 use ardor_core::color::{Color, Contrast, Palette};
-use ardor_core::config::{Agents, Animations, AppsOn, AtRest, Border, Calendar, Config, Corner, DateShows, Hide, Island, Previews, Profile, Saving, Several, Tool, TrayDrop};
+use ardor_core::config::{Agents, Animations, AppsOn, AtRest, Border, Calendar, Config, Corner, DateShows, Glass, Hide, Island, Previews, Profile, Saving, Several, Tool, TrayDrop};
 use ardor_core::date::{countdown, minutes, Date};
 use ardor_core::edit::TextBox;
 use ardor_core::feeds::{Town, Weather};
@@ -23,6 +23,7 @@ use ardor_platform as os;
 use ardor_platform::image::Pixels;
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
+use std::path::Path;
 use std::rc::Rc;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -118,7 +119,7 @@ pub enum Menu {
     Limits,
     Stash(u64),
     /// Whoever sent a notification, or only flashed.
-    Sender(String, bool),
+    Sender(String, String, bool),
     /// A program that may have nothing but its icon in the notification area.
     Tray(Option<u32>, String),
     /// The virtual desktops.
@@ -276,7 +277,8 @@ pub enum Act {
     ChooseIcon(String),
     ResetIcon(String),
     CloseApp(String),
-    EndTask(String),
+    /// All programs of an app, or only that of one window.
+    EndTask(String, Option<isize>),
     EndProcess(u32),
     EndProgram(os::stats::Process),
     Window(isize),
@@ -288,7 +290,7 @@ pub enum Act {
     TaskView,
     EmptyRecycleBin,
     /// Say nothing more about that app, or only not when it flashes; or do it again.
-    Hush(String, bool),
+    Hush(String, String, bool),
     /// Let go of the drive with that number, so that it can be pulled out.
     Eject(u32),
     CloseWindow(isize),
@@ -606,6 +608,8 @@ pub struct State {
     pub week: usize,
     /// While a contrast theme is on in Windows, its colours are the ones to use.
     pub contrast: Option<Contrast>,
+    /// Windows smooths text with the colours of the pixels.
+    pub cleartype: bool,
     pub pal: Palette,
     /// Taken from the wallpaper.
     pub accent: Color,
@@ -696,6 +700,7 @@ pub struct State {
     /// The sender whose notifications are all listed.
     pub unfolded: Option<String>,
     pub toast: Option<Toast>,
+    waiting: VecDeque<(u32, Instant)>,
     /// The threads of T3 Code, once they are known.
     pub agents: Option<Vec<Agent>>,
     pub code: Option<Code>,
@@ -848,6 +853,7 @@ impl State {
             rtl: false,
             week: 0,
             contrast: None,
+            cleartype: false,
             accent,
             now,
             user: String::new(),
@@ -908,6 +914,7 @@ impl State {
             notes_denied: false,
             unfolded: None,
             toast: None,
+            waiting: VecDeque::new(),
             code: None,
             shot: None,
             volume_until: None,
@@ -989,6 +996,14 @@ impl State {
             Saving::Always => true,
             Saving::Never => false,
         }
+    }
+    /// Without transparency in Windows there is nothing to blur, and a contrast theme wants a plain background.
+    pub fn solid_glass(&self) -> bool {
+        !self.look.transparency || self.contrast.is_some() || self.cfg.look.glass == Glass::Solid
+    }
+    /// What text is drawn on with ClearType, if Windows uses it. See `Palette::ground`.
+    pub fn ground(&self) -> Option<Color> {
+        self.pal.ground(self.solid_glass()).filter(|_| self.cleartype)
     }
     /// The colours for everything.
     pub fn colour(&mut self, dark: bool, accent: Color) {
@@ -1105,17 +1120,47 @@ impl State {
     }
     /// The app behind a notification. Some programs send theirs under a name of their own.
     pub fn sender(&self, n: &os::notify::Note) -> String {
+        if Path::new(&n.aumid).is_absolute() {
+            return self.tray_sender(&n.aumid);
+        }
         self.sender_of(&n.aumid, &n.app)
+    }
+    pub fn tray_sender(&self, path: &str) -> String {
+        let id = self.app_of(path.into());
+        if self.app(&id).is_some_and(|a| a.shared) {
+            return path.into();
+        }
+        id
     }
     /// Is nothing to be said about it?
     pub fn mutes(&self, n: &os::notify::Note) -> bool {
-        let muted = &self.cfg.alerts.muted;
-        muted.contains(&n.aumid) || !muted.is_empty() && muted.contains(&self.sender(n))
+        !self.cfg.alerts.muted.is_empty() && self.muted(&self.sender(n), &n.aumid)
+    }
+    pub fn muted(&self, id: &str, raw: &str) -> bool {
+        self.cfg.alerts.muted.iter().any(|saved| self.same_sender(saved, id, raw))
+    }
+    pub fn same_sender(&self, saved: &str, id: &str, raw: &str) -> bool {
+        if saved == raw || saved == id {
+            return true;
+        }
+        let Some(path) = self.sender_path(saved) else { return false };
+        let matches = |key| self.sender_path(key).is_some_and(|p| path.eq_ignore_ascii_case(&p));
+        matches(raw) || raw != id && matches(id)
+    }
+    // A tray balloon can arrive before the list of installed apps, leaving us only its executable.
+    fn sender_path(&self, id: &str) -> Option<String> {
+        if Path::new(id).is_absolute() {
+            return Some(id.into());
+        }
+        let app = self.app(id);
+        if app.is_some_and(|a| a.shared) {
+            return None;
+        }
+        os::apps::sender_exe(id).or_else(|| app.filter(|a| Path::new(&a.target).is_absolute()).map(|a| a.target.clone()))
     }
     pub fn sender_of(&self, id: &str, name: &str) -> String {
-        let under = |a: &str| id.strip_prefix(a).is_some_and(|r| r.starts_with('.'));
-        let app = self.apps.iter().find(|a| a.id == *id).or_else(|| self.apps.iter().filter(|a| under(&a.id)).max_by_key(|a| a.id.len()));
-        app.or_else(|| self.apps.iter().find(|a| !name.is_empty() && a.name == *name)).map_or(id, |a| &a.id).to_string()
+        let apps: Vec<(&str, &str)> = self.apps.iter().map(|a| (a.id.as_str(), a.name.as_str())).collect();
+        ardor_core::toast::sender(id, name, &apps).to_string()
     }
     /// The list of notifications: the newest of each sender with the others behind it. With one sender there is nothing
     /// to keep apart.
@@ -1161,9 +1206,19 @@ impl State {
     pub fn app(&self, id: &str) -> Option<&os::apps::App> {
         self.apps.iter().find(|a| a.id == id)
     }
+    /// The picture of a task button. A pin that stands for more than a program, as one of the consoles
+    /// does, shows the icon of its shortcut, which is the one Windows shows as well.
+    pub fn task_icon<'a>(&'a self, t: &'a Task) -> &'a str {
+        ardor_core::tasks::pin_file(&t.id, &self.shortcuts)
+    }
     /// The profile of a browser that a button stands for, if it is one without a shortcut on the taskbar.
     pub fn profile(&self, id: &str) -> Option<&Profile> {
         self.profiles.get(id).or_else(|| self.cfg.bar.profiles.get(id))
+    }
+    /// The profile that is behind the button of its browser while it is the only one open, else what the button is itself.
+    pub fn stands_for<'a>(&'a self, id: &'a str) -> &'a str {
+        let first = self.wins.iter().find(|w| self.owner.get(&w.hwnd).is_some_and(|o| o == id));
+        first.map(|w| w.aumid.as_str()).filter(|a| self.profiles.contains_key(*a)).unwrap_or(id)
     }
     pub fn pins(&self) -> &[String] {
         self.cfg.bar.pins.as_deref().unwrap_or(&self.taskbar_pins)
@@ -1215,6 +1270,14 @@ impl State {
             all
         }
     }
+    /// The programs behind the windows of an app, or behind one of them: each window can have its own.
+    pub fn programs(&self, id: &str, window: Option<isize>) -> Vec<u32> {
+        let own = |w: &&os::wins::Win| self.owner.get(&w.hwnd).is_some_and(|o| o == id) && window.is_none_or(|h| h == w.hwnd);
+        let mut pids: Vec<u32> = self.wins.iter().filter(own).map(|w| w.pid).collect();
+        pids.sort_unstable();
+        pids.dedup();
+        pids
+    }
     /// The window that a button stands for, if each has its own.
     pub fn one(&self, t: &Task) -> Option<&os::wins::Win> {
         let w = t.windows.first().filter(|_| self.cfg.bar.several == Several::Apart)?;
@@ -1236,6 +1299,14 @@ impl State {
         }
         let of = |key: &String| (0..self.tray.len()).filter(|i| self.tray[*i].available() && self.tray[*i].pin_key == *key).collect::<Vec<_>>();
         bar.tray_pins.iter().flat_map(of).collect()
+    }
+    /// The graphics card an island or panel on that screen is about: the chosen one, which comes first, or the one of
+    /// the screen, or else the busiest, which comes first as well.
+    pub fn card_on(&self, monitor: isize) -> Option<&os::stats::Gpu> {
+        let all = &self.stats.gpus;
+        let chosen = all.first().filter(|g| g.name == self.cfg.bar.card);
+        let here = || ardor_core::gpu::of_screen(all.iter().map(|g| g.screens.as_slice()), monitor).map(|i| &all[i]);
+        chosen.or_else(here).or(all.first())
     }
     /// The names of the graphics cards. Two of the same model cannot be told apart.
     pub fn cards(&self) -> Vec<&str> {
@@ -1283,6 +1354,33 @@ impl State {
             own
         }
     }
+    /// What may be the program of a player, by the names it goes by, and the folder of its package.
+    fn programs_of(&self, source: &str) -> (Vec<(&str, &str)>, &str) {
+        let app = self.apps.iter().find(|a| a.id.eq_ignore_ascii_case(source));
+        let windows = self.wins.iter().flat_map(|w| [w.aumid.as_str(), self.owner.get(&w.hwnd).map_or("", String::as_str)].map(|id| (id, w.exe.as_str())));
+        (windows.chain(app.map(|a| (a.id.as_str(), a.target.as_str()))).collect(), app.map_or("", |a| a.place.trim_end_matches('\\')))
+    }
+    /// The one in the mixer that is this player, if it is certain.
+    pub fn session_of(&self, source: &str) -> Option<&os::audio::Session> {
+        let (programs, place) = self.programs_of(source);
+        let mixer = &self.sound.sessions;
+        let exe = ardor_core::tasks::media_audio(source, mixer.iter().map(|s| s.exe.as_str()), programs.into_iter(), place)?;
+        mixer.iter().find(|s| s.exe == exe)
+    }
+    /// Tells the program of this player from others that make a sound, as things are now.
+    pub fn which_plays(&self, source: &str) -> os::audio::Which {
+        let (programs, place) = self.programs_of(source);
+        let programs: Vec<_> = programs.into_iter().map(|(id, exe)| (id.to_string(), exe.to_string())).collect();
+        let (source, place) = (source.to_string(), place.to_string());
+        Box::new(move |files| {
+            // A program can be in there more than once.
+            let mut files = files.to_vec();
+            files.sort_unstable();
+            files.dedup();
+            let programs = programs.iter().map(|(id, exe)| (id.as_str(), exe.as_str()));
+            ardor_core::tasks::media_audio(&source, files.into_iter(), programs, &place).map(str::to_string)
+        })
+    }
     /// Of the small things that change the pill says only the last one.
     pub fn hush(&mut self) {
         (self.volume_until, self.light, self.hint, self.keyboard_until) = (None, None, None, None);
@@ -1294,10 +1392,71 @@ impl State {
     fn heard(&self, t: &os::media::Track) -> bool {
         self.cfg.pill.music && !self.cfg.pill.quiet.contains(&t.app)
     }
+    pub fn lyric_time(&self) -> Option<f64> {
+        let track = self.music()?;
+        Some(lyrics::display_time(&track.app, track.now()))
+    }
     /// The number of the line that is being sung.
     pub fn line(&self) -> Option<usize> {
-        lyrics::line_at(self.lyrics.as_ref()?, self.music()?.now())
+        lyrics::line_at(self.lyrics.as_ref()?, self.lyric_time()?)
     }
+    // The corner card has its own space. Only a message in the pill also waits for
+    // the volume indicator, a screenshot or a sign-in code to go away.
+    fn busy_telling(&self, now: Instant) -> bool {
+        self.toast.as_ref().is_some_and(|t| t.until > now)
+            || self.cfg.alerts.card == Corner::Off
+                && [self.volume_until, self.keyboard_until, self.light.map(|l| l.1), self.hint.as_ref().map(|h| h.until), self.shot.map(|s| s.until), self.code.as_ref().map(|c| c.until)]
+                    .into_iter()
+                    .flatten()
+                    .any(|until| until > now)
+    }
+    pub fn prune_waiting(&mut self) {
+        self.waiting.retain(|(id, _)| self.notes.iter().any(|n| n.id == *id));
+    }
+    pub fn forget_waiting(&mut self, id: u32) {
+        self.waiting.retain(|(i, _)| *i != id);
+    }
+    // A burst of messages often arrives in one read. Keep the usual last-wins
+    // behaviour between desktop apps, and replace a visible message in place.
+    pub fn wait_to_tell(&mut self, n: &os::notify::Note, now: Instant) -> bool {
+        use ardor_core::toast::from_phone;
+        let active = self.toast.as_ref().filter(|t| t.until > now);
+        if n.id == 0 || active.is_some_and(|t| t.note.id == n.id) {
+            return false;
+        }
+        if !(from_phone(&n.aumid) && self.busy_telling(now) || active.is_some_and(|t| from_phone(&t.note.aumid))) {
+            return false;
+        }
+        self.forget_waiting(n.id);
+        if self.waiting.len() == 6 {
+            self.waiting.pop_front();
+        }
+        self.waiting.push_back((n.id, now));
+        true
+    }
+    // Only keep IDs. When the existing pill timer fires, check the latest inbox.
+    pub fn waiting_note(&mut self, now: Instant) -> Option<os::notify::Note> {
+        if self.waiting.is_empty() {
+            return None;
+        }
+        if self.notes_denied || !self.cfg.alerts.in_pill || self.cfg.alerts.do_not_disturb || self.notes.is_empty() {
+            self.waiting.clear();
+            return None;
+        }
+        if self.busy_telling(now) {
+            return None;
+        }
+        while let Some((id, at)) = self.waiting.pop_front() {
+            if now.duration_since(at) >= Duration::from_secs(30) {
+                continue;
+            }
+            if let Some(n) = self.notes.iter().find(|n| n.id == id && !self.mutes(n)) {
+                return Some(n.clone());
+            }
+        }
+        None
+    }
+
     /// Is this a screen that tells about what is new?
     pub fn tells(&self, monitor: isize) -> bool {
         self.told_on.is_none_or(|m| m == monitor)
@@ -1361,7 +1520,8 @@ impl State {
     pub fn between_songs(&self, next: Option<&os::media::Track>, open: bool) -> bool {
         let Some(now) = &self.track else { return false };
         let Some(next) = next else { return true };
-        !open && now.playing && !next.playing && now.app == next.app && (self.next_event().is_some() || !self.busy_agents().is_empty())
+        let news = self.cfg.home.new_songs && self.heard(next);
+        !open && now.playing && !next.playing && now.app == next.app && (news || self.next_event().is_some() || !self.busy_agents().is_empty())
     }
     /// How long the pill shows what has become of the music, if that is news.
     pub fn song_news(&self, next: Option<&os::media::Track>) -> Option<Duration> {
@@ -1369,7 +1529,8 @@ impl State {
         if (&was.title, &was.artist, &was.app) != (&is.title, &is.artist, &is.app) {
             is.playing.then_some(Duration::from_millis(2500))
         } else {
-            (was.playing != is.playing).then_some(Duration::from_millis(1500))
+            let jumped = (is.now() - was.now()).abs() >= 1.5;
+            (was.playing != is.playing && !jumped).then_some(Duration::from_millis(1500))
         }
     }
     /// When silent music leaves the pill to what the user has chosen to see there. The greeting has always waited for its end.
@@ -1564,13 +1725,47 @@ pub mod tests {
         // An app is quiet with all of its senders, and one that is in no list goes by its own name.
         st.cfg.alerts.muted = vec!["Mail".into(), "Some.Program".into()];
         assert_eq!(["Mail", "Mail.Work", "Some.Program", "Chat"].map(|a| st.mutes(&note(1, a, "", 0))), [true, true, true, false]);
+
+        let exe = r"C:\Tools\Mem Reduct\memreduct.exe";
+        st.apps = vec![os::apps::App { id: "MemReduct".into(), target: exe.into(), ..Default::default() }];
+        st.cfg.alerts.muted = vec![r"C:\Tools\Mem Reduct\MemReduct.exe".into()];
+        assert!(st.mutes(&note(1, "MemReduct", "", 0)));
+        st.apps[0].shared = true;
+        assert!(!st.mutes(&note(1, "MemReduct", "", 0)));
+        st.apps[0].shared = false;
+        st.cfg.alerts.muted = vec!["MemReduct".into()];
+        assert!(st.mutes(&note(0, exe, "", 0)));
+        st.apps[0].name = "memreduct".into();
+        let mut other = note(0, r"D:\Other\memreduct.exe", "", 0);
+        other.app = "memreduct".into();
+        assert!(!st.mutes(&other));
+
+        st.apps[0].target = r"C:\Tools\Mem Reduct\Update.exe".into();
+        let child = r"C:\Tools\Mem Reduct\app-1.2\memreduct.exe";
+        st.cfg.alerts.muted = vec![child.into()];
+        let tray = note(0, child, "", 0);
+        assert_eq!(st.sender(&tray), "MemReduct");
+        assert!(st.mutes(&tray));
+
+        st.apps.clear();
+        let id = r"{6D809377-6AF0-444B-8957-A3773F02200E}\Mem Reduct\memreduct.exe";
+        let path = os::apps::sender_exe(id).unwrap();
+        assert!(path.ends_with(r"\Mem Reduct\memreduct.exe"));
+        st.cfg.alerts.muted = vec![id.into()];
+        assert!(st.mutes(&note(0, &path, "", 0)));
+        st.cfg.alerts.muted = vec![path];
+        assert!(st.mutes(&note(1, id, "", 0)));
+        st.apps.push(os::apps::App { id: "Launcher".into(), name: "Mem Reduct".into(), target: r"C:\Tools\Update.exe".into(), ..Default::default() });
+        let mut filed = note(1, id, "", 0);
+        filed.app = "Mem Reduct".into();
+        assert!(st.mutes(&filed));
     }
     #[test]
     fn a_second_screen_shows_what_is_on_it() {
         let mut st = State::new(Config::default(), os::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, language: "en", accent: None });
         (st.main, st.bars) = (1, vec![1, 2]);
         for (hwnd, id, monitor) in [(10, "a", 1), (11, "a", 2), (12, "b", 1)] {
-            st.wins.push(os::wins::Win { hwnd, title: "x".into(), aumid: id.into(), exe: String::new(), pid: 1, minimized: false, monitor });
+            st.wins.push(os::wins::Win { hwnd, title: "x".into(), aumid: id.into(), exe: String::new(), pid: 1, minimized: false, monitor, topmost: false });
             st.owner.insert(hwnd, id.into());
         }
         let task = |id: &str, windows: &[isize], pinned| Task { id: id.into(), windows: windows.to_vec(), pinned };
@@ -1585,7 +1780,7 @@ pub mod tests {
         st.cfg.bar.apps_on = AppsOn::Own;
         assert_eq!((shown(&st, 1), shown(&st, 2)), ("pin0 a1 b1".into(), "a1".into()));
         // Nor may a window on a screen without a bar go missing.
-        st.wins.push(os::wins::Win { hwnd: 13, title: "x".into(), aumid: "c".into(), exe: String::new(), pid: 1, minimized: false, monitor: 3 });
+        st.wins.push(os::wins::Win { hwnd: 13, title: "x".into(), aumid: "c".into(), exe: String::new(), pid: 1, minimized: false, monitor: 3, topmost: false });
         st.owner.insert(13, "c".into());
         st.tasks.push(task("c", &[13], false));
         assert_eq!((shown(&st, 1), shown(&st, 2), windows(&st, "c", 1)), ("pin0 a1 b1 c1".into(), "a1".into(), vec![13]));
@@ -1636,6 +1831,55 @@ pub mod tests {
         st.cfg.general.second_calendar = Calendar::Persian;
         assert_eq!(st.second(st.day), None);
     }
+    #[test]
+    fn phone_messages_wait_for_the_pill_and_use_only_the_latest_text() {
+        let mut st = with(vec![]);
+        let now = Instant::now();
+        st.cfg.alerts.in_pill = true;
+        let phone = |id| os::notify::Note {
+            id,
+            app: "Phone Link".into(),
+            aumid: format!("Microsoft.YourPhone_8wekyb3d8bbwe!Chat{id}"),
+            title: "Chat".into(),
+            body: String::new(),
+            at: 0,
+            face: None,
+            click: None,
+            source: None,
+            tray: None,
+            asks: false,
+        };
+        st.notes = (1..=5).map(phone).collect();
+        assert!(!st.wait_to_tell(&phone(1), now));
+        st.toast = Some(Toast { note: phone(1), until: now + Duration::from_secs(3), to: To::Sender });
+        assert!(!st.wait_to_tell(&phone(1), now));
+        for id in [2, 3, 4, 4, 5] {
+            assert!(st.wait_to_tell(&phone(id), now));
+        }
+        assert!(st.waiting_note(now).is_none());
+        st.notes.retain(|n| n.id != 2);
+        st.cfg.alerts.muted.push(phone(3).aumid);
+        st.notes.iter_mut().find(|n| n.id == 4).unwrap().body = "Updated".into();
+        let later = now + Duration::from_secs(4);
+        assert_eq!(st.waiting_note(later).unwrap().body, "Updated");
+        assert_eq!(st.waiting_note(later).unwrap().id, 5);
+        assert!(st.waiting_note(later).is_none());
+        st.volume_until = Some(later);
+        st.cfg.alerts.card = Corner::Off;
+        st.toast = None;
+        assert!(st.wait_to_tell(&phone(4), now));
+        assert!(st.waiting_note(now + Duration::from_secs(31)).is_none());
+        for id in 1..10 {
+            assert!(st.wait_to_tell(&phone(id), now));
+        }
+        assert_eq!(st.waiting.len(), 6);
+        st.prune_waiting();
+        assert_eq!(st.waiting.len(), 2);
+        st.cfg.alerts.do_not_disturb = true;
+        assert!(st.waiting_note(later).is_none());
+        assert!(st.waiting.is_empty());
+    }
+
     #[test]
     fn a_stale_notification_click_cannot_open_a_different_toast() {
         let mut st = State::new(Config::default(), os::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, language: "en", accent: None });
@@ -1749,7 +1993,9 @@ pub mod tests {
         st.track = Some(a.clone());
         assert!(st.song_news(Some(&b)).is_none(), "nobody asked for it");
         st.cfg.home.new_songs = true;
+        assert!(st.between_songs(Some(&song("One", false)), false), "a brief pause while seeking waits");
         assert!(st.song_news(Some(&b)).is_some() && st.song_news(Some(&song("One", false))).is_some());
+        assert!(st.song_news(Some(&os::media::Track { position: 30.0, ..song("One", false) })).is_none(), "seeking is not a pause");
         assert!(st.song_news(Some(&a)).is_none() && st.song_news(None).is_none());
         st.cfg.pill.quiet = vec!["a".into()];
         assert!(st.song_news(Some(&b)).is_none(), "the pill leaves this player out");
@@ -1803,7 +2049,7 @@ pub mod tests {
         let mut st = with(vec![]);
         for (hwnd, app) in [(1, "one"), (2, "two"), (3, "two")] {
             st.owner.insert(hwnd, app.into());
-            st.wins.push(os::wins::Win { hwnd, title: String::new(), aumid: String::new(), exe: String::new(), pid: 1, minimized: false, monitor: 1 });
+            st.wins.push(os::wins::Win { hwnd, title: String::new(), aumid: String::new(), exe: String::new(), pid: 1, minimized: false, monitor: 1, topmost: false });
         }
         let mut shown = |p| {
             st.cfg.bar.previews = p;
@@ -1854,6 +2100,18 @@ pub mod tests {
         st.profiles.insert("B.2".into(), p("Renamed", ""));
         assert_eq!(st.app_name("B.2"), "Renamed");
         assert!(st.icon("B.2").is_none() && st.wanted.borrow().contains("B"));
+    }
+    #[test]
+    fn the_player_is_told_from_a_call() {
+        let look = os::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, language: "en", accent: None };
+        let mut st = State::new(Default::default(), look);
+        let (player, call) = (r"C:\Apps\Player.exe", r"C:\Apps\Call.exe");
+        let win = |hwnd, aumid: &str, exe: &str| os::wins::Win { hwnd, title: String::new(), aumid: aumid.into(), exe: exe.into(), pid: 1, minimized: false, monitor: 1, topmost: false };
+        st.wins = vec![win(1, "Music.App", player), win(2, "Call.App", call)];
+        let which = st.which_plays("Music.App");
+        assert_eq!(which(&["", call, player, player]).as_deref(), Some(player), "several sounds of one program");
+        assert_eq!(which(&[call]), None, "not a call when the player is not there");
+        assert_eq!(st.which_plays("Unknown")(&[call, player]), None);
     }
     #[test]
     fn a_holiday_lasts_all_day() {

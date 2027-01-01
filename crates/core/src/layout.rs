@@ -77,7 +77,11 @@ pub type Sides = [i32; 4];
 pub fn follow_room(window: Sides, old: Sides, new: Sides, most: i32) -> Option<Sides> {
     let beyond = [old[0] - window[0], old[1] - window[1], window[2] - old[2], window[3] - old[3]];
     let (least, largest) = (*beyond.iter().min()?, *beyond.iter().max()?);
-    (old != new && least >= 0 && largest <= most && largest - least <= 2).then(|| std::array::from_fn(|i| window[i] + new[i] - old[i]))
+    let uniform = largest - least <= 2;
+    let side_min = beyond[0].min(beyond[2]).min(beyond[3]);
+    let side_max = beyond[0].max(beyond[2]).max(beyond[3]);
+    let custom_top = beyond[1] <= 2 && side_max - side_min <= 2;
+    (old != new && least >= 0 && largest <= most && (uniform || custom_top)).then(|| std::array::from_fn(|i| window[i] + new[i] - old[i]))
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -302,6 +306,10 @@ mod tests {
         assert_eq!(follow_room([100, 100, 900, 700], taskbar, all, 20), None);
         assert_eq!(follow_room([-8, -8, 1288, 1400], taskbar, all, 20), None);
         assert_eq!(follow_room([-8, -8, 2568, 1400], taskbar, taskbar, 20), None);
+        // Custom-titlebar maximized windows (e.g. Terminal / Chrome / Electron) may have a 0 px top border.
+        assert_eq!(follow_room([-8, 0, 2568, 1400], taskbar, [0, 30, 2560, 1360], 20), Some([-8, 30, 2568, 1368]));
+        assert_eq!(follow_room([-8, 0, 1288, 1400], taskbar, all, 20), None);
+        assert_eq!(follow_room([100, 0, 2568, 1400], taskbar, all, 20), None);
     }
     #[test]
     fn who_is_away_keeps_the_place() {

@@ -15,6 +15,8 @@ use ardor_platform::wins::{place, Win};
 const PAD: f32 = 18.0;
 const TOP: usize = 6;
 const TRANSPORT: f32 = 44.0;
+const APPS_COLS: usize = 5;
+const APPS_PAD: f32 = 10.0;
 /// One window among those of an app.
 pub const PREVIEW: (f32, f32) = (230.0, 170.0);
 
@@ -49,7 +51,8 @@ pub fn size(st: &State, ctx: Ctx, w: &What) -> (f32, f32) {
             Island::Tray => super::quick::tray_size(st, ctx),
             Island::Apps => {
                 let n = st.tasks_on(ctx.monitor).len().saturating_sub(ctx.apps).max(1);
-                (n.min(5) as f32 * 84.0 + 24.0, (n.div_ceil(5) as f32 * 86.0 + 24.0).min(max))
+                let cols = n.min(APPS_COLS);
+                (cols as f32 * SLOT + 2.0 * APPS_PAD, (n.div_ceil(APPS_COLS) as f32 * H + 2.0 * APPS_PAD).min(max))
             }
             _ => (300.0, 200.0),
         },
@@ -104,13 +107,13 @@ pub fn draw(ui: &mut Ui, w: &What) {
         }
         Island::Gpu => {
             meter_title(ui, &mut a, tr("Graphics card"), "");
-            let Some((g, others)) = st.stats.gpus.split_first() else {
+            let Some(g) = st.card_on(ui.ctx.monitor) else {
                 return ui.empty(a, g::INFO, tr("No graphics card found"), "");
             };
             lately(ui, &mut a, g.load, st.gpu.of(g.id));
             let r = a.cut_top(CARD);
             card(ui, rect(r.x, r.y - 4.0, r.w, r.h - 4.0), g);
-            for g in others {
+            for g in st.stats.gpus.iter().filter(|o| o.id != g.id) {
                 let mut r = a.cut_top(LINE);
                 ui.right(&percent(g.load), r.cut_right(48.0).offset(-14.0, 0.0), 12.0, 600, c.dim);
                 ui.text(&g.name, r.inset(14.0, 0.0), 12.0, 400, c.dim);
@@ -171,7 +174,7 @@ pub fn draw(ui: &mut Ui, w: &What) {
         }
         Island::Apps => {
             let n = st.tasks_on(ui.ctx.monitor).len().saturating_sub(ui.ctx.apps);
-            ui.out.body = Some((ui.p.area().inset(12.0, 12.0), n.div_ceil(5) as f32 * 86.0));
+            ui.out.body = Some((ui.p.area().inset(APPS_PAD, APPS_PAD), n.div_ceil(APPS_COLS) as f32 * H));
         }
         _ => {}
     }
@@ -181,22 +184,42 @@ pub fn draw(ui: &mut Ui, w: &What) {
 fn more_apps(ui: &mut Ui) {
     let (st, c) = (ui.st, ui.c);
     let tasks = st.tasks_on(ui.ctx.monitor);
+    let icon = st.cfg.bar.icon_size;
     let mut a = ui.p.area();
-    for row in tasks[ui.ctx.apps.min(tasks.len())..].chunks(5) {
-        let mut line = a.cut_top(86.0);
+    for row in tasks[ui.ctx.apps.min(tasks.len())..].chunks(APPS_COLS) {
+        let mut line = a.cut_top(H);
         for t in row {
-            let r = line.cut_left(84.0).inset(2.0, 2.0);
+            let r = line.cut_left(SLOT);
             let AppButton { name, act, menu, .. } = button(st, t);
-            ui.spot(r, &name, 14.0, act).alt = menu;
-            let icon = rect(r.cx() - 18.0, r.y + 12.0, 36.0, 36.0);
+            let s = ui.spot(r.center(38.0, 34.0), &name, 11.0, act);
+            s.alt = menu;
+            s.tip = Some(name.clone());
+            let on = t.windows.contains(&st.active);
+            let alert = st.alert(t);
+            if alert {
+                ui.p.fill(r.center(34.0, 34.0), 10.0, c.warn.alpha(0.22));
+            }
+            let icon = rect(r.cx() - icon / 2.0, r.cy() - icon / 2.0 - 1.0, icon, icon);
             ui.picture(&IconRef::App(t.id.clone()), icon);
             if let Some(b) = st.badge(t) {
                 b.draw(ui.p, b.place(icon));
             }
-            ui.center(&name, rect(r.x + 4.0, r.bottom() - 26.0, r.w - 8.0, 18.0), 11.5, 400, c.text);
             if !t.windows.is_empty() {
-                let col = if st.alert(t) { c.warn } else { c.accent };
-                ui.p.fill(rect(r.cx() - 3.0, r.y + 51.0, 6.0, 3.0), 1.5, col);
+                let w = if on {
+                    16.0
+                } else if t.windows.len() > 1 {
+                    9.0
+                } else {
+                    4.0
+                };
+                let col = if alert {
+                    c.warn
+                } else if on {
+                    c.accent
+                } else {
+                    c.faint
+                };
+                ui.p.fill(rect(r.cx() - w / 2.0, r.bottom() - 6.0, w, 3.4), 1.7, col);
             }
         }
     }
@@ -393,8 +416,8 @@ const LINE: f32 = 20.0;
 const PAIR: f32 = 32.0;
 /// The worst that is about to happen to an account.
 fn trouble(p: &Plan, now: i64) -> Option<String> {
-    let soon = p.windows.iter().filter(|w| w.used < 99.5).filter_map(|w| Some((w.runs_out(now)?, w)));
-    soon.min_by_key(|s| s.0).map(|(s, w)| pair(window_name(w), tr("at this pace runs out in {}").replace("{}", &span(s))))
+    let soon = p.windows.iter().map(|w| w.current(now)).filter(|w| w.used < 99.5).filter_map(|w| Some((w.runs_out(now)?, w)));
+    soon.min_by_key(|s| s.0).map(|(s, w)| pair(window_name(&w), tr("at this pace runs out in {}").replace("{}", &span(s))))
 }
 fn plan_height(p: &Plan, now: i64) -> f32 {
     let lines = trouble(p, now).is_some() as u8 + (p.spare > 0) as u8 + p.balance.is_some() as u8;
@@ -500,7 +523,7 @@ fn group(ui: &mut Ui, r: Rect, group: &[&Plan]) {
                 let mut t = rect(r.x, r.y, r.w, 20.0);
                 // There is no room to say when it will be over, only that it will be too early.
                 let col = if v > 0.8 { load_color(&c, v) } else { w.runs_out(now).map_or(c.text, |_| c.warn) };
-                ui.right(&percent(st.cfg.ai.shown(v)), t.cut_right(40.0), 12.5, 600, col);
+                ui.right(&fine(st.cfg.ai.shown(v)), t.cut_right(46.0), 12.5, 600, col);
                 let name = window_name(&w);
                 let long = ui.p.measure(&name, 12.5, 400) + 6.0;
                 ui.text(&name, t.cut_left(long), 12.5, 400, c.dim);
@@ -546,7 +569,7 @@ fn plan(ui: &mut Ui, r: Rect, p: &Plan) {
         let v = w.used / 100.0;
         let shown = st.cfg.ai.shown(v);
         let mut t = l.cut_top(20.0);
-        ui.right(&percent(shown), t.cut_right(42.0), 13.0, 600, if v > 0.8 { load_color(&c, v) } else { c.text });
+        ui.right(&fine(shown), t.cut_right(48.0), 13.0, 600, if v > 0.8 { load_color(&c, v) } else { c.text });
         let left = w.resets_at - now;
         let when = match left {
             _ if w.resets_at == 0 => String::new(),
@@ -819,6 +842,11 @@ mod tests {
     }
 
     #[test]
+    fn a_little_is_not_shown_as_nothing() {
+        let said = [0.0, 0.0001, 0.0019, 0.0099, 0.01, 0.034, 0.5, 0.9981, 0.99999, 1.0].map(fine);
+        assert_eq!(said, ["0%", "0.1%", "0.2%", "1%", "1%", "3%", "50%", "99.8%", "99.9%", "100%"]);
+    }
+    #[test]
     fn accounts_of_one_service_share_a_card() {
         let mut st = example();
         st.cfg.ai.grouped = true;
@@ -871,7 +899,7 @@ mod tests {
     fn example() -> State {
         let mut st = State::new(Default::default(), ardor_platform::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, language: "en", accent: None });
         st.owner.insert(1, "Player".into());
-        st.wins.push(Win { hwnd: 1, title: "Other.exe".into(), aumid: "Player.Id".into(), exe: r"C:\Apps\Player.exe".into(), pid: 1, minimized: false, monitor: 1 });
+        st.wins.push(Win { hwnd: 1, title: "Other.exe".into(), aumid: "Player.Id".into(), exe: r"C:\Apps\Player.exe".into(), pid: 1, minimized: false, monitor: 1, topmost: false });
         for (key, app) in [(1, "Other.exe"), (2, "player.EXE")] {
             st.players.push(Player { key, app: app.into(), playing: key == 1, can_play_pause: true, can_prev: false, can_next: false });
         }

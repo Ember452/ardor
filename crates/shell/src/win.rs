@@ -60,7 +60,8 @@ pub enum Ev {
     Touch(isize, Touch, i32, i32),
     /// The keyboard on the screen came up over this part of the desktop (`left, top, right, bottom`), or went away.
     Keyboard(isize, Option<(i32, i32, i32, i32)>),
-    Key(u16),
+    /// A key, and whether it was down already.
+    Key(u16, bool),
     Char(char),
     Ime(Ime),
     Active(isize, bool),
@@ -145,6 +146,7 @@ thread_local! {
     static CALLED: Cell<bool> = const { Cell::new(false) };
     static WATCHED: Cell<isize> = const { Cell::new(0) };
     static IDS: Cell<[u32; 3]> = const { Cell::new([0; 3]) };
+    static SWITCH_MOUSE: RefCell<Option<(HHOOK, Vec<isize>)>> = const { RefCell::new(None) };
     /// Tells us about the keyboard on the screen while we want it there.
     static PANE: RefCell<Option<(IFrameworkInputPane, u32)>> = const { RefCell::new(None) };
 }
@@ -152,6 +154,35 @@ thread_local! {
 pub const WAKE: u32 = WM_APP + 1;
 /// Callback of the reserved strips.
 pub const STRIP: u32 = WM_APP + 2;
+
+/// Capture the switcher's left clicks while Alt is held. Some desktop tools
+/// consume Alt+click before Windows delivers the ordinary button messages.
+pub fn switch_mouse(inputs: Vec<isize>) {
+    unsafe extern "system" fn mouse(code: i32, msg: WPARAM, data: LPARAM) -> LRESULT {
+        unsafe {
+            if code == HC_ACTION as i32 && matches!(msg.0 as u32, WM_LBUTTONDOWN | WM_LBUTTONUP) {
+                let p = (*(data.0 as *const MSLLHOOKSTRUCT)).pt;
+                let h = id(WindowFromPoint(p));
+                if SWITCH_MOUSE.with_borrow(|hook| hook.as_ref().is_some_and(|(_, inputs)| inputs.contains(&h))) {
+                    push(if msg.0 as u32 == WM_LBUTTONDOWN { Ev::Press(h, Button::Left, p.x, p.y) } else { Ev::Release(h, Button::Left, p.x, p.y) });
+                    return LRESULT(1);
+                }
+            }
+            CallNextHookEx(None, code, msg, data)
+        }
+    }
+    SWITCH_MOUSE.with_borrow_mut(|current| unsafe {
+        if inputs.is_empty() {
+            if let Some((hook, _)) = current.take() {
+                let _ = UnhookWindowsHookEx(hook);
+            }
+        } else if let Some((_, active)) = current {
+            *active = inputs;
+        } else if let Ok(hook) = SetWindowsHookExW(WH_MOUSE_LL, Some(mouse), None, 0) {
+            *current = Some((hook, inputs));
+        }
+    });
+}
 
 fn queue(q: &mut VecDeque<Ev>, e: Ev) {
     match (&e, q.back_mut()) {
@@ -284,7 +315,7 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT
             WM_KEYDOWN | WM_SYSKEYDOWN => {
                 // Keys consumed by an input method arrive as VK_PROCESSKEY; do not fire shell shortcuts for them.
                 if w.0 as u16 != VK_PROCESSKEY.0 {
-                    push(Ev::Key(w.0 as u16));
+                    push(Ev::Key(w.0 as u16, l.0 & (1 << 30) != 0));
                 }
                 // Alt+F4 must reach nobody, F10 must not open a menu.
                 if m == WM_KEYDOWN {
@@ -348,18 +379,20 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT
             WM_DEVICECHANGE if matches!(w.0 as u32, DBT_DEVICEARRIVAL | DBT_DEVICEREMOVECOMPLETE) => push(Ev::Plugged),
             WM_POWERBROADCAST => match w.0 as u32 {
                 PBT_APMRESUMEAUTOMATIC => push(Ev::Resumed),
-                PBT_POWERSETTINGCHANGE => {
+                PBT_POWERSETTINGCHANGE if l.0 != 0 => {
                     let s = &*(l.0 as *const POWERBROADCAST_SETTING);
-                    if s.PowerSetting == GUID_CONSOLE_DISPLAY_STATE {
-                        push(Ev::Visible(s.Data[0] != 0));
-                    } else if s.PowerSetting == GUID_ACTIVE_POWERSCHEME {
+                    if s.PowerSetting == GUID_ACTIVE_POWERSCHEME {
                         push(Ev::Plan);
-                    } else if s.PowerSetting == GUID_DEVICE_POWER_POLICY_VIDEO_BRIGHTNESS {
-                        push(Ev::Brightness(s.Data[0]));
-                    } else if s.PowerSetting == GUID_POWER_SAVING_STATUS {
-                        push(Ev::Saver(1, s.Data[0] != 0));
-                    } else if s.PowerSetting == ENERGY_SAVER {
-                        push(Ev::Saver(2, s.Data[0] != 0));
+                    } else if s.DataLength >= 1 {
+                        if s.PowerSetting == GUID_CONSOLE_DISPLAY_STATE {
+                            push(Ev::Visible(s.Data[0] != 0));
+                        } else if s.PowerSetting == GUID_DEVICE_POWER_POLICY_VIDEO_BRIGHTNESS {
+                            push(Ev::Brightness(s.Data[0]));
+                        } else if s.PowerSetting == GUID_POWER_SAVING_STATUS {
+                            push(Ev::Saver(1, s.Data[0] != 0));
+                        } else if s.PowerSetting == ENERGY_SAVER {
+                            push(Ev::Saver(2, s.Data[0] != 0));
+                        }
                     }
                 }
                 _ => push(Ev::Power),
@@ -579,6 +612,11 @@ pub fn visible(h: isize, on: bool) {
     }
 }
 pub fn raise(h: isize) {
+    // Both the visual and hit-test windows must stay below the selection surface.
+    // Otherwise the live dock obscures the captured one and intercepts drag endpoints.
+    if ardor_platform::wins::selecting_capture() {
+        return;
+    }
     unsafe {
         // The picture of what is being dragged stays above us. Behind one that is not topmost we would not be either.
         let top = |w: &HWND| IsWindowVisible(*w).as_bool() && GetWindowLongW(*w, GWL_EXSTYLE) as u32 & WS_EX_TOPMOST.0 != 0;
@@ -594,6 +632,10 @@ pub fn below(h: isize, other: isize) {
     if unsafe { GetWindowLongW(hwnd(other), GWL_EXSTYLE) } as u32 & WS_EX_TOPMOST.0 == 0 {
         let _ = to(hwnd(other));
     }
+}
+/// Right behind a window that stays on top, and on top of everything else.
+pub fn behind(h: isize, other: isize) {
+    let _ = unsafe { SetWindowPos(hwnd(h), Some(hwnd(other)), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER) };
 }
 pub fn destroy(h: isize) {
     unsafe {

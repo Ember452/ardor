@@ -29,6 +29,16 @@ pub enum Remove {
     List,
 }
 
+/// Is this shortcut only there to take a program off the computer?
+pub fn uninstalls(target: &str, args: &str) -> bool {
+    let file = target.to_lowercase();
+    let stem = file.rsplit('\\').next().unwrap_or_default().trim_end_matches(".exe").trim_end_matches(|c: char| c.is_ascii_digit());
+    // Not `uninstaller`, which is what programs made for removing others call themselves.
+    let own = stem.rsplit(|c: char| !c.is_alphanumeric()).next().is_some_and(|w| ["unins", "uninst", "uninstall"].contains(&w));
+    let asked = |w: &str| w.strip_prefix(['/', '-']).is_some_and(|w| w.starts_with('x') || w == "uninstall");
+    own || stem == "msiexec" && args.to_lowercase().split_whitespace().any(asked)
+}
+
 fn path(s: &str) -> String {
     s.trim().trim_matches('"').replace('/', "\\").trim_end_matches('\\').to_lowercase()
 }
@@ -149,11 +159,9 @@ impl Entries {
         };
         let mut best: Vec<(usize, &Entry)> = self.0.iter().map(|k| (score(k), &k.entry)).filter(|e| e.0 > 0).collect();
         best.sort_by_key(|e| std::cmp::Reverse(e.0));
-        match best[..] {
-            [] => None,
-            [a, b, ..] if a.0 == b.0 && a.1.command != b.1.command => None,
-            [a, ..] => Some(a.1),
-        }
+        let first = *best.first()?;
+        // All that fit equally well have to agree on what to start.
+        best.iter().take_while(|e| e.0 == first.0).all(|e| e.1.command == first.1.command).then_some(first.1)
     }
 }
 /// What to ask about: the app, or what goes with it if that is known by another name.
@@ -203,6 +211,17 @@ mod tests {
         Entries::new(l.to_vec()).find(name, file).map(|e| &*e.name.clone().leak())
     }
     #[test]
+    fn shortcuts_that_only_uninstall() {
+        for (target, args) in
+            [(r"C:\Mail\unins000.exe", ""), (r"C:\Mail\Uninstall.exe", "/l1033"), (r"C:\Disc\vcd-uninst.exe", ""), (r"C:\Windows\System32\msiexec.exe", "/X{1}"), ("msiexec.exe", "/qb /uninstall {1}")]
+        {
+            assert!(uninstalls(target, args), "{target}");
+        }
+        for (target, args) in [("", ""), (r"C:\Mail\mail.exe", "/x"), (r"C:\Uninstall\Tool.exe", ""), (r"C:\Revo\RevoUninstaller.exe", ""), (r"C:\Windows\System32\msiexec.exe", "/i {1}")] {
+            assert!(!uninstalls(target, args), "{target}");
+        }
+    }
+    #[test]
     fn by_name_icon_and_place() {
         let l = [
             e("7-Zip 24.08 (x64)", "", r"C:\Program Files\7-Zip\7zFM.exe", r#""C:\Program Files\7-Zip\Uninstall.exe""#),
@@ -244,6 +263,12 @@ mod tests {
         assert_eq!(found(&l, "Editor", r"D:\Stuff\Editor\e.exe"), Some("Editor"));
         assert_eq!(found(&l, "Twin", r"D:\Twins\twin.exe"), None);
         assert_eq!(found(&l, "Twin B", r"D:\Twins\b.exe"), Some("Twin B"));
+        // Listed twice, the first of them does not outvote the other, whatever the order.
+        let (a, b) = (e("Twin A", "", "", r"D:\Twins\un.exe /a"), e("Twin B", "", "", r"D:\Twins\un.exe /b"));
+        for l in [[&a, &a, &b], [&a, &b, &a], [&b, &a, &a]] {
+            assert_eq!(found(&l.map(Entry::clone), "Twin", r"D:\Twins\twin.exe"), None);
+        }
+        assert_eq!(found(&[a.clone(), a], "Twin", r"D:\Twins\twin.exe"), Some("Twin A"));
         // A part of a name is not the name, and a longer folder is another one.
         assert_eq!(found(&l, "Edit", r"D:\Stuff\Editor2\e.exe"), None);
     }
