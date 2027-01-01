@@ -299,6 +299,24 @@ pub fn body(ui: &mut Ui, w: &What) {
 mod tests {
     use super::*;
     #[test]
+    fn a_live_media_title_change_stays_on_the_same_page() {
+        let look = ardor_platform::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, language: "en", accent: None };
+        let mut st = State::new(Default::default(), look);
+        let mut call = crate::state::tests::track("chrome", true);
+        call.duration = 0.0;
+        st.track = Some(call);
+        let pill = |st: &State| key(st, &What::Island(ardor_core::config::Island::Pill), 0);
+        let first = pill(&st);
+        st.track.as_mut().unwrap().title = "Call 2".into();
+        assert_eq!(change(&first, &pill(&st)), Change::InPlace, "live metadata changes update the same surface");
+        st.track.as_mut().unwrap().app = "meet".into();
+        assert_eq!(change(&first, &pill(&st)), Change::Page, "another app is another source");
+        st.track = Some(crate::state::tests::track("player", true));
+        let song = pill(&st);
+        st.track.as_mut().unwrap().title = "Another song".into();
+        assert_eq!(change(&song, &pill(&st)), Change::Page, "a new finite track still cross-fades");
+    }
+    #[test]
     fn only_the_list_changes_under_the_same_chrome() {
         let look = ardor_platform::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, language: "en", accent: None };
         let mut st = State::new(Default::default(), look);
