@@ -145,6 +145,27 @@ choice!(
     BatteryStyle { Classic, Capsule, Segmented, Upright }
 );
 choice!(
+    /// How much room an island of the bar takes: compact, as it is, or wide.
+    ItemSize { Normal, Compact, Wide }
+);
+impl ItemSize {
+    /// How the gaps inside an island scale with the chosen size.
+    pub fn gap_scale(self) -> f32 {
+        match self {
+            Self::Compact => 0.65,
+            Self::Normal => 1.0,
+            Self::Wide => 1.35,
+        }
+    }
+    /// Extra room at both ends of a wide island.
+    pub fn pad(self) -> f32 {
+        match self {
+            Self::Wide => 6.0,
+            _ => 0.0,
+        }
+    }
+}
+choice!(
     /// The date on the bar: `Thu 14`, the short one of Windows, or that one with the day of the week in front.
     DateShows { Day, Windows, Full, Off }
 );
@@ -300,6 +321,31 @@ impl Island {
     /// never hide it on their own.
     pub fn fixed(self) -> bool {
         matches!(self, Island::Pill | Island::Apps | Island::Status)
+    }
+    /// A stable name for settings, the same as the one written in the configuration file.
+    pub fn key(self) -> &'static str {
+        match self {
+            Island::Status => "status",
+            Island::Pill => "pill",
+            Island::Apps => "apps",
+            Island::System => "system",
+            Island::Memory => "memory",
+            Island::Cpu => "cpu",
+            Island::Gpu => "gpu",
+            Island::Disk => "disk",
+            Island::Network => "network",
+            Island::Ai => "ai",
+            Island::Github => "github",
+            Island::ScreenTime => "screen-time",
+            Island::Wallpaper => "wallpaper",
+            Island::Notifications => "notifications",
+            Island::Tray => "tray",
+            Island::Desktops => "desktops",
+            Island::StickyNotes => "sticky-notes",
+            Island::TaskView => "task-view",
+            Island::Switcher => "switcher",
+            Island::ShowDesktop => "show-desktop",
+        }
     }
 }
 
@@ -579,6 +625,8 @@ pub struct Bar {
     pub backing: Backing,
     /// The apps take the room the other islands leave, so that the bar reaches from one end of the screen to the other.
     pub wide: bool,
+    /// The layout of each island by its name, as `Island::key` says. Those not named use the normal one.
+    pub item_sizes: BTreeMap<String, ItemSize>,
     /// App icon size in device-independent pixels.
     pub icon_size: f32,
     /// Space between two app icons, in pixels. Zero keeps the automatic slot for the icon size and bar height.
@@ -993,6 +1041,7 @@ impl Bar {
         self.recent = self.recent.min(Bar::RECENT_MAX);
         self.icon_size = if self.icon_size.is_finite() { self.icon_size.clamp(Bar::ICON_SIZE_MIN, Bar::ICON_SIZE_MAX).round() } else { 26.0 };
         self.icon_gap = if !self.icon_gap.is_finite() || self.icon_gap <= 0.0 { 0.0 } else { self.icon_gap.clamp(Bar::ICON_GAP_MIN, Bar::ICON_GAP_MAX).round() };
+        self.item_sizes.retain(|k, v| *v != ItemSize::Normal && Island::ALL.iter().any(|i| i.key() == k));
         self.fullscreen_reveal_ms = self.fullscreen_reveal_ms.clamp(Bar::FULLSCREEN_REVEAL_MIN, Bar::FULLSCREEN_REVEAL_MAX);
     }
 }
@@ -1088,6 +1137,17 @@ impl Bar {
     /// How large icons can be on a bar of this height.
     pub fn widest_icon(&self) -> f32 {
         (self.height - 8.0).clamp(Bar::ICON_SIZE_MIN, Bar::ICON_SIZE_MAX)
+    }
+    /// The layout of one island of the bar.
+    pub fn item_size(&self, i: Island) -> ItemSize {
+        self.item_sizes.get(i.key()).copied().unwrap_or_default()
+    }
+    pub fn set_item_size(&mut self, i: Island, size: ItemSize) {
+        if size == ItemSize::Normal {
+            self.item_sizes.remove(i.key());
+        } else {
+            self.item_sizes.insert(i.key().to_owned(), size);
+        }
     }
     /// How large they really are.
     pub fn icon(&self) -> f32 {
@@ -1505,6 +1565,7 @@ impl Default for Bar {
             height: Bar::HEIGHT,
             backing: Backing::Off,
             wide: false,
+            item_sizes: BTreeMap::new(),
             icon_size: 26.0,
             icon_gap: 0.0,
             magnify: true,
@@ -1906,6 +1967,22 @@ impl Config {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn item_sizes_are_optional_and_keep_their_island() {
+        let old = Config::parse("[bar]\norder = ['status', 'pill', 'apps']");
+        assert!(old.bar.item_sizes.is_empty());
+        assert_eq!(old.bar.item_size(Island::Status), ItemSize::Normal);
+        let mut c = Config::parse("[bar]\nitem_sizes = { status = 'compact', network = 'wide', unknown = 'wide', disk = 'normal' }");
+        assert_eq!(c.bar.item_size(Island::Status), ItemSize::Compact);
+        assert_eq!(c.bar.item_size(Island::Network), ItemSize::Wide);
+        assert!(!c.bar.item_sizes.contains_key("unknown") && !c.bar.item_sizes.contains_key("disk"));
+        c.bar.set_item_size(Island::Cpu, ItemSize::Wide);
+        assert_eq!(Config::parse(&c.text().unwrap()).bar.item_size(Island::Cpu), ItemSize::Wide);
+        c.bar.set_item_size(Island::Cpu, ItemSize::Normal);
+        assert_eq!(c.bar.item_size(Island::Cpu), ItemSize::Normal);
+        assert!(!c.bar.item_sizes.contains_key("cpu"));
+        assert_eq!(Config::parse("[bar]\nitem_sizes = { status = 'teleport' }").bar.item_sizes.get("status"), None);
+    }
     #[test]
     fn app_icon_gap_keeps_the_old_slot_until_chosen_and_stays_in_range() {
         let old = Config::parse("[bar]\nicon_size = 26.0");

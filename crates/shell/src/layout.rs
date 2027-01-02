@@ -347,6 +347,34 @@ mod tests {
         assert_eq!((r.cx(), r.cy()), (cursor.0 - grip.0, cursor.1 - grip.1));
     }
     #[test]
+    fn mixed_item_sizes_keep_their_places_without_overlap() {
+        use ardor_core::config::ItemSize;
+        let sh = shared();
+        for (w, h) in [(1920.0, 1080.0), (1366.0, 768.0), (1080.0, 1920.0)] {
+            for edge in Edge::ALL.iter().copied() {
+                let (mut ctx, mut st) = screen(w, h);
+                spread(&mut st);
+                st.cfg.bar.edge = edge;
+                for (i, size) in
+                    [(Island::Status, ItemSize::Compact), (Island::Memory, ItemSize::Wide), (Island::Network, ItemSize::Compact), (Island::Pill, ItemSize::Wide), (Island::Apps, ItemSize::Compact)]
+                {
+                    st.cfg.bar.set_item_size(i, size);
+                }
+                for wide in [false, true] {
+                    st.cfg.bar.wide = wide;
+                    let v = islands(&st, &sh, &mut ctx, None);
+                    let all: Vec<_> = v.iter().map(|(_, r)| edge.seat((w, h), *r)).collect();
+                    assert!(all.windows(2).all(|p| p[0].end() + GAP <= p[1].at + 0.01), "{edge:?} {wide} on {w}: {v:?}");
+                    assert!(all.iter().all(|s| s.at >= st.cfg.bar.distance - 0.01 && s.end() <= edge.turn((w, h)).0 - st.cfg.bar.distance + 0.01), "{edge:?} {wide} on {w}");
+                    assert!(v.iter().all(|(_i, r)| r.x >= -0.01 && r.right() <= w + 0.01 && r.y >= -0.01 && r.bottom() <= h + 0.01), "{edge:?} {wide} on {w}");
+                    for must in [Island::Pill, Island::Status, Island::Apps] {
+                        assert!(v.iter().any(|i| i.0 == must), "{must:?} on {w}");
+                    }
+                }
+            }
+        }
+    }
+    #[test]
     fn full_width_apps_take_the_room_other_islands_leave() {
         let sh = shared();
         for (w, h) in [(1920.0, 1080.0), (1366.0, 768.0), (1080.0, 1920.0)] {

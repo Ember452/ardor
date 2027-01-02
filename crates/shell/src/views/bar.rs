@@ -6,7 +6,9 @@ use ardor_compose::Align;
 use ardor_core::agents::{Maker, Phase};
 use ardor_core::bluetooth::{rings, DeviceKind};
 use ardor_core::color::{Color, Palette};
-use ardor_core::config::{Ai, AtRest, Bar, Count, DateShows, Desks, Detail, DiskShows, Edge, GpuShows, Island, Marks, Meters, Percentage, PillWidth, Several, Showing, StartButton, Status, Symbol};
+use ardor_core::config::{
+    Ai, AtRest, Bar, Count, DateShows, Desks, Detail, DiskShows, Edge, GpuShows, Island, ItemSize, Marks, Meters, Percentage, PillWidth, Several, Showing, StartButton, Status, Symbol,
+};
 use ardor_core::date::{countdown, minutes, Date};
 use ardor_core::feeds::Sky;
 use ardor_core::folders;
@@ -60,6 +62,9 @@ struct Flow<'u, 'a, 'p> {
     x: f32,
     h: f32,
     down: bool,
+    /// The chosen layout of the island, which scales its gaps, and the room kept at both ends.
+    mode: ItemSize,
+    pad: f32,
     #[cfg(test)]
     drawn: Vec<Rect>,
 }
@@ -78,7 +83,10 @@ impl<'u, 'a, 'p> Flow<'u, 'a, 'p> {
             Island::Pill => pill_height(st, ctx.monitor),
             _ => high(st),
         };
-        Flow { ui, ..Flow::plain(sh, st.pal, h, down) }
+        let mode = st.cfg.bar.item_size(i);
+        let mut f = Flow { ui, ..Flow::plain(sh, st.pal, h, down) };
+        f.set_mode(mode);
+        f
     }
     fn plain(sh: &'u Shared, c: Palette, h: f32, down: bool) -> Flow<'u, 'a, 'p> {
         Flow {
@@ -88,15 +96,23 @@ impl<'u, 'a, 'p> Flow<'u, 'a, 'p> {
             x: 0.0,
             h,
             down,
+            mode: ItemSize::Normal,
+            pad: 0.0,
             #[cfg(test)]
             drawn: vec![],
         }
     }
+    fn set_mode(&mut self, mode: ItemSize) {
+        self.mode = mode;
+        self.pad = mode.pad();
+        self.x = self.pad;
+    }
     fn size(&self) -> (f32, f32) {
+        let along = (self.x + self.pad).ceil();
         if self.down {
-            (self.h, self.x.ceil())
+            (self.h, along)
         } else {
-            (self.x.ceil(), self.h)
+            (along, self.h)
         }
     }
     /// All from there to here, but not the outermost `side` of it.
@@ -117,7 +133,7 @@ impl<'u, 'a, 'p> Flow<'u, 'a, 'p> {
         self.x += w;
     }
     fn gap(&mut self, w: f32) {
-        self.x += w;
+        self.x += w * self.mode.gap_scale();
     }
     fn text(&mut self, s: &str, size: f32, weight: u16, col: Color) {
         self.sized(s, s, size, weight, col);
@@ -145,7 +161,7 @@ impl<'u, 'a, 'p> Flow<'u, 'a, 'p> {
     }
     /// Between a sign and its number. They are closer below each other.
     fn step(&mut self, w: f32) {
-        self.x += if self.down { 2.0 } else { w };
+        self.x += (if self.down { 2.0 } else { w }) * self.mode.gap_scale();
     }
 }
 
@@ -185,12 +201,14 @@ pub fn pill_slot(st: &State, sh: &Shared) -> f32 {
     let what = st.pill_rest();
     let h = if dot_at_rest(st, &what) { high(st) } else { pill_h(st) };
     let mut f = Flow::plain(sh, st.pal, h, true);
+    f.set_mode(st.cfg.bar.item_size(Island::Pill));
     brief(&mut f, st, what);
-    f.x.ceil()
+    f.size().1
 }
 /// How wide the pill is when it lies and says all it has to say, also while it does not.
 pub fn pill_width(st: &State, sh: &Shared, ctx: Ctx) -> f32 {
     let mut f = Flow::plain(sh, st.pal, pill_h(st), false);
+    f.set_mode(st.cfg.bar.item_size(Island::Pill));
     pill(&mut f, st, ctx, false);
     let opened = match st.music() {
         // Its title was not to be seen before, so it needs a place beside the keys. The words may still be on their way.
@@ -204,7 +222,7 @@ pub fn pill_width(st: &State, sh: &Shared, ctx: Ctx) -> f32 {
         }
         _ => 0.0,
     };
-    f.x.max(opened).ceil().max(pill_target(st, ctx).unwrap_or(0.0))
+    (f.x + f.pad).max(opened).ceil().max(pill_target(st, ctx).unwrap_or(0.0))
 }
 /// How high the pill is, or how wide on an upright bar, while it tells nothing that needs more.
 pub fn pill_h(st: &State) -> f32 {
@@ -270,7 +288,7 @@ pub fn draw(ui: &mut Ui, i: Island) {
         if let Some(to) = pill_target(st, ctx) {
             let mut said = Flow::new(None, sh, st, ctx, i);
             island(&mut said, st, ctx, i);
-            f.x = ((to - said.x.ceil()) / 2.0).max(0.0).floor();
+            f.x = ((to - said.size().0) / 2.0).max(0.0).floor() + f.pad;
         }
     }
     island(&mut f, st, ctx, i);
@@ -2017,6 +2035,7 @@ fn pill(f: &mut Flow, st: &State, ctx: Ctx, short: bool) {
     let now = st.pill(ctx.monitor);
     let wide = if matches!(now, Pill::Volume | Pill::Light | Pill::Hint) {
         let mut below = Flow::plain(f.sh, f.c, f.h, false);
+        below.mode = f.mode;
         pill_says(&mut below, st, ctx, st.pill_below(ctx.monitor), 0.0, short);
         below.x.ceil()
     } else {
@@ -3054,6 +3073,26 @@ mod tests {
         assert!(status(&st).contains(&"Airplane mode Lighthouse, Sign-in needed".into()));
         st.net.name.clear();
         assert_eq!(cut_off(&st), None, "without a connection nothing keeps it from the internet");
+    }
+    #[test]
+    fn each_island_takes_the_size_it_was_given() {
+        use super::*;
+        use ardor_core::config::ItemSize;
+        let sh = ardor_compose::Gfx::fonts().unwrap();
+        let mut st = State::new(Default::default(), plain());
+        st.cfg.bar.order = vec![Island::Status, Island::Pill, Island::Apps, Island::Memory, Island::Cpu, Island::Disk, Island::Network];
+        st.tasks = vec![ardor_core::tasks::Task { id: "a".into(), pinned: true, ..Default::default() }];
+        let ctx = Ctx { apps: 1, monitor: 0, w: 1920.0, h: 1080.0 };
+        for i in [Island::Status, Island::Pill, Island::Apps, Island::Memory, Island::Cpu, Island::Disk, Island::Network] {
+            let width = |mode: ItemSize, st: &mut State| {
+                st.cfg.bar.set_item_size(i, mode);
+                size(st, &sh, ctx, i).0
+            };
+            let (compact, normal, wide) = (width(ItemSize::Compact, &mut st), width(ItemSize::Normal, &mut st), width(ItemSize::Wide, &mut st));
+            assert!(compact <= normal && normal <= wide, "{i:?}: {compact} {normal} {wide}");
+            assert!(wide > normal || i == Island::Apps, "{i:?}: wide adds room: {normal} {wide}");
+            st.cfg.bar.set_item_size(i, ItemSize::Normal);
+        }
     }
     #[test]
     fn a_battery_stands_out_when_something_is_up() {
