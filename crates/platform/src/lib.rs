@@ -8,6 +8,7 @@ pub mod apps;
 pub mod ask;
 mod atk;
 pub mod audio;
+pub mod autostart;
 pub mod badges;
 pub mod calendars;
 pub mod clipboard;

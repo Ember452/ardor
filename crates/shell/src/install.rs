@@ -39,27 +39,77 @@ fn wrong(m: impl std::fmt::Display) -> Error {
     Error::new(E_FAIL, m.to_string())
 }
 
+const LOGON: &str = "--logon";
+
+fn command_line(path: &Path) -> String {
+    format!("\"{}\" {LOGON}", path.display())
+}
+fn run_disabled() -> bool {
+    util::reg_bytes(HKEY_CURRENT_USER, APPROVED, APP).is_some_and(|b| b.first().is_some_and(|b| b & 1 != 0))
+}
+fn has_valid_task_for(path: &Path) -> bool {
+    ardor_platform::autostart::query_task().is_some_and(|(on, p, args)| on && Path::new(&p) == path && args.trim() == LOGON)
+}
+fn should_mend_run(entry_target: &Path, entry_args: &str, entry_exists: bool, current_exe: &Path) -> bool {
+    !entry_exists || (entry_target == current_exe && entry_args.trim() != LOGON)
+}
+
 /// Whether what stands there still starts something.
 fn starts(entry: &str) -> bool {
     let there = |p: &str| Path::new(p).is_file();
     there(&ardor_core::removal::split(entry, there).0)
 }
 pub fn autostart() -> bool {
-    let off = util::reg_bytes(HKEY_CURRENT_USER, APPROVED, APP).is_some_and(|b| b.first().is_some_and(|b| b & 1 != 0));
-    !off && util::reg_text(HKEY_CURRENT_USER, RUN, APP).is_some_and(|e| starts(&e))
+    !run_disabled() && util::reg_text(HKEY_CURRENT_USER, RUN, APP).is_some_and(|e| starts(&e))
 }
 /// The copy that was to start with Windows is gone or lies elsewhere now: then it is this one. Another copy that is
-/// still there was chosen, and stays.
+/// still there was chosen, and stays. An entry of this copy from before gets `--logon` and its logon task.
 pub fn mend_autostart() {
-    if util::reg_text(HKEY_CURRENT_USER, RUN, APP).is_some_and(|e| !starts(&e)) {
-        let _ = util::reg_set_text(HKEY_CURRENT_USER, RUN, APP, &format!("\"{}\"", exe().display()));
+    let current = exe();
+    let disabled = run_disabled();
+    if disabled {
+        // Task Manager's switch is off: a logon task left from before would still start Ardor at sign-in.
+        util::thread("autostart", ardor_platform::autostart::remove_task);
+    }
+    if let Some(entry) = util::reg_text(HKEY_CURRENT_USER, RUN, APP) {
+        let there = |p: &str| Path::new(p).is_file();
+        let (target, args) = ardor_core::removal::split(&entry, there);
+        let exists = there(&target);
+        let target_path = Path::new(&target);
+        if should_mend_run(target_path, &args, exists, &current) {
+            let _ = util::reg_set_text(HKEY_CURRENT_USER, RUN, APP, &command_line(&current));
+        }
+        if !disabled && (!exists || target_path == current) {
+            util::thread("autostart", move || {
+                if !has_valid_task_for(&current) {
+                    let _ = ardor_platform::autostart::register_task(&current.to_string_lossy(), LOGON);
+                }
+            });
+        }
+    } else if !disabled {
+        util::thread("autostart", move || {
+            if let Some((true, task_path, _)) = ardor_platform::autostart::query_task() {
+                let chosen = PathBuf::from(&task_path);
+                let target = if chosen.is_file() { chosen } else { current };
+                if util::reg_text(HKEY_CURRENT_USER, RUN, APP).is_none() {
+                    let _ = util::reg_set_text(HKEY_CURRENT_USER, RUN, APP, &command_line(&target));
+                }
+                if !has_valid_task_for(&target) {
+                    let _ = ardor_platform::autostart::register_task(&target.to_string_lossy(), LOGON);
+                }
+            }
+        });
     }
 }
 pub fn set_autostart(on: bool) -> Done {
     util::reg_delete(HKEY_CURRENT_USER, APPROVED, APP);
     if on {
-        util::reg_set_text(HKEY_CURRENT_USER, RUN, APP, &format!("\"{}\"", exe().display()))
+        let current = exe();
+        util::reg_set_text(HKEY_CURRENT_USER, RUN, APP, &command_line(&current))?;
+        let _ = ardor_platform::autostart::register_task(&current.to_string_lossy(), LOGON);
+        Ok(())
     } else {
+        ardor_platform::autostart::remove_task();
         util::reg_delete(HKEY_CURRENT_USER, RUN, APP);
         Ok(())
     }
@@ -127,7 +177,8 @@ pub fn install() -> Done {
         // was just installed, not the program that installed it, and a switch-off in Task
         // Manager goes with it. Whoever does not want it turns it off in the settings.
         util::reg_delete(HKEY_CURRENT_USER, APPROVED, APP);
-        util::reg_set_text(HKEY_CURRENT_USER, RUN, APP, &format!("\"{path}\""))?;
+        util::reg_set_text(HKEY_CURRENT_USER, RUN, APP, &command_line(&to))?;
+        let _ = ardor_platform::autostart::register_task(&path, LOGON);
         let spawn = |flags: u32| Command::new(&to).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).creation_flags(flags).spawn();
         let base = CREATE_NEW_PROCESS_GROUP.0 | DETACHED_PROCESS.0;
         spawn(base | CREATE_BREAKAWAY_FROM_JOB.0).or_else(|_| spawn(base)).map_err(wrong)?;
@@ -340,6 +391,20 @@ pub fn claude_line() {
 mod tests {
     use super::*;
 
+    #[test]
+    fn command_line_quotes_executable_and_passes_logon_flag() {
+        assert_eq!(command_line(Path::new(r"C:\My Apps\Ardor\ardor.exe")), r#""C:\My Apps\Ardor\ardor.exe" --logon"#);
+    }
+    #[test]
+    fn mends_missing_or_unflagged_current_run_entry_only() {
+        let me = Path::new(r"C:\Apps\ardor.exe");
+        let other = Path::new(r"D:\Portable\ardor.exe");
+        assert!(should_mend_run(other, "--logon", false, me), "gone target mends to current");
+        assert!(should_mend_run(me, "", true, me), "legacy entry without --logon upgrades");
+        assert!(!should_mend_run(me, "--logon", true, me), "up-to-date entry needs no write");
+        assert!(!should_mend_run(other, "", true, me), "existing other copy must be preserved");
+        assert!(!should_mend_run(other, "--logon", true, me), "existing other copy must be preserved");
+    }
     #[test]
     fn finds_a_program_that_was_moved_while_it_runs() {
         let dir = std::env::temp_dir().join(format!("ardor-moved-{}", std::process::id()));
