@@ -146,7 +146,7 @@ fn alt_tab_style(ex: WINDOW_EX_STYLE) -> bool {
 /// usual case (#1454): no taskbar button, but the switcher can still reach it.
 fn alt_tab_only(h: HWND) -> bool {
     unsafe {
-        if !IsWindowVisible(h).as_bool() || cloaked(h) || pid(h) == unsafe { GetCurrentProcessId() } {
+        if !IsWindowVisible(h).as_bool() || cloaked(h) || pid(h) == GetCurrentProcessId() {
             return false;
         }
         let ex = WINDOW_EX_STYLE(GetWindowLongW(h, GWL_EXSTYLE) as u32);
