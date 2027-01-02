@@ -154,6 +154,13 @@ fn one_click_does_not_cut_the_connection() {
     assert!(matches!(click(&st, &other), Some(Act::Connect(s, true)) if s == "other"));
     st.wifi_open = Some("home".into());
     assert!(opened(&st, &home) && !opened(&st, &other));
+    // A saved network opens its buttons the same way, and one that was never saved never does.
+    let saved_open = Wifi { known: true, ..Wifi { ssid: "other".into(), secure: true, known: true, connected: false, ..Default::default() } };
+    st.wifi_open = Some("other".into());
+    assert!(opened(&st, &saved_open));
+    st.wifi_open = Some("guest".into());
+    assert!(!opened(&st, &Wifi { ssid: "guest".into(), ..Default::default() }));
+    st.wifi_open = Some("home".into());
     st.net.joining = Some("other".into());
     assert!(click(&st, &other).is_none());
 
@@ -759,7 +766,7 @@ fn device(st: &State, d: &Bluetooth) -> Option<Act> {
 /// Its password may have changed, and Windows asks for the new one only after the old one is forgotten.
 fn opened(st: &State, w: &Wifi) -> bool {
     let is = |n: &Option<String>| n.as_deref() == Some(&w.ssid);
-    !is(&st.net.joining) && if w.connected { is(&st.wifi_open) } else { w.known && is(&st.net.failed) }
+    !is(&st.net.joining) && ((w.connected || w.known) && is(&st.wifi_open) || w.known && is(&st.net.failed))
 }
 
 /// What a click on a network does. The one in use is not given up before somebody has seen what the button says,
@@ -884,11 +891,19 @@ pub fn body(ui: &mut Ui, q: Quick) {
                 let act = click(st, w);
                 let joining = act.is_none();
                 if let Some(act) = act {
-                    ui.spot(r, &w.ssid, 12.0, act).role = Role::Radio(w.connected);
+                    let s = ui.spot(r, &w.ssid, 12.0, act);
+                    s.role = Role::Radio(w.connected);
+                    s.alt = if w.connected || w.known { Act::Network(w.ssid.clone()) } else { Act::Url("ms-settings:network-wifi".into()) };
                 }
                 let mut r = r.inset(12.0, 0.0);
                 ui.p.icon(g::WIFI[(w.signal as usize / 25).clamp(1, 4)], r.cut_left(20.0), 16.0, if w.connected { c.accent } else { c.text });
                 r.cut_left(12.0);
+                if w.connected || w.known {
+                    let info = r.cut_right(28.0).center(26.0, 26.0);
+                    ui.plate(info, 8.0, c.well);
+                    ui.icon_button(info, g::SETTINGS, tr("Network settings"), Act::Url("ms-settings:network-wifi".into()));
+                    r.cut_right(8.0);
+                }
                 if w.secure {
                     ui.p.icon(g::LOCK, r.cut_right(18.0), 11.0, c.faint);
                 }
