@@ -3,7 +3,7 @@ use crate::state::*;
 use crate::ui::g;
 use ardor_core::i18n::{self, pair, tr};
 use ardor_core::removal::Remove;
-use ardor_core::{calc, quickadd, search, tz};
+use ardor_core::{calc, quickadd, search, tz, units};
 use ardor_platform::apps::App;
 
 /// Pages of Windows settings and tools people look for: the name, what they might type instead, separated by commas, and
@@ -157,6 +157,9 @@ pub fn results(st: &State, query: &str) -> Vec<Hit> {
     } else if let Some(x) = calc::eval(q, comma, ardor_platform::util::thousand_points()) {
         let s = calc::show(x, comma);
         v.push(hit(&s, q, IconRef::Glyph(g::CALC), tr("Result"), Act::Copy(s.replace(' ', "")), 1000));
+    } else if let Some((x, unit)) = units::convert(q, comma, ardor_platform::util::thousand_points()) {
+        let s = calc::show(x, comma);
+        v.push(hit(&format!("{s} {unit}"), q, IconRef::Glyph(g::CALC), tr("Result"), Act::Copy(s), 1000));
     }
     let now_utc = ardor_platform::util::now();
     let offset_min = ((ardor_platform::util::to_local(now_utc) - now_utc) / 60) as i32;
@@ -312,6 +315,7 @@ mod tests {
         let first = |q: &str| results(&st, q)[0].title.clone();
         assert_eq!(first("notep"), "Notepad");
         assert_eq!(first("2+2*3"), "8");
+        assert_eq!(first("10 km in m"), "10000 m");
         assert!(results(&st, "time tokyo")[0].sub.contains("Tokyo"));
         assert!(results(&st, "время токио")[0].sub.contains("Tokyo"));
         assert!(results(&st, "18:00 utc")[0].sub.starts_with("18:00 UTC →"));
