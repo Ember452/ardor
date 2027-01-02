@@ -907,11 +907,7 @@ mod tests {
         assert!(!a.repeated("Cafe", cafe));
     }
     fn entry(ssid: &str, connected: bool) -> Entry {
-        Entry {
-            wifi: Wifi { ssid: ssid.into(), signal: 50, secure: true, known: false, connected, profile: ssid.into() },
-            auth: DOT11_AUTH_ALGO_80211_OPEN,
-            cipher: DOT11_CIPHER_ALGO_NONE,
-        }
+        Entry { wifi: Wifi { ssid: ssid.into(), signal: 50, secure: true, known: false, connected, profile: ssid.into() }, auth: DOT11_AUTH_ALGO_80211_OPEN, cipher: DOT11_CIPHER_ALGO_NONE }
     }
     #[test]
     fn a_finished_scan_drops_the_networks_that_are_gone() {

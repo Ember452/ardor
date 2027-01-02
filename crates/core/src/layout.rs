@@ -72,12 +72,7 @@ impl Edge {
 /// Keep a hit on the page itself ahead of one projected from the edge. Empty chrome still owns the point.
 /// `projected_hit` is used for a point in the island's own padding: buttons that can be moved by themselves
 /// leave that padding to the island, as beside them the bar itself is taken.
-pub fn bar_hit<T>(
-    local: Option<(f32, f32)>,
-    projected: impl FnOnce() -> Option<(f32, f32)>,
-    hit: impl Fn(f32, f32) -> Option<T>,
-    projected_hit: impl Fn(f32, f32) -> Option<T>,
-) -> Option<Option<T>> {
+pub fn bar_hit<T>(local: Option<(f32, f32)>, projected: impl FnOnce() -> Option<(f32, f32)>, hit: impl Fn(f32, f32) -> Option<T>, projected_hit: impl Fn(f32, f32) -> Option<T>) -> Option<Option<T>> {
     if let Some((x, y)) = local {
         return Some(hit(x, y).or_else(|| projected().and_then(|(x, y)| projected_hit(x, y))));
     }
