@@ -51,8 +51,16 @@ pub fn parse(lrc: &str) -> Vec<Line> {
 
 /// Karaoke lines mark the time of every word in angle brackets; only the words belong in the line.
 fn strip_word_times(text: &str) -> String {
-    let mut out = String::with_capacity(text.len());
     let mut rest = text;
+    // A karaoke export marks who sings the line in front of it, in braces.
+    if let Some(after) = rest.strip_prefix('{') {
+        if let Some((head, tail)) = after.split_once('}') {
+            if head.to_ascii_lowercase().starts_with("agent:") {
+                rest = tail.trim_start();
+            }
+        }
+    }
+    let mut out = String::with_capacity(text.len());
     while let Some(at) = rest.find('<') {
         out.push_str(&rest[..at]);
         let after = &rest[at + 1..];
@@ -465,7 +473,8 @@ mod tests {
     fn word_times_are_left_out_of_the_words() {
         let p = parse("[00:05.00]{agent:v1}<00:07.88>Là <00:08.00>bà <00:08.18>chã");
         assert_eq!(p.len(), 1);
-        assert_eq!(p[0].text, "{agent:v1}Là bà chã");
+        assert_eq!(p[0].text, "Là bà chã");
+        assert_eq!(parse("[00:01.00]I <3 you")[0].text, "I <3 you");
     }
     #[test]
     fn one_recording_is_read_from_the_get_answer() {

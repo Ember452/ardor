@@ -29,7 +29,7 @@ const PAGES: &[(&str, &str, &str, char)] = &[
     ("Power and sleep", "battery, screen timeout", "ms-settings:powersleep", g::POWER),
     ("Storage", "free up space, temporary files", "ms-settings:storagesense", g::DISK),
     ("Mouse", "", "ms-settings:mousetouchpad", g::SETTINGS),
-    ("Touchpad", "", "ms-settings:devices-touchpad", g::SETTINGS),
+    ("Touchpad", "gestures, three-finger tap", "ms-settings:devices-touchpad", g::SETTINGS),
     ("Keyboard", "on-screen keyboard, sticky keys", "ms-settings:easeofaccess-keyboard", g::KEYBOARD),
     ("Language and region", "add a language, keyboard layout", "ms-settings:regionlanguage", g::GLOBE),
     ("Date and time", "time zone", "ms-settings:dateandtime", g::CLOCK),
