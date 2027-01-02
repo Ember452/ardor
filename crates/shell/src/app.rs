@@ -1803,8 +1803,10 @@ impl App {
         let Some(p) = self.passing.take() else { return false };
         self.cancel(Tick::Passing);
         // Somebody else has the keyboard by now, most likely the right one.
-        let still = wins::foreground() == p.holder && h != p.holder;
-        if still {
+        let front = wins::foreground();
+        let still = front == p.holder && h != p.holder;
+        // One that came by itself can still be covered.
+        if still || front == h {
             wins::activate(h);
         }
         still
@@ -2190,10 +2192,7 @@ impl App {
                     }
                     if p.is_some() {
                         self.missing.found(&k);
-                    } else if st.tasks.iter().any(|t| t.id == k)
-                        || st.apps.iter().any(|a| a.id == k)
-                        || st.start_pins().contains(&k)
-                    {
+                    } else if st.tasks.iter().any(|t| t.id == k) || st.apps.iter().any(|a| a.id == k) || st.start_pins().contains(&k) {
                         // Icons of apps may not be had right after the start; those of Start matter before one opens it.
                         self.missing.failed(&k, Instant::now());
                     }
@@ -2798,6 +2797,7 @@ impl App {
         let listens = self.run.trial && !self.run.hands_off && status.keyboard != Shows::Never && status.names_keyboard(&keyboard::ids());
         if win_only || alt_tab || listens || on && (g.win_key || g.media_keys || clips || locks) {
             keys::start(self.link.post(Msg::Key));
+            keys::sync_win_hotkeys();
         } else {
             keys::stop();
         }
@@ -3179,7 +3179,7 @@ impl App {
             // Shown by the pointer at the edge; hidden again once the pointer is elsewhere.
             let near = (!covered.contains(&m) || allow_full_reveal) && self.screens.iter().any(|s| s.m.id == m && self.near(s));
             let busy = self.shown.panel.is_some() || self.shown.menu.is_some() || !matches!(self.grab, crate::input::Grab::None) || self.in_tray_menu();
-            if near || busy {
+            if keep_revealed(near, busy, self.dropping) {
                 self.hide_idle.reset();
                 self.after(Tick::Look, 400);
             } else if (covered.contains(&m) && !allow_full_reveal) || !self.screens.iter().any(|s| s.m.id == m) || (self.st.hide_on(m) == Hide::Never && !allow_full_reveal) {
@@ -4791,6 +4791,12 @@ fn step_aside_game(enabled: bool, was_game: bool, covered: bool, front_is_game: 
     enabled && (covered && front_is_game || was_game && front_is_shell_overlay)
 }
 
+/// Keep an auto-hidden bar visible while the pointer is near it, something on it is busy, or an
+/// item is being dragged over it.
+fn keep_revealed(near: bool, busy: bool, dropping: bool) -> bool {
+    near || busy || dropping
+}
+
 /// Does a game have this screen? One that is not seen on any may have them all.
 fn taken(covered: &[isize], screen: isize) -> bool {
     covered.is_empty() || covered.contains(&screen)
@@ -4993,6 +4999,14 @@ mod tests {
         // Disabling the setting exits game mode immediately even while native Start is open.
         assert!(!step_aside_game(false, true, true, true, false));
         assert!(!step_aside_game(false, true, true, false, true));
+    }
+
+    #[test]
+    fn revealed_bar_stays_up_while_dropping() {
+        assert!(!keep_revealed(false, false, false));
+        assert!(keep_revealed(true, false, false));
+        assert!(keep_revealed(false, true, false));
+        assert!(keep_revealed(false, false, true));
     }
     #[test]
     fn a_game_has_only_the_screens_it_covers() {
