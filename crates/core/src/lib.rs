@@ -3,6 +3,7 @@ pub mod agents;
 pub mod aids;
 pub mod alert;
 pub mod applist;
+pub mod autohide;
 pub mod banner;
 pub mod blink;
 pub mod bluetooth;

@@ -1056,3 +1056,5 @@ Islands rise slightly under the pointer = 鼠标悬停时任务栏岛屿轻微�
 Reveal in full screen = 全屏时贴边呼出底栏
 Hold the pointer at the screen edge to bring the bar out. Never in games = 将鼠标停留在屏幕边缘即可轻柔呼出底栏，全屏游戏中永不触发
 Edge hold delay = 边缘停留时间
+Delay before hiding = 隐藏前延迟
+Neighbours grow too = 相邻图标一起放大

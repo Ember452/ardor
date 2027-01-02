@@ -576,6 +576,7 @@ fn keys_of(p: Page) -> &'static [&'static str] {
             "bar.floating_panels",
             "bar.hover_lift",
             "bar.hide",
+            "bar.hide_delay_seconds",
             "bar.edge_glow",
             "bar.edge_glow_apps",
             "bar.edge_glow_seconds",
@@ -638,6 +639,7 @@ fn keys_of(p: Page) -> &'static [&'static str] {
             "bar.icon_size",
             "bar.magnify",
             "bar.growth",
+            "bar.neighbours",
             "bar.hop",
             "bar.round_icons",
             "bar.recycle_bin",
@@ -965,6 +967,11 @@ fn bar(l: &mut List) {
     hiding_note(l, cfg.bar.hide);
     // What happens while the bar is away is in sight; how it glows is a detail, folded away until one of it is changed.
     let hidden = cfg.bar.hide != Hide::Never || st.choice().iter().any(|d| cfg.bar.hide_on(&d.key) != Hide::Never);
+    if hidden {
+        let delay = cfg.bar.hide_delay_seconds;
+        let label = if delay == 0 { tr("Off").to_string() } else { ardor_core::i18n::exact(delay as i64) };
+        l.amount(tr("Delay before hiding"), &label, delay as f32 / Bar::HIDE_DELAY_MAX as f32, Slide::HideDelay);
+    }
     let (glow, apps, seconds) = (cfg.bar.edge_glow, cfg.bar.edge_glow_apps, cfg.bar.edge_glow_seconds);
     let summary = chosen([(glow, tr("Glow at the screen edge").to_string()), (apps, format!("{} · {seconds} s", tr("Glow when an app opens or flashes")))], tr("Off"));
     l.under_not(hidden, tr("Hide by itself"), tr("Never"), |l| {
@@ -1349,6 +1356,7 @@ fn apps(l: &mut List) {
     l.under(cfg.bar.magnify, tr("Magnify icons"), |l| {
         let v = (cfg.bar.growth - Bar::GROWTH_MIN) / (Bar::GROWTH_MAX - Bar::GROWTH_MIN);
         l.amount(tr("How much they grow"), &ardor_core::i18n::percent((cfg.bar.growth * 100.0).round() as u8), v, Slide::Growth);
+        l.toggle(tr("Neighbours grow too"), "", cfg.bar.neighbours, |c| c.bar.neighbours ^= true);
     });
     l.under_value(cfg.look.style == MotionStyle::Springy, tr("Character"), tr("Springy"), |l| {
         l.toggle(tr("Let icons hop"), tr("On a click, while an app starts and when it wants attention"), cfg.bar.hop, |c| c.bar.hop ^= true)

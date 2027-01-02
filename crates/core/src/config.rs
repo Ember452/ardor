@@ -531,6 +531,8 @@ pub struct Bar {
     /// Islands rise slightly towards the pointer on hover.
     pub hover_lift: bool,
     pub hide: Hide,
+    /// How long the bar waits after the pointer leaves a reveal.
+    pub hide_delay_seconds: u64,
     /// The edge lights up under the pointer that calls the bar.
     pub edge_glow: bool,
     /// The edge also lights up when a new app opens or calls for attention.
@@ -557,6 +559,8 @@ pub struct Bar {
     pub magnify: bool,
     /// How many times its size an icon has under the pointer.
     pub growth: f32,
+    /// Those next to it grow with it, the closer the more.
+    pub neighbours: bool,
     /// Icons hop on a click, while an app starts and when it wants attention.
     pub hop: bool,
     /// Icons that are full squares, such as those of many games, get round corners.
@@ -922,6 +926,7 @@ impl Bar {
             ids.retain(|id| seen.insert(id.clone()));
         }
         self.tray_hidden.retain(|k| !self.tray_pins.contains(k));
+        self.hide_delay_seconds = self.hide_delay_seconds.min(Bar::HIDE_DELAY_MAX);
         self.distance = if self.distance.is_finite() { self.distance.clamp(0.0, Bar::DISTANCE_MAX).round() } else { 8.0 };
         self.height = if self.height.is_finite() { self.height.clamp(Bar::HEIGHT_MIN, Bar::HEIGHT_MAX).round() } else { Bar::HEIGHT };
         self.growth = if self.growth.is_finite() { self.growth.clamp(Bar::GROWTH_MIN, Bar::GROWTH_MAX) } else { 1.4 };
@@ -994,6 +999,7 @@ impl Profile {
 }
 
 impl Bar {
+    pub const HIDE_DELAY_MAX: u64 = 60;
     pub const DISTANCE_MAX: f32 = 24.0;
     pub const ICON_SIZE_MIN: f32 = 16.0;
     pub const ICON_SIZE_MAX: f32 = 32.0;
@@ -1410,6 +1416,7 @@ impl Default for Bar {
             floating_panels: false,
             hover_lift: true,
             hide: Hide::Never,
+            hide_delay_seconds: 0,
             edge_glow: true,
             edge_glow_apps: false,
             edge_glow_seconds: 2,
@@ -1424,6 +1431,7 @@ impl Default for Bar {
             icon_size: 26.0,
             magnify: true,
             growth: 1.4,
+            neighbours: true,
             hop: true,
             round_icons: false,
             recycle_bin: false,

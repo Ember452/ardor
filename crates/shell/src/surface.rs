@@ -931,7 +931,9 @@ impl Page {
                         let foot = if s.draw.turns() { half.min(views::bar::START_ROOM * k / (cx.st.cfg.bar.grows() - 1.0)) } else { half };
                         holder.SetCenterPoint(Vector3 { X: r.w / 2.0 - up.0 * foot, Y: r.h / 2.0 - up.1 * foot, Z: 0.0 })?;
                         if cx.st.cfg.bar.magnify && !cx.motion.reduced {
-                            cx.lens.attach(&holder.cast()?, 92.0 * k, cx.st.cfg.bar.grows(), edge.upright())?;
+                            // Alone, it is over the middle of one, and the next one is just out of reach.
+                            let reach = if cx.st.cfg.bar.neighbours { 92.0 } else { views::bar::slot(cx.st) };
+                            cx.lens.attach(&holder.cast()?, reach * k, cx.st.cfg.bar.grows(), edge.upright())?;
                         }
                     }
                     if self.held.as_deref() != Some(&s.key) {
