@@ -34,8 +34,11 @@ pub struct Event {
 
 /// The address of a video call in a text. Any other address is somebody's guess at what one might want to read.
 pub fn meeting(text: &str) -> Option<&str> {
-    const HOSTS: [&str; 12] = [
+    const HOSTS: [&str; 15] = [
         "zoom.us",
+        "zoomgov.com",
+        "meet.goto.com",
+        "facetime.apple.com",
         "meet.google.com",
         "teams.microsoft.com",
         "teams.live.com",
@@ -300,7 +303,8 @@ fn stamp(v: &str, to_local: &dyn Fn(i64) -> i64) -> Option<(i64, bool)> {
 
 /// `PT1H30M`, `P2D`, `P1W` → seconds. Negative lengths and months are not lengths an event can have.
 fn length(v: &str) -> Option<i64> {
-    let v = v.trim();
+    let upper = v.trim().to_ascii_uppercase();
+    let v = upper.as_str();
     let v = v.strip_prefix('+').unwrap_or(v).strip_prefix('P')?;
     let (mut total, mut num, mut time, mut any) = (0i64, String::new(), false, false);
     for c in v.chars() {
@@ -442,7 +446,7 @@ pub fn events_with_zones(text: &str, from: Date, to: Date, to_local: &dyn Fn(i64
                 r.link = meeting(&place).map(str::to_string).or(r.link.take());
                 r.place = place.chars().take(PLACE).collect();
             }
-            "DESCRIPTION" | "URL" | "X-GOOGLE-CONFERENCE" | "X-MICROSOFT-SKYPETEAMSMEETINGURL" => r.link = r.link.take().or_else(|| meeting(&unescape(val)).map(str::to_string)),
+            "DESCRIPTION" | "URL" | "CONFERENCE" | "X-GOOGLE-CONFERENCE" | "X-MICROSOFT-SKYPETEAMSMEETINGURL" => r.link = r.link.take().or_else(|| meeting(&unescape(val)).map(str::to_string)),
             "DTSTART" => r.start = read(params, val),
             "DTEND" => r.end = read(params, val).map(|(t, _, zone)| (t, zone)),
             "DURATION" => {

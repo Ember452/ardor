@@ -40,12 +40,33 @@ pub fn parse(lrc: &str) -> Vec<Line> {
             }
             rest = after.trim_start();
         }
-        out.extend(times.into_iter().map(|at| Line { at, text: rest.trim().to_string() }));
+        let text = strip_word_times(rest);
+        out.extend(times.into_iter().map(|at| Line { at, text: text.clone() }));
     }
     // A positive offset means the words come sooner.
     out.iter_mut().for_each(|l| l.at = (l.at - offset).max(0.0));
     out.sort_by(|a, b| a.at.total_cmp(&b.at));
     out
+}
+
+/// Karaoke lines mark the time of every word in angle brackets; only the words belong in the line.
+fn strip_word_times(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(at) = rest.find('<') {
+        out.push_str(&rest[..at]);
+        let after = &rest[at + 1..];
+        if let Some(end) = after.find('>') {
+            if time(&after[..end]).is_some() {
+                rest = &after[end + 1..];
+                continue;
+            }
+        }
+        out.push('<');
+        rest = after;
+    }
+    out.push_str(rest);
+    out.trim().to_string()
 }
 
 /// The title without what shops and video sites add to it.
@@ -115,15 +136,29 @@ fn split_artists(artist: &str) -> Vec<&str> {
 }
 /// Addresses to try in order for a song: first the full artist string, then up to the first two
 /// individual artists when players join multiple credits (e.g. Spotify).
+fn parts<'a>(title: &'a str, artist: &'a str) -> (&'a str, &'a str) {
+    let artist = artist.trim().trim_end_matches(" - Topic").trim_end_matches("VEVO").trim();
+    // Video sites put the artist in front, and some channels leave out the spaces of the name. This goes before
+    // anything else is cut away: "Video Games" behind it is the song.
+    let name = |s: &str| s.split_whitespace().collect::<String>().to_lowercase();
+    title.split_once(" - ").filter(|(a, _)| name(a) == name(artist)).unwrap_or((artist, title))
+}
+fn cjk(s: &str) -> bool {
+    s.chars().any(|c| matches!(c, '\u{3400}'..='\u{9fff}' | '\u{f900}'..='\u{faff}'))
+}
+/// The address that asks for one recording of exactly this length, for when a common title has more
+/// recordings than the search returns.
+pub fn exact_address(title: &str, artist: &str, duration: f64) -> String {
+    let (artist, title) = parts(title, artist);
+    let artist = artist.trim().trim_end_matches(" - Topic").trim_end_matches("VEVO").trim();
+    format!("https://lrclib.net/api/get?track_name={}&artist_name={}&duration={}", encode(&plain(title)), encode(artist), duration.round() as i64)
+}
 pub fn addresses(title: &str, artist: &str, duration: f64) -> Vec<String> {
     let artist = artist.trim().trim_end_matches(" - Topic").trim_end_matches("VEVO").trim();
     if title.trim().is_empty() || artist.is_empty() || !(40.0..1200.0).contains(&duration) {
         return vec![];
     }
-    // Video sites put the artist in front, and some channels leave out the spaces of the name. This goes before
-    // anything else is cut away: "Video Games" behind it is the song.
-    let name = |s: &str| s.split_whitespace().collect::<String>().to_lowercase();
-    let (artist, title) = title.split_once(" - ").filter(|(a, _)| name(a) == name(artist)).unwrap_or((artist, title));
+    let (artist, title) = parts(title, artist);
     let clean_title = plain(title);
     let mut out = Vec::new();
     let mut push_unique = |a: &str| {
@@ -158,6 +193,13 @@ pub fn search(title: &str, artist: &str, duration: f64, language: &str, mut fetc
         found.extend(fetch(&url)?);
         if pick(&found, duration, prefer_latin).is_some() {
             break;
+        }
+    }
+    if pick(&found, duration, prefer_latin).is_none() && !cjk(title) && !cjk(artist) {
+        let url = exact_address(title, artist, duration);
+        if !tried.contains(&url) {
+            tried.push(url.clone());
+            found.extend(fetch(&url)?);
         }
     }
     if !matches!(language, "zh-cn" | "zh-tw") || other_script(title) || other_script(artist) {
@@ -197,7 +239,11 @@ pub fn songs(json: &str) -> Vec<Song> {
         let lines = parse(x["syncedLyrics"].as_str()?);
         (lines.len() > 1).then_some(Song { duration: x["duration"].as_f64()?, lines: lines.into() })
     };
-    v.as_array().into_iter().flatten().filter_map(song).collect()
+    match &v {
+        Value::Array(all) => all.iter().filter_map(song).collect(),
+        Value::Object(_) => song(&v).into_iter().collect(),
+        _ => vec![],
+    }
 }
 /// Whether a UI language code uses Latin script (so Latin/romanised lyrics are preferred when both exist).
 pub fn ui_is_latin(lang: &str) -> bool {
@@ -414,5 +460,17 @@ mod tests {
         assert_eq!(split_artists("İlhan İrem & Şebnem Ferah"), vec!["İlhan İrem", "Şebnem Ferah"]);
         assert_eq!(split_artists("DJ İpek,Çelik"), vec!["DJ İpek", "Çelik"]);
         assert!(addresses("Talk", "", 200.0).is_empty());
+    }
+    #[test]
+    fn word_times_are_left_out_of_the_words() {
+        let p = parse("[00:05.00]{agent:v1}<00:07.88>Là <00:08.00>bà <00:08.18>chã");
+        assert_eq!(p.len(), 1);
+        assert_eq!(p[0].text, "{agent:v1}Là bà chã");
+    }
+    #[test]
+    fn one_recording_is_read_from_the_get_answer() {
+        let json = r#"{"duration":255.0,"syncedLyrics":"[00:01.00]a\n[00:02.00]b"}"#;
+        assert_eq!(songs(json).len(), 1);
+        assert!(exact_address("Don't Stop The Music", "Rihanna", 255.4).contains("duration=255"));
     }
 }
