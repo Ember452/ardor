@@ -325,6 +325,7 @@ pub enum Act {
     /// Off the bar of the first screen and onto that of the second.
     MovePin(String, isize, isize),
     StartPin(String, bool),
+    QuickLaunch(String, bool),
     StartTile(Tile),
     EditFolder(u32),
     Ungroup(u32),
@@ -706,6 +707,19 @@ pub enum Pill {
 /// Start, end, title, place, number of an own event, address of its video call.
 pub type Entry = (i64, i64, String, String, Option<usize>, Option<String>);
 
+#[derive(Clone, Copy, PartialEq)]
+pub enum QuickSource {
+    AllApps,
+    Shelf,
+}
+
+/// An app held for Quick Launch, from the list of all apps or from the row itself, and where it would land.
+pub struct QuickDrag {
+    pub id: String,
+    pub source: QuickSource,
+    pub target: Option<usize>,
+}
+
 /// A tray icon on the pointer. The settings change when it is let go.
 pub struct TrayDrag {
     pub key: String,
@@ -779,6 +793,8 @@ pub struct State {
     /// The numbers of apps from the Store.
     pub numbers: os::badges::Numbers,
     pub tasks: Vec<Task>,
+    /// How far each screen has scrolled its app strip. It lasts for the session and is not part of the order.
+    pub app_views: HashMap<isize, ardor_core::layout::AppViewport>,
     /// What the app whose menu is open offers in it.
     pub jumps: Vec<Group>,
     /// The snap groups, looked for whenever the windows change.
@@ -920,6 +936,7 @@ pub struct State {
     /// The folder of all apps that the grid is inside, by its name.
     pub apps_folder: Option<String>,
     pub pin_drag: Option<ardor_core::start::Drag>,
+    pub quick_drag: Option<QuickDrag>,
     /// The button of the bar that an icon is held over, and whether letting go makes the two a folder.
     pub group_onto: Option<(String, bool)>,
     /// The folder of the bar whose name is being typed.
@@ -1047,6 +1064,7 @@ impl State {
             numbers: Default::default(),
             agents: None,
             tasks: vec![],
+            app_views: HashMap::new(),
             jumps: vec![],
             stickies: Default::default(),
             songs: vec![],
@@ -1146,6 +1164,7 @@ impl State {
             open_folders: Default::default(),
             apps_folder: None,
             pin_drag: None,
+            quick_drag: None,
             group_onto: None,
             naming: None,
             clips: vec![],
@@ -1587,6 +1606,27 @@ impl State {
         };
         folders::gather(all, &self.cfg.bar.folders)
     }
+    /// Drawing and hit testing both clamp the offset to the room there is now, before the next layout has come.
+    pub fn app_start(&self, ctx: crate::ui::Ctx, count: usize) -> f32 {
+        let start = self.app_views.get(&ctx.monitor).map_or(0.0, |view| view.start());
+        start.min(count.saturating_sub(ctx.apps) as f32)
+    }
+    /// A number key counts apps, so with a button for each window it has to become the place of the real button.
+    pub fn reveal_app(&mut self, ctx: crate::ui::Ctx, app: &Task) -> bool {
+        let tasks = self.tasks_on(ctx.monitor);
+        // As with turn_to, choosing the app in use again goes to its last window. The buttons are in the order they opened.
+        let target = if self.cfg.bar.several != Several::Apart {
+            None
+        } else if app.windows.contains(&self.active) && !os::wins::minimized(self.active) {
+            app.windows.last()
+        } else {
+            app.windows.first()
+        };
+        let Some(index) = tasks.iter().position(|t| t.id == app.id && target.is_none_or(|w| t.windows.contains(w))) else { return false };
+        let view = self.app_views.entry(ctx.monitor).or_default();
+        view.resize(tasks.len(), ctx.apps);
+        view.reveal(index)
+    }
     /// The programs behind the windows of an app, or behind one of them: each window can have its own.
     pub fn programs(&self, id: &str, window: Option<isize>) -> Vec<u32> {
         let own = |w: &&os::wins::Win| self.owner.get(&w.hwnd).is_some_and(|o| o == id) && window.is_none_or(|h| h == w.hwnd);
@@ -1667,11 +1707,20 @@ impl State {
             Some(AppDrag { id, from, to: Some(to), .. }) => self.pins_moved(monitor, id, *from, *to),
             _ => self.pins_on(monitor).to_vec(),
         };
-        if !self.own_only(monitor) {
+        let mut apps = if !self.own_only(monitor) {
             let others = self.bars.iter().any(|m| self.pins_of(*m).is_some());
-            return if others { ardor_core::tasks::all_but(&self.tasks, &pins) } else { self.tasks.clone() };
+            if others {
+                ardor_core::tasks::all_but(&self.tasks, &pins)
+            } else {
+                self.tasks.clone()
+            }
+        } else {
+            ardor_core::tasks::only(&self.tasks, &pins, |h| self.wins.iter().any(|w| w.hwnd == h && self.belongs(w, monitor)))
+        };
+        if self.cfg.bar.running_only {
+            apps.retain(Task::running);
         }
-        ardor_core::tasks::only(&self.tasks, &pins, |h| self.wins.iter().any(|w| w.hwnd == h && self.belongs(w, monitor)))
+        apps
     }
     /// The windows an app button of that screen stands for, front to back. If they are all elsewhere, those.
     /// Whether somebody who points at this app gets to see its windows.
@@ -2172,6 +2221,34 @@ pub mod tests {
         let mut filed = note(1, id, "", 0);
         filed.app = "Mem Reduct".into();
         assert!(st.mutes(&filed));
+    }
+    #[test]
+    fn running_only_follows_each_bar_without_changing_the_pins() {
+        let mut st = with(vec![]);
+        (st.main, st.bars) = (1, vec![1, 2]);
+        st.taskbar_pins = vec!["closed".into(), "other".into()];
+        st.tasks = vec![
+            Task { id: "closed".into(), windows: vec![], pinned: true },
+            Task { id: "other".into(), windows: vec![10], pinned: true },
+            Task { id: "here".into(), windows: vec![11, 12], pinned: false },
+            Task { id: "recent".into(), ..Default::default() },
+        ];
+        for (hwnd, monitor) in [(10, 2), (11, 1), (12, 1)] {
+            st.wins.push(os::wins::Win { hwnd, title: String::new(), aumid: String::new(), exe: String::new(), pid: 1, minimized: false, monitor, topmost: false });
+        }
+        let all = st.apps_on(1);
+        let ids = |tasks: Vec<Task>| tasks.into_iter().map(|t| (t.id, t.windows)).collect::<Vec<_>>();
+        st.cfg.bar.running_only = true;
+        assert_eq!(ids(st.apps_on(1)), ids(all[1..3].to_vec()));
+        st.cfg.bar.apps_on = AppsOn::Own;
+        assert_eq!(ids(st.apps_on(1)), ids(all[2..3].to_vec()));
+        assert_eq!(ids(st.apps_on(2)), ids(all[1..2].to_vec()));
+        st.cfg.bar.several = Several::Apart;
+        assert_eq!(st.tasks_on(1).iter().map(|t| t.windows[0]).collect::<Vec<_>>(), [11, 12]);
+        st.cfg.bar.running_only = false;
+        st.cfg.bar.apps_on = AppsOn::Everywhere;
+        assert_eq!(st.apps_on(1), all);
+        assert_eq!(st.pins(), ["closed", "other"]);
     }
     #[test]
     fn a_second_screen_shows_what_is_on_it() {

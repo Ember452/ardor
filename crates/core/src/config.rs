@@ -567,6 +567,8 @@ pub struct Bar {
     pub round_icons: bool,
     /// Behind the apps.
     pub recycle_bin: bool,
+    /// Show only the apps that have a window on the bar. Minimized windows count.
+    pub running_only: bool,
     pub middle_click_closes: bool,
     pub several: Several,
     pub wheel: Wheel,
@@ -614,6 +616,8 @@ pub struct Bar {
     /// Start follows the bar until its first edit.
     pub start_button: StartButton,
     pub start_pins: Option<crate::start::StartPins>,
+    /// The Quick Launch row in Start, in its own order.
+    pub quick_launch: crate::start::QuickLaunch,
     /// Persistent notification icon identities, in the order they were pinned: `guid:…`, or what `tray_key` says.
     pub tray_pins: Vec<String>,
     /// The others the way somebody has put them. New ones come last.
@@ -916,7 +920,8 @@ impl Bar {
         }
         self.screen_pins.retain(|_, pins| !pins.is_empty());
         let (pins, others, hidden, start) = (&self.pins, &self.screen_pins, &self.hidden_apps, &self.start_pins);
-        self.profiles.retain(|id, _| pins.iter().chain(others.values()).flatten().chain(hidden).any(|p| p == id) || start.as_ref().is_some_and(|s| s.contains(id)));
+        let quick = self.quick_launch.ids();
+        self.profiles.retain(|id, _| pins.iter().chain(others.values()).flatten().chain(hidden).chain(quick).any(|p| p == id) || start.as_ref().is_some_and(|s| s.contains(id)));
         for keys in [&mut self.tray_pins, &mut self.tray_order, &mut self.tray_hidden, &mut self.tray_words] {
             let mut seen = std::collections::HashSet::new();
             *keys = keys.iter().map(|k| lasting(k)).filter(|k| seen.insert(k.clone())).collect();
@@ -1437,6 +1442,7 @@ impl Default for Bar {
             hop: true,
             round_icons: false,
             recycle_bin: false,
+            running_only: false,
             middle_click_closes: false,
             several: Several::Next,
             wheel: Wheel::Nothing,
@@ -1468,6 +1474,7 @@ impl Default for Bar {
             start_button: StartButton::Ardor,
             profiles: BTreeMap::new(),
             start_pins: None,
+            quick_launch: Default::default(),
             tray_pins: vec![],
             tray_order: vec![],
             by_tray: vec![],
@@ -1940,6 +1947,20 @@ mod tests {
         let c = Config::parse(&toml::to_string_pretty(&c).unwrap());
         assert_eq!((c.status.hidden, c.status.seconds), (vec![Symbol::Sound], true));
         assert_eq!(Config::parse("[status]\nhidden = [\"toaster\"]\nseconds = true").status, Status { seconds: true, ..Default::default() });
+    }
+    #[test]
+    fn running_only_survives_a_restart_without_changing_pins() {
+        let old = Config::parse("[bar]\npins = [\"Mail\"]\nrecent = 2");
+        assert!(!old.bar.running_only);
+        let enabled = old.with("bar.running_only = true").unwrap();
+        let path = std::env::temp_dir().join(format!("ardor-running-only-{}.toml", std::process::id()));
+        let writer = crate::store::Writer::new(|_| panic!("could not write settings"));
+        writer.write(path.clone(), enabled.text().unwrap().into_bytes(), Ok).unwrap();
+        writer.finish();
+        let saved = Config::load(&path);
+        std::fs::remove_file(path).unwrap();
+        assert!(saved.bar.running_only);
+        assert_eq!(saved.reset(&["bar.running_only"]), old);
     }
     #[test]
     fn middle_click_keeps_the_old_default_and_remembers_the_choice() {

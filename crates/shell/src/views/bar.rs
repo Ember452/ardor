@@ -1463,6 +1463,16 @@ fn titled(t: &ardor_core::tasks::Task) -> bool {
     !t.windows.is_empty() && folders::of_key(&t.id).is_none()
 }
 
+/// Cut off the parts of a button at either end that are not in sight, so they take no clicks meant for Start or "More apps".
+fn app_hit(mut hit: Rect, clip: Option<(Rect, usize)>) -> Option<Rect> {
+    if let Some((r, _)) = clip {
+        let (right, bottom) = (hit.right().min(r.right()), hit.bottom().min(r.bottom()));
+        (hit.x, hit.y) = (hit.x.max(r.x), hit.y.max(r.y));
+        (hit.w, hit.h) = (right - hit.x, bottom - hit.y);
+    }
+    (hit.w > 0.0 && hit.h > 0.0).then_some(hit)
+}
+
 fn apps(f: &mut Flow, st: &State, ctx: Ctx) {
     let (c, edge) = (f.c, edge(st, ctx.monitor));
     let (icon, slot) = (st.cfg.bar.icon(), slot(st));
@@ -1470,7 +1480,6 @@ fn apps(f: &mut Flow, st: &State, ctx: Ctx) {
     let lit = |h: f32| h.max(icon + 4.0).min(f.h - 2.0);
     // Start rises a little when it is pressed, and its highlight with it, so its highlight keeps that room inside the bar.
     let (lit, low) = (lit(34.0), lit(32.0).min(f.h - 8.0));
-    let title = titles(st, ctx).0;
     f.gap(5.0);
     let tasks = st.tasks_on(ctx.monitor);
     // Without the button there has to be another way to Start, and something else on the island.
@@ -1490,8 +1499,25 @@ fn apps(f: &mut Flow, st: &State, ctx: Ctx) {
         });
     }
     let n = tasks.len().min(ctx.apps);
+    let overflow = n < tasks.len();
+    // With overflow each app has a slot of the same width, so neither the island nor the buttons at its ends move while scrolling.
+    let title = if overflow { 0.0 } else { titles(st, ctx).0 };
+    let start = st.app_start(ctx, tasks.len());
+    let (left, right) = (f.x, f.x + n as f32 * slot);
+    // Keep a screen of icons ready at either side, for the compositor to move into the clip while scrolling fast.
+    let first = (start.floor() as usize).saturating_sub(n);
+    let end = tasks.len().min(start.ceil() as usize + 2 * n);
+    if overflow {
+        f.x = right;
+        let clip = f.since(left, 0.0);
+        if let Some(ui) = &mut f.ui {
+            ui.out.app_strip = Some((clip, tasks.len()));
+            ui.p.clip(clip);
+        }
+        f.x = left + (first as f32 - start) * slot;
+    }
     let fh = f.h;
-    for (i, t) in tasks[..n].iter().enumerate() {
+    for (i, t) in tasks.iter().enumerate().take(end).skip(first) {
         let title = if titled(t) { title } else { 0.0 };
         f.add(slot + title, |ui, all| {
             let r = rect(all.x, all.y, all.w - title, all.h);
@@ -1512,22 +1538,24 @@ fn apps(f: &mut Flow, st: &State, ctx: Ctx) {
                 });
             }
             let alert = st.alert(t);
-            let open = if t.windows.is_empty() || key != t.id { String::new() } else { comma().to_string() + &plural(t.windows.len() as u64, "window", "windows") };
-            let s = ui.spot(cell(all, edge, slot + title - 4.0, lit), &format!("{name}{open}"), 11.0, act);
-            s.alt = menu;
             let progress = st.progress(t);
-            let far = progress.map(|p| ardor_core::i18n::percent(p.percent));
-            s.tip = st.cfg.bar.labels.then(|| far.as_ref().map_or(name.clone(), |p| format!("{name} · {p}")));
-            s.drag = Some(key.clone());
-            s.pic = s.drag.clone();
             let badge = st.badge(t);
-            s.detail = match (far, &badge) {
-                (Some(p), _) => p,
-                (_, Some(Badge::Number(n))) => n.clone(),
-                _ if alert => tr("Wants your attention").into(),
-                _ if folders::of_key(&t.id).is_some() => tr("Folder").into(),
-                _ => String::new(),
-            };
+            if let Some(hit) = app_hit(cell(all, edge, slot + title - 4.0, lit), ui.out.app_strip) {
+                let open = if t.windows.is_empty() || key != t.id { String::new() } else { comma().to_string() + &plural(t.windows.len() as u64, "window", "windows") };
+                let s = ui.spot(hit, &format!("{name}{open}"), 11.0, act);
+                s.alt = menu;
+                let far = progress.map(|p| ardor_core::i18n::percent(p.percent));
+                s.tip = st.cfg.bar.labels.then(|| far.as_ref().map_or(name.clone(), |p| format!("{name} · {p}")));
+                s.drag = Some(key.clone());
+                s.pic = s.drag.clone();
+                s.detail = match (far, &badge) {
+                    (Some(p), _) => p,
+                    (_, Some(Badge::Number(n))) => n.clone(),
+                    _ if alert => tr("Wants your attention").into(),
+                    _ if folders::of_key(&t.id).is_some() => tr("Folder").into(),
+                    _ => String::new(),
+                };
+            }
             let icon = place(r, icon, edge);
             let mut draw = picture(st, t, &name);
             // Letting go now would make the two a folder, or put the held one into this.
@@ -1572,9 +1600,14 @@ fn apps(f: &mut Flow, st: &State, ctx: Ctx) {
             }
         });
     }
-    if n < tasks.len() {
+    if overflow {
+        f.x = right;
+        if let Some(ui) = &mut f.ui {
+            ui.p.unclip();
+        }
         f.add(slot, |ui, r| {
-            let alert = tasks[n..].iter().any(|t| st.alert(t));
+            let first = start.round() as usize;
+            let alert = tasks[..first].iter().chain(&tasks[first + n..]).any(|t| st.alert(t));
             ui.p.icon(g::MORE, r, 16.0, if alert { c.warn } else { c.dim });
             ui.spot(cell(r, edge, slot - 6.0, low), tr("More apps"), 11.0, Act::Toggle(What::Widget(Island::Apps)));
         });
@@ -2482,6 +2515,60 @@ mod tests {
         assert_eq!(says(false), ["0 KB/s", "88 KB/s", "1.3 MB/s", "14.9 MB/s", "298 MB/s"]);
         assert_eq!(says(true), ["0 Kbps", "720 Kbps", "11.2 Mbps", "125 Mbps", "2.5 Gbps"]);
         assert_eq!([false, true].map(|bits| super::wide_speed(&Bar { bits, ..Default::default() })), ["88.8 MB/s", "88.8 Mbps"]);
+    }
+
+    #[test]
+    fn scrolling_moves_the_buttons_and_keeps_both_ends_in_more_apps() {
+        use super::*;
+        let easel = crate::ui::tests::Easel::new();
+        let mut st = crate::ui::tests::state();
+        st.cfg.bar.recycle_bin = true;
+        st.tasks = (0..8).map(|index| ardor_core::tasks::Task { id: index.to_string(), pinned: true, ..Default::default() }).collect();
+        let ctx = Ctx { apps: 3, monitor: 1, w: 900.0, h: 600.0 };
+        let names = |out: &Out| out.spots.iter().filter_map(|spot| spot.act.app().cloned()).collect::<Vec<_>>();
+        let fixed = |out: &Out| out.spots.iter().filter(|spot| spot.act.app().is_none()).map(|spot| spot.r).collect::<Vec<_>>();
+        for (edge, rtl) in [(Edge::Bottom, false), (Edge::Bottom, true), (Edge::Right, false)] {
+            (st.cfg.bar.edge, st.rtl) = (edge, rtl);
+            st.app_views.clear();
+            let (width, height) = (10.0 + 6.0 * slot(&st), high(&st));
+            let draw_bar = |state: &State| easel.draw(state, ctx, edge.turn((width, height)), |ui| draw(ui, Island::Apps));
+            let before = draw_bar(&st);
+            assert_eq!(names(&before), ["0", "1", "2"]);
+            let view = st.app_views.entry(ctx.monitor).or_default();
+            view.resize(8, 3);
+            view.wheel(-120, false, std::time::Instant::now(), true);
+            let after = draw_bar(&st);
+            assert_eq!(names(&after), ["1", "2", "3"]);
+            assert_eq!(fixed(&before), fixed(&after));
+            let more = easel.draw(&st, ctx, (420.0, 86.0), |ui| crate::views::widgets::body(ui, &What::Widget(Island::Apps)));
+            assert_eq!(names(&more), ["0", "4", "5", "6", "7"]);
+            st.app_views.get_mut(&ctx.monitor).unwrap().wheel(-60, true, std::time::Instant::now(), false);
+            let half = draw_bar(&st);
+            assert_eq!(names(&half), ["1", "2", "3", "4"]);
+            let (clip, _) = half.app_strip.unwrap();
+            for spot in half.spots.iter().filter(|spot| spot.act.app().is_some()) {
+                assert!(spot.r.x >= clip.x && spot.r.y >= clip.y && spot.r.right() <= clip.right() && spot.r.bottom() <= clip.bottom());
+            }
+            assert!(st.reveal_app(ctx, &st.apps_on(ctx.monitor)[7]));
+            assert_eq!(names(&draw_bar(&st)), ["5", "6", "7"]);
+            assert_eq!(st.app_start(Ctx { monitor: 2, ..ctx }, 8), 0.0);
+        }
+    }
+
+    #[test]
+    fn a_number_key_counts_apps_even_when_each_window_has_its_own_button() {
+        use super::*;
+        let mut st = crate::ui::tests::state();
+        st.cfg.bar.several = Several::Apart;
+        st.tasks = vec![ardor_core::tasks::Task { id: "Mail".into(), windows: vec![1, 2, 3], pinned: true }, ardor_core::tasks::Task { id: "Notes".into(), windows: vec![4], pinned: false }];
+        let ctx = Ctx { apps: 2, monitor: 1, w: 900.0, h: 600.0 };
+        let apps = st.apps_on(ctx.monitor);
+        assert!(st.reveal_app(ctx, &apps[1]));
+        assert_eq!(st.app_start(ctx, 4), 2.0);
+        assert_eq!(st.app_start(ctx, 2), 0.0);
+        st.opened = vec![2, 1, 3, 4];
+        assert!(st.reveal_app(ctx, &apps[0]));
+        assert_eq!(st.app_start(ctx, 4), 1.0);
     }
 
     #[test]

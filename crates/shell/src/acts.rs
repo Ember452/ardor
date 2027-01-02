@@ -14,7 +14,7 @@ use ardor_core::i18n::tr;
 use ardor_core::layout::Seat;
 use ardor_core::removal::Remove;
 use ardor_core::route::Ask;
-use ardor_core::start::{Folder, StartPins, Tile};
+use ardor_core::start::{Folder, QuickLaunch, StartPins, Tile};
 use ardor_core::stash::StashKind;
 use ardor_core::store::{OwnEvent, Todo};
 use ardor_core::tasks::{show_desktop, Desktop};
@@ -59,6 +59,7 @@ fn brings_nothing(a: &Act) -> bool {
             | Act::Unpin(..)
             | Act::MovePin(..)
             | Act::StartPin(..)
+            | Act::QuickLaunch(..)
             | Act::ResetIcon(_)
             | Act::HideApp(_)
             | Act::CloseApp(_)
@@ -241,6 +242,8 @@ impl App {
             Act::StartPin(id, on) => {
                 self.arrange(|p| p.set_pin(&id, on));
             }
+            Act::QuickLaunch(id, true) => self.add_quick_launch(id, self.st.cfg.bar.quick_launch.ids().len()),
+            Act::QuickLaunch(id, false) => self.set(|c| c.bar.quick_launch.remove(&id)),
             Act::StartTile(Tile::App(id)) => self.launch(id, false),
             Act::StartTile(Tile::Folder(id)) => {
                 // A folder of the Windows menu opens where its apps are now, like in All apps.
@@ -1134,6 +1137,21 @@ impl App {
         self.unsaved.own = true;
         self.after(Tick::Save, 500);
         self.dirty |= topic::AGENDA;
+    }
+
+    pub fn add_quick_launch(&mut self, id: String, at: usize) {
+        let mut row = self.st.cfg.bar.quick_launch.clone();
+        match row.insert(&id, at) {
+            Ok(true) => {
+                let profile = self.st.profile(&id).cloned();
+                self.set(|c| {
+                    c.bar.quick_launch = row;
+                    c.bar.profiles.extend(profile.map(|p| (id, p)));
+                });
+            }
+            Ok(false) => {}
+            Err(_) => self.say(tr("Quick Launch"), &tr("You can add up to {} apps.").replace("{}", &QuickLaunch::LIMIT.to_string())),
+        }
     }
 
     /// Change what is pinned in Start. From the first change on it has pins of its own.

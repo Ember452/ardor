@@ -204,10 +204,12 @@ pub fn draw(ui: &mut Ui, w: &What) {
 /// The apps there was no room for on the bar.
 fn more_apps(ui: &mut Ui) {
     let (st, c) = (ui.st, ui.c);
-    let tasks = st.tasks_on(ui.ctx.monitor);
+    let mut tasks = st.tasks_on(ui.ctx.monitor);
+    let first = st.app_start(ui.ctx, tasks.len()).round() as usize;
+    tasks.drain(first..first + ui.ctx.apps.min(tasks.len()));
     let icon = st.cfg.bar.icon();
     let mut a = ui.p.area();
-    for row in tasks[ui.ctx.apps.min(tasks.len())..].chunks(APPS_COLS) {
+    for row in tasks.chunks(APPS_COLS) {
         let mut line = a.cut_top(high(st));
         for t in row {
             let r = line.cut_left(slot(st));
