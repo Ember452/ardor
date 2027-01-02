@@ -1041,6 +1041,11 @@ impl App {
                         self.act(act, at);
                     }
                     Button::Middle => match spot.act {
+                        // The symbols beside the clock are one button: a middle click mutes the sound.
+                        Act::Toggle(What::Quick(Quick::Main | Quick::Sound)) if slot == Slot::Bar(Island::Status) && self.st.cfg.status.shows(ardor_core::config::Symbol::Sound) => {
+                            self.act(Act::Mute, at);
+                            self.volume_shown();
+                        }
                         Act::App(id) if slot == Slot::Bar(Island::Apps) && self.st.cfg.bar.middle_click_closes => self.act(Act::CloseApp(id), at),
                         Act::One(_, w) if self.st.cfg.bar.middle_click_closes => self.act(Act::CloseWindow(w), at),
                         Act::App(id) | Act::One(id, _) => self.act(Act::NewWindow(id), at),
@@ -2005,13 +2010,13 @@ impl App {
         if self.composing() {
             return;
         }
-        let (ctrl, shift) = (win::held(VK_CONTROL), win::held(VK_SHIFT));
+        let (ctrl, shift) = (win::ctrl(), win::held(VK_SHIFT));
         if self.start_hover.is_some() {
             if k == VK_ESCAPE {
                 self.leave_start_hover();
                 return;
             }
-            if ctrl && k == VK_V && !win::held(VK_MENU) {
+            if ctrl && k == VK_V {
                 self.open_start_on_input();
             }
         }

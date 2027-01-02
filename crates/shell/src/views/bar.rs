@@ -670,8 +670,9 @@ pub fn volume_glyph(st: &State) -> char {
     }
 }
 pub fn loud(v: f32) -> char {
-    match (v * 100.0) as u32 {
-        0 => g::VOLUME[0],
+    // The steps follow the percentage that is shown, rounded: 0 % is crossed out, from 1 % there is a wave.
+    match (v * 100.0).round() as u32 {
+        0 => g::MUTE,
         1..=33 => g::VOLUME[1],
         34..=66 => g::VOLUME[2],
         _ => g::VOLUME[3],
@@ -1231,7 +1232,7 @@ fn island(f: &mut Flow, st: &State, ctx: Ctx, i: Island) {
                     f.icon(volume_glyph(st), 15.0, if st.sound.muted { c.dim } else { c.text });
                 });
                 if let Some(spot) = f.ui.as_mut().and_then(|ui| ui.out.spots.last_mut()) {
-                    spot.alt = Act::Mute;
+                    spot.alt = Act::Open(What::Quick(Quick::Sound));
                 }
             }
             // All of a date in numbers is too long for an upright bar.
@@ -3320,5 +3321,16 @@ mod tests {
         assert_eq!(wide(&st, ctx), pill_h(&st));
         (st.cfg.bar.edge, st.cfg.pill.width) = (Edge::Bottom, PillWidth::AsIs);
         assert_eq!(wide(&st, ctx), greeting);
+    }
+    #[test]
+    fn silence_is_shown_crossed_out_at_zero_percent() {
+        use super::*;
+        use crate::ui::g;
+        assert_eq!(loud(0.0), g::MUTE);
+        assert_eq!(loud(0.004), g::MUTE);
+        assert_eq!(loud(0.01), g::VOLUME[1]);
+        assert_eq!(loud(0.33), g::VOLUME[1]);
+        assert_eq!(loud(0.34), g::VOLUME[2]);
+        assert_eq!(loud(1.0), g::VOLUME[3]);
     }
 }
