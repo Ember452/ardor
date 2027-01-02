@@ -617,6 +617,7 @@ fn keys_of(p: Page) -> &'static [&'static str] {
             "status.zones",
             "status.hidden",
             "status.battery_percent",
+            "status.battery_style",
             "status.devices",
             "status.keyboard",
             "status.keyboard_pill",
@@ -1198,7 +1199,7 @@ fn hardware(l: &mut List) {
         "islands.hardware",
         tr("Hardware details"),
         &summary,
-        &["bar.memory_alert", "bar.disk", "bar.drive", "bar.adapter", "bar.bits", "bar.gpu", "bar.card", "status.battery_percent", "status.devices"],
+        &["bar.memory_alert", "bar.disk", "bar.drive", "bar.adapter", "bar.bits", "bar.gpu", "bar.card", "status.battery_percent", "status.battery_style", "status.devices"],
     ) {
         return;
     }
@@ -1262,7 +1263,12 @@ fn hardware(l: &mut List) {
                 tr("Battery percentage"),
                 &tr("Low is {} or less").replace("{}", &percent(Status::LOW)),
                 picks!(cfg.status.battery_percent, status.battery_percent; tr("Always") => Percentage::Always, tr("When low") => Percentage::Low, tr("Never") => Percentage::Never),
-            )
+            );
+            l.pick(
+                tr("Battery icon"),
+                "",
+                picks!(cfg.status.battery_style, status.battery_style; tr("Classic") => BatteryStyle::Classic, tr("Capsule") => BatteryStyle::Capsule, tr("Segmented") => BatteryStyle::Segmented, tr("Upright") => BatteryStyle::Upright),
+            );
         });
     }
     l.toggle(tr("Batteries of devices"), "Bluetooth · ATK (2.4 GHz)", cfg.status.devices, |c| c.status.devices ^= true);

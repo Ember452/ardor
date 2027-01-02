@@ -141,6 +141,10 @@ choice!(
     Percentage { Always, Low, Never }
 );
 choice!(
+    /// How the battery icon on the bar is drawn.
+    BatteryStyle { Classic, Capsule, Segmented, Upright }
+);
+choice!(
     /// The date on the bar: `Thu 14`, the short one of Windows, or that one with the day of the week in front.
     DateShows { Day, Windows, Full, Off }
 );
@@ -1102,6 +1106,7 @@ pub struct Status {
     pub zones: Vec<String>,
     pub hidden: Vec<Symbol>,
     pub battery_percent: Percentage,
+    pub battery_style: BatteryStyle,
     /// Battery rings for connected Bluetooth devices and supported wireless mice.
     pub devices: bool,
     pub keyboard: Shows,
@@ -1567,6 +1572,7 @@ impl Default for Status {
             zones: vec![],
             hidden: vec![],
             battery_percent: Percentage::Always,
+            battery_style: BatteryStyle::Classic,
             devices: false,
             keyboard: Shows::Auto,
             keyboard_pill: true,

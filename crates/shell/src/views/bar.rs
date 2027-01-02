@@ -678,6 +678,54 @@ pub fn loud(v: f32) -> char {
         _ => g::VOLUME[3],
     }
 }
+/// Draws the battery in the style chosen for the bar. The classic one uses the system glyphs; the others are drawn
+/// from simple shapes so that they keep their shape at every size and on every theme.
+pub fn draw_battery(p: &ardor_compose::Painter, r: Rect, b: &ardor_platform::power::Battery, style: ardor_core::config::BatteryStyle, ink: Color, c: &Palette) {
+    use ardor_core::config::BatteryStyle::*;
+    if style == Classic {
+        p.icon(battery_glyph(b), r, 17.0, ink);
+        return;
+    }
+    let fill = b.percent.min(100) as f32 / 100.0;
+    let body = if style == Upright { rect(r.cx() - 5.5, r.cy() - 9.0, 11.0, 15.0) } else { rect(r.cx() - 9.5, r.cy() - 5.5, 16.0, 11.0) };
+    let nub = if style == Upright { rect(body.cx() - 2.5, body.y - 2.5, 5.0, 2.5) } else { rect(body.right(), body.cy() - 2.5, 2.5, 5.0) };
+    let line = ink.alpha(if c.dark { 0.55 } else { 0.45 });
+    p.fill(body, 3.0, line.alpha(0.22));
+    p.stroke(body, 3.0, 1.2, line);
+    p.fill(nub, 1.0, line);
+    match style {
+        Segmented => {
+            let (gap, cells) = (2.0, 4);
+            let cell = (body.w - 4.0 - gap * (cells as f32 - 1.0)) / cells as f32;
+            for i in 0..cells {
+                if (i as f32 + 0.5) / cells as f32 > fill {
+                    break;
+                }
+                let x = body.x + 2.0 + i as f32 * (cell + gap);
+                p.fill(rect(x, body.y + 2.0, cell, body.h - 4.0), 1.0, ink);
+            }
+        }
+        _ => {
+            if fill > 0.0 {
+                let inner = body.inset(2.0, 2.0);
+                if style == Upright {
+                    p.fill(rect(inner.x, inner.bottom() - inner.h * fill, inner.w, inner.h * fill), 1.5, ink);
+                } else {
+                    p.fill(rect(inner.x, inner.y, inner.w * fill, inner.h), 1.5, ink);
+                }
+            }
+        }
+    }
+    if b.charging {
+        let mark = r.center(11.0, 11.0);
+        p.fill(mark, 5.5, c.solid.alpha(0.9));
+        p.icon(g::BOLT, mark, 9.0, battery_color(b, c, ink));
+    } else if b.plugged {
+        // Connected, but no longer charging: a small dot on the body says so.
+        p.circle(body.right() - 2.5, body.y + 2.5, 1.6, battery_color(b, c, ink));
+    }
+}
+
 pub fn battery_glyph(b: &ardor_platform::power::Battery) -> char {
     let i = (b.percent as usize + 5) / 10;
     if b.plugged {
@@ -1209,7 +1257,9 @@ fn island(f: &mut Flow, st: &State, ctx: Ctx, i: Island) {
                         (Symbol::Network, _) if st.net.flight => f.icon(g::AIRPLANE, 15.0, c.text),
                         (Symbol::Network, _) => f.icon(net_glyph(st), 15.0, if st.net.online { c.text } else { c.dim }),
                         (Symbol::Battery, Some(b)) => {
-                            f.icon(battery_glyph(b), 17.0, battery_color(b, &c, c.text));
+                            let style = st.cfg.status.battery_style;
+                            let ink = battery_color(b, &c, c.text);
+                            f.add(19.0, |ui, r| draw_battery(ui.p, r, b, style, ink, &c));
                             let low = b.percent <= Status::LOW && !b.plugged;
                             let number = match st.cfg.status.battery_percent {
                                 Percentage::Always => true,
