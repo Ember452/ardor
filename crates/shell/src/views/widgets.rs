@@ -489,9 +489,11 @@ fn weather(ui: &mut Ui, mut a: Rect) {
     ui.right(sky_name(w.sky), rect(h.x, h.y + 32.0, h.w, 18.0), 12.5, 400, c.dim);
     a.cut_top(8.0);
     let fahrenheit = st.cfg.weather.units == Units::Fahrenheit;
+    // With Fahrenheit the wind goes by miles, as the temperature does.
+    let (wind, wind_unit) = if fahrenheit { (w.wind * 0.621371, tr("mph")) } else { (w.wind, tr("km/h")) };
     let mut facts = vec![
         (tr("Feels like"), degrees(st, w.feels), c.dim),
-        (tr("Wind"), format!("{:.0} {}", w.wind, tr("km/h")), c.dim),
+        (tr("Wind"), format!("{:.0} {wind_unit}", wind.round()), c.dim),
         (tr("Humidity"), ardor_core::i18n::percent(w.humidity.round()), c.dim),
         (tr("UV index"), w.days.first().and_then(|d| d.uv).map_or("–".into(), |v| format!("{v:.0}")), c.dim),
     ];

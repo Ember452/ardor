@@ -1041,6 +1041,11 @@ impl App {
                         self.act(act, at);
                     }
                     Button::Middle => match spot.act {
+                        // The symbols beside the clock are one button: a middle click mutes the sound.
+                        Act::Toggle(What::Quick(Quick::Main | Quick::Sound)) if slot == Slot::Bar(Island::Status) && self.st.cfg.status.shows(ardor_core::config::Symbol::Sound) => {
+                            self.act(Act::Mute, at);
+                            self.volume_shown();
+                        }
                         Act::App(id) if slot == Slot::Bar(Island::Apps) && self.st.cfg.bar.middle_click_closes => self.act(Act::CloseApp(id), at),
                         Act::One(_, w) if self.st.cfg.bar.middle_click_closes => self.act(Act::CloseWindow(w), at),
                         Act::App(id) | Act::One(id, _) => self.act(Act::NewWindow(id), at),
@@ -1979,7 +1984,9 @@ impl App {
                 let q = self.st.query(f).into_owned();
                 (self.st.results, self.st.selected) = (crate::search::results(&self.st, &q), 0);
                 self.reveal = true;
-                self.later(Tick::Files, 120);
+                // An exact address is looked up at once; it cannot be partly typed.
+                let delay = if ardor_platform::files::path_query(&q).is_some() { 0 } else { 120 };
+                self.later(Tick::Files, delay);
                 self.dirty |= topic::SEARCH;
             }
             Field::Town => self.later(Tick::Towns, 350),
@@ -2005,13 +2012,13 @@ impl App {
         if self.composing() {
             return;
         }
-        let (ctrl, shift) = (win::held(VK_CONTROL), win::held(VK_SHIFT));
+        let (ctrl, shift) = (win::ctrl(), win::held(VK_SHIFT));
         if self.start_hover.is_some() {
             if k == VK_ESCAPE {
                 self.leave_start_hover();
                 return;
             }
-            if ctrl && k == VK_V && !win::held(VK_MENU) {
+            if ctrl && k == VK_V {
                 self.open_start_on_input();
             }
         }
@@ -2060,6 +2067,20 @@ impl App {
             VK_LEFT | VK_RIGHT if searching && !menu && !ctrl && !shift && self.search_side(k) => return,
             // The letters stand in rows, other menus are read down.
             VK_UP | VK_DOWN if menu && !letters => return self.step(if k == VK_UP { -1 } else { 1 }),
+            VK_UP if self.panel() == Some(&What::Start) && !searching && !menu && self.focus.is_none() => {
+                // Nothing typed yet: up reaches the power button in the row above the field.
+                let monitor = self.shown.panel.as_ref().map(|p| p.monitor);
+                if let Some(n) = monitor.and_then(|m| self.screens.iter().position(|s| s.m.id == m)) {
+                    let found = [Slot::Pop, Slot::Sheet]
+                        .into_iter()
+                        .filter_map(|slot| self.screens[n].surface(slot).and_then(|f| power_button(f.page.out.spots.iter().enumerate().map(|(i, s)| (Place::Chrome(i), &s.act))).map(|p| (slot, p))))
+                        .next();
+                    if let Some((slot, place)) = found {
+                        self.focus_on(n, slot, place);
+                    }
+                }
+                return;
+            }
             VK_UP | VK_DOWN if searching && self.focus.is_none() => {
                 let n = self.st.results.len();
                 if n > 0 {
@@ -3122,6 +3143,10 @@ fn first_tray<'a>(mut spots: impl Iterator<Item = (Place, &'a Act)>) -> Option<P
     spots.find_map(|(p, a)| matches!(a, Act::Tray(_)).then_some(p))
 }
 
+fn power_button<'a>(mut spots: impl Iterator<Item = (Place, &'a Act)>) -> Option<Place> {
+    spots.find_map(|(p, a)| matches!(a, Act::Open(What::Menu(Menu::Power))).then_some(p))
+}
+
 /// What a key for a panel does.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Answer {
@@ -3299,5 +3324,19 @@ mod tests {
         assert_eq!(light_target(&st, 1), Some((0.25, Some(2))));
         st.light = Some(crate::state::Light { level: 0.8, monitor: Some(7), until: Instant::now() + Duration::from_secs(60) });
         assert_eq!(light_target(&st, 1), Some((0.8, Some(7))));
+    }
+}
+
+#[cfg(test)]
+mod power_tests {
+    use super::*;
+
+    #[test]
+    fn the_finder_takes_only_the_power_entry() {
+        let acts = [Act::Open(What::Quick(Quick::Main)), Act::Open(What::Menu(Menu::Power)), Act::Tray(0)];
+        let found = power_button(acts.iter().enumerate().map(|(i, a)| (Place::Chrome(i), a)));
+        assert_eq!(found, Some(Place::Chrome(1)));
+        let others = [Act::Open(What::Quick(Quick::Main)), Act::Tray(0)];
+        assert_eq!(power_button(others.iter().map(|a| (Place::Chrome(0), a))), None);
     }
 }

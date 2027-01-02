@@ -1315,7 +1315,7 @@ impl App {
             }
             Tick::Files => {
                 let q = self.st.query(Field::Search).trim().to_string();
-                if self.st.cfg.search.files && q.chars().count() >= 2 {
+                if ardor_platform::files::path_query(&q).is_some() || self.st.cfg.search.files && q.chars().count() >= 2 {
                     jobs::files(&self.link, q, self.st.cfg.search.everything);
                 }
             }
@@ -2135,14 +2135,24 @@ impl App {
                 let was = views::bar::meters(st);
                 st.cpu.push_back(s.cpu);
                 st.traffic.push_back((s.down as f32, s.up as f32));
-                st.gpu.next(s.gpus.iter().map(|g| (g.id, g.load)), 60);
+                // A hidden graphics island asks nobody: the empty answer must not wipe the curve or the last readings.
+                let asking_gpu = matches!(self.shown.panel.as_ref().map(|p| &p.what), Some(What::Widget(Island::Gpu)))
+                    || (self.visible && st.shows_island(Island::Gpu) && self.screens.iter().any(|s| s.side == Side::Here && s.bar.iter().any(|b| b.0 == Island::Gpu)));
+                let keep_gpu = keep_gpu(asking_gpu, s.gpus.len());
+                if keep_gpu {
+                    st.gpu.next(s.gpus.iter().map(|g| (g.id, g.load)), 60);
+                }
                 while st.cpu.len() > 60 {
                     st.cpu.pop_front();
                 }
                 while st.traffic.len() > 60 {
                     st.traffic.pop_front();
                 }
+                let old_gpus = if asking_gpu { vec![] } else { std::mem::take(&mut st.stats.gpus) };
                 st.stats = s;
+                if !old_gpus.is_empty() && st.stats.gpus.is_empty() {
+                    st.stats.gpus = old_gpus;
+                }
                 if let Some(t) = top {
                     st.top = t;
                 }
@@ -2950,8 +2960,9 @@ impl App {
 
     /// Read the list of windows and match them with apps.
     pub fn windows(&mut self) {
-        let (on_bar, in_switcher) = wins::all_desktops();
-        let all = self.lister.list(on_bar || in_switcher);
+        // Windows on other desktops belong to their app as well, so that search finds them by its name.
+        let (on_bar, _) = wins::all_desktops();
+        let all = self.lister.list(true);
         let prev_hwnds: HashSet<isize> = if self.pending_opens.is_empty() { HashSet::new() } else { self.st.wins.iter().map(|w| w.hwnd).collect() };
         let st = &mut self.st;
         let apps: Vec<(&str, &str)> = st.apps.iter().map(|a| (a.id.as_str(), a.target.as_str())).collect();
@@ -3569,7 +3580,7 @@ impl App {
     /// Have ready what a panel is going to show.
     fn prepare(&mut self, w: &What) {
         self.watch(Some(w));
-        self.st.mixer = false;
+        (self.st.mixer, self.st.output_list) = (false, false);
         self.st.outputs = None;
         if self.st.reads.is_none() && matches!(w, What::Clips | What::Shot | What::Home) {
             jobs::reads(&self.link);
@@ -4798,6 +4809,11 @@ fn keep_revealed(near: bool, busy: bool, dropping: bool) -> bool {
     near || busy || dropping
 }
 
+/// Whether a stats answer about graphics cards should replace what is kept: when somebody asked, or when cards were named.
+fn keep_gpu(asked: bool, cards: usize) -> bool {
+    asked || cards > 0
+}
+
 /// Does a game have this screen? One that is not seen on any may have them all.
 fn taken(covered: &[isize], screen: isize) -> bool {
     covered.is_empty() || covered.contains(&screen)
@@ -5002,6 +5018,12 @@ mod tests {
         assert!(!step_aside_game(false, true, true, false, true));
     }
 
+    #[test]
+    fn hidden_graphics_island_keeps_its_curve() {
+        assert!(!keep_gpu(false, 0));
+        assert!(keep_gpu(true, 0));
+        assert!(keep_gpu(false, 1));
+    }
     #[test]
     fn revealed_bar_stays_up_while_dropping() {
         assert!(!keep_revealed(false, false, false));

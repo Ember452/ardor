@@ -29,7 +29,7 @@ const PAGES: &[(&str, &str, &str, char)] = &[
     ("Power and sleep", "battery, screen timeout", "ms-settings:powersleep", g::POWER),
     ("Storage", "free up space, temporary files", "ms-settings:storagesense", g::DISK),
     ("Mouse", "", "ms-settings:mousetouchpad", g::SETTINGS),
-    ("Touchpad", "", "ms-settings:devices-touchpad", g::SETTINGS),
+    ("Touchpad", "gestures, three-finger tap", "ms-settings:devices-touchpad", g::SETTINGS),
     ("Keyboard", "on-screen keyboard, sticky keys", "ms-settings:easeofaccess-keyboard", g::KEYBOARD),
     ("Language and region", "add a language, keyboard layout", "ms-settings:regionlanguage", g::GLOBE),
     ("Date and time", "time zone", "ms-settings:dateandtime", g::CLOCK),
@@ -141,7 +141,7 @@ pub fn file_hit(f: &ardor_platform::files::Hit) -> Hit {
 /// Everything that can be answered at once. Files arrive later, from `file_hit`.
 pub fn results(st: &State, query: &str) -> Vec<Hit> {
     let q = query.trim();
-    if q.is_empty() {
+    if q.is_empty() || ardor_platform::files::path_query(q).is_some() {
         return vec![];
     }
     let mut v = vec![];
@@ -263,11 +263,12 @@ pub fn results(st: &State, query: &str) -> Vec<Hit> {
         v.push(hit(tr(name), sub, IconRef::Glyph(*glyph), kind, Act::Url(to), s - 45 + habit(url)));
     }
     for w in &st.wins {
-        if q.chars().count() >= 3 {
-            if let Some(s) = search::score_exact(q, &w.title).max(mistaken(&w.title)).filter(|s| *s > 100) {
-                let id = st.owner.get(&w.hwnd).cloned().unwrap_or_default();
-                v.push(hit(&w.title, &st.app_name(&id), IconRef::App(id), tr("Open window"), Act::Window(w.hwnd), s - 70));
-            }
+        // The name of its app counts too, so windows on other desktops are found as well.
+        let id = st.owner.get(&w.hwnd).unwrap_or(&w.aumid);
+        let app = st.app_name(id);
+        let partial = |text: &str| search::score_exact(q, text).max(mistaken(text)).filter(|s| *s > 100);
+        if let Some(s) = partial(&w.title).max(partial(&app)) {
+            v.push(hit(&w.title, &app, IconRef::App(id.clone()), tr("Open window"), Act::Window(w.hwnd), (s - 70).min(930)));
         }
     }
     if let Some(u) = search::as_url(q) {
@@ -293,7 +294,7 @@ pub fn sort(v: &mut [Hit]) {
 /// Recompute search results after the app list changed, keeping file hits that arrived earlier.
 pub fn refresh(st: &State, query: &str, previous: &[Hit]) -> Vec<Hit> {
     let mut v = results(st, query);
-    if !v.is_empty() {
+    if !query.trim().is_empty() {
         v.extend(previous.iter().filter(|h| matches!(h.icon, IconRef::File(_))).cloned());
         sort(&mut v);
     }
@@ -308,6 +309,37 @@ mod tests {
         let mut st = State::new(Default::default(), look);
         st.apps = ["Notepad", "Notion", "Steam", "Calculator"].iter().map(|n| ardor_platform::apps::App { id: n.to_lowercase(), name: n.to_string(), ..Default::default() }).collect();
         st
+    }
+    #[test]
+    fn windows_by_title_or_owner() {
+        let mut st = state();
+        for (hwnd, title) in [(1, "Draft"), (2, "Meeting notes")] {
+            st.owner.insert(hwnd, "notepad".into());
+            st.wins.push(ardor_platform::wins::Win { hwnd, title: title.into(), aumid: String::new(), exe: String::new(), pid: 1, minimized: hwnd == 2, monitor: hwnd, topmost: false });
+        }
+        st.away.push(2);
+        let hits = results(&st, "notepad");
+        assert!(hits.iter().filter(|h| matches!(h.act, Act::Window(_))).count() == 2);
+        assert!(matches!(results(&st, "eeting")[0].act, Act::Window(2)));
+        assert!(results(&st, "dr").iter().any(|h| matches!(h.act, Act::Window(1))));
+    }
+    #[test]
+    fn a_filesystem_address_never_becomes_a_web_search() {
+        let st = state();
+        let dir = std::env::current_dir().unwrap();
+        let query = format!("\"{}\"", dir.display());
+        assert!(results(&st, &query).is_empty());
+        let path = ardor_platform::files::path_query(&query).unwrap();
+        let found = ardor_platform::files::by_path(path).unwrap();
+        assert!(found.folder);
+        let refreshed = refresh(&st, &query, &[file_hit(&found)]);
+        assert!(matches!(&refreshed[0].act, Act::Url(url) if url == &found.path));
+        let file = dir.join("Cargo.toml");
+        let found = ardor_platform::files::by_path(&file).unwrap();
+        assert!(!found.folder);
+        assert!(results(&st, r"C://a missing folder").is_empty());
+        assert!(ardor_platform::files::path_query("https://example.com").is_none());
+        assert!(ardor_platform::files::path_query(r"\\server\share").is_some());
     }
     #[test]
     fn the_obvious_answer_comes_first() {

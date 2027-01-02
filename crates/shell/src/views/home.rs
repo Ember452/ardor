@@ -153,7 +153,7 @@ pub fn player_size(st: &State) -> (f32, f32) {
 }
 pub fn draw_player(ui: &mut Ui) {
     let mut a = ui.p.area().inset(PAD, PAD);
-    media(ui, a.cut_top(116.0));
+    media(ui, a.cut_top(116.0), true);
     others(ui, &mut a, usize::MAX);
     a.cut_top(10.0);
     if tab(ui.st) == Some(Tab::Lyrics) {
@@ -205,7 +205,7 @@ pub fn draw(ui: &mut Ui) {
 
     clocks(ui, &mut a, parts.clocks);
     if parts.media {
-        media(ui, a.cut_top(116.0));
+        media(ui, a.cut_top(116.0), false);
         others(ui, &mut a, parts.others);
         a.cut_top(10.0);
     }
@@ -346,7 +346,7 @@ pub fn player_name(st: &State, source: &str) -> String {
     }
 }
 
-fn media(ui: &mut Ui, r: Rect) {
+fn media(ui: &mut Ui, r: Rect, standalone: bool) {
     use ardor_platform::media::{Cmd, Repeat};
     let (st, c) = (ui.st, ui.c);
     let Some(t) = &st.track else { return };
@@ -371,6 +371,12 @@ fn media(ui: &mut Ui, r: Rect) {
     }
     a.cut_left(14.0);
     let mut top = a.cut_top(40.0);
+    if standalone {
+        // The player can open the whole home panel from here.
+        let b = top.cut_right(34.0);
+        ui.icon_button(rect(b.x, b.y - 3.0, 28.0, 28.0), g::HOME, tr("Home"), Act::Open(What::Home));
+        top.cut_right(6.0);
+    }
     if t.sources > 1 {
         // With a dot for each, one goes straight to the right one. A long row of them says nothing.
         let dots = if t.sources <= 5 { t.sources } else { 0 };
@@ -594,8 +600,21 @@ fn timer(ui: &mut Ui, mut a: Rect, t: &Timer, first: bool) {
         let (gl, l) = if st.timer_more { (g::UP, tr("Close")) } else { (g::ADD, tr("Set a timer")) };
         ui.icon_button(a.cut_right(34.0), gl, l, Act::TimerMore);
     }
-    let what = if t.focus { tr("Focus: alerts are quiet") } else { &length };
-    ui.text(what, a, 12.5, 400, c.dim);
+    let what = match (t.focus, until_text(st, t)) {
+        (true, Some(u)) => format!("{} · {u}", tr("Focus")),
+        (true, None) => tr("Focus: alerts are quiet").to_string(),
+        (false, Some(u)) => format!("{length} · {u}"),
+        (false, None) => length.clone(),
+    };
+    ui.text(&what, a, 12.5, 400, c.dim);
+}
+/// When a running timer ends, by the clock of the computer: paused timers and the stopwatch have no end.
+fn until_text(st: &State, t: &Timer) -> Option<String> {
+    if t.counts_up() || t.paused.is_some() {
+        return None;
+    }
+    let end = st.now + t.left().as_secs() as i64;
+    Some(tr("Until {}").replace("{}", &st.clock(ardor_core::date::minutes(end))))
 }
 /// Everything that starts one.
 fn set_timer(ui: &mut Ui, mut a: Rect) {
@@ -993,6 +1012,29 @@ mod tests {
         }
     }
 
+    #[test]
+    fn a_running_timer_says_when_it_ends() {
+        use std::time::{Duration, Instant};
+        let mut st = state();
+        st.now = 100_000;
+        let mut t = Timer { total: 600, ends: Instant::now() + Duration::from_secs(600), paused: None, focus: false, rest: false, id: 1 };
+        let text = until_text(&st, &t).expect("a running timer has an end");
+        let prefix = tr("Until {}").split("{}").next().unwrap_or("").to_string();
+        assert!(text.starts_with(&prefix), "{text}");
+        // Paused timers and the stopwatch have no end.
+        t.paused = Some(Duration::from_secs(60));
+        assert_eq!(until_text(&st, &t), None);
+        let stopwatch = Timer::up(Duration::from_secs(5));
+        assert_eq!(until_text(&st, &stopwatch), None);
+    }
+    #[test]
+    fn player_panel_offers_button_to_open_home() {
+        let easel = Easel::new();
+        let mut st = state();
+        st.track = Some(crate::state::tests::track("player", true));
+        let out = easel.draw(&st, screen(1080.0), player_size(&st), draw_player);
+        assert!(out.spots.iter().any(|s| matches!(s.act, Act::Open(What::Home)) && s.tip.as_deref() == Some(tr("Home"))));
+    }
     #[test]
     fn the_song_can_be_scrubbed_across_the_whole_gap_above_the_controls() {
         let easel = Easel::new();

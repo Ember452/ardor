@@ -1096,3 +1096,6 @@ CPU = CPU
 Hide Quit from the menu = 在菜单中隐藏退出
 The item that ends Ardor is left out of the menu of the bar = 关闭 Ardor 的选项不显示在栏菜单中
 This folder cannot be used = 无法使用此文件夹
+Until {} = 到 {}
+gestures, three-finger tap = 手势, 三指轻触
+mph = 英里/小时

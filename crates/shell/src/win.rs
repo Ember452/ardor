@@ -745,6 +745,11 @@ pub fn keyboard(h: isize, on: bool) -> Result<bool> {
         ours.TryShow()
     }
 }
+/// Ctrl without Alt: AltGr is both, and types a sign instead of making a shortcut.
+pub fn ctrl() -> bool {
+    held(VK_CONTROL) && !held(VK_MENU)
+}
+
 pub fn held(k: VIRTUAL_KEY) -> bool {
     unsafe { GetKeyState(k.0 as i32) < 0 }
 }

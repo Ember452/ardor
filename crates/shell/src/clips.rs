@@ -81,6 +81,15 @@ pub fn sweep(stash: &Stash) {
     });
 }
 
+/// Ctrl and a digit paste that clip, counted in the order of the list.
+fn quick_clip(ids: &[u64], k: VIRTUAL_KEY, ctrl: bool) -> Option<u64> {
+    if ctrl && (0x31..=0x39).contains(&k.0) {
+        ids.get(usize::from(k.0 - 0x31)).copied()
+    } else {
+        None
+    }
+}
+
 impl App {
     /// Is this text to be on the list?
     fn remembers(&self, t: &str) -> bool {
@@ -248,6 +257,11 @@ impl App {
         if self.panel() != Some(&What::Clips) || self.focus.is_some() || self.shown.menu.is_some() {
             return false;
         }
+        if let Some(id) = quick_clip(&self.st.clips, k, ctrl && !win::held(VK_SHIFT) && !win::held(VK_MENU)) {
+            self.key_used = true;
+            self.act(Act::Paste(id), self.keyboard());
+            return true;
+        }
         let (n, at) = (self.st.clips.len(), self.st.selected);
         let grid = self.st.sort == Sort::Pictures;
         let row = if grid { clips::COLS } else { 1 };
@@ -366,7 +380,7 @@ impl App {
         let Some(k) = self.st.stash.get(id).map(|i| i.kind.clone()) else { return };
         let to = self.before();
         // Windows does not pass keys on to a program that may do more than we may.
-        let blocked = to == 0 || !wins::exists(to) || wins::is_shell(wins::pid(util::hwnd(to))) || wins::elevated(wins::pid(util::hwnd(to))) && !wins::elevated(std::process::id());
+        let blocked = to == 0 || !wins::exists(to) || wins::paste_blocked(to) || wins::elevated(wins::pid(util::hwnd(to))) && !wins::elevated(std::process::id());
         if blocked || self.run.hands_off {
             return self.copy_item(id);
         }
@@ -619,5 +633,20 @@ impl App {
             }
         }
         self.aside();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn quick_keys_paste_in_result_order() {
+        let ids = [42, 3, 5, 6, 8, 1, 200, 19, 7];
+        assert_eq!(quick_clip(&ids, VIRTUAL_KEY(0x31), true), Some(42));
+        assert_eq!(quick_clip(&ids, VIRTUAL_KEY(0x39), true), Some(7));
+        assert_eq!(quick_clip(&ids[..2], VIRTUAL_KEY(0x33), true), None);
+        assert_eq!(quick_clip(&ids, VIRTUAL_KEY(0x31), false), None);
+        assert_eq!(quick_clip(&ids, VIRTUAL_KEY(0x30), true), None);
     }
 }

@@ -15,17 +15,53 @@ pub fn eval(src: &str, comma: bool, points: bool) -> Option<f64> {
         (true, false) => s,
     };
     let s = s.replace(',', ".").replace('×', "*").replace('÷', "/").replace(" of ", "*").replace(" z ", "*");
+    let s = times(&s);
     if !s.chars().any(|c| c.is_ascii_digit() || c == 'e') && !s.contains("pi") {
         return None;
     }
     let whole: String = s.split_whitespace().collect();
     // A bare number is not a calculation, and neither is `2027-02-01`.
-    if whole == "e" || whole.parse::<f64>().is_ok() || whole.len() == 10 && Date::parse(&whole).is_some() || !spaced(&s) {
+    if whole == "e" || whole.parse::<f64>().is_ok() || date_like(&whole) && Date::parse(&whole).is_some() || !spaced(&s) {
         return None;
     }
     let mut p = P { c: whole.chars().collect(), i: 0, depth: 0 };
     let v = p.sum()?;
     (p.i == p.c.len() && v.is_finite()).then_some(v)
+}
+
+/// Only `YYYY-MM-DD` is a date here; ten digits that merely happen to parse as one are arithmetic.
+fn date_like(s: &str) -> bool {
+    let b = s.as_bytes();
+    b.len() == 10 && b[4] == b'-' && b[7] == b'-' && b.iter().enumerate().all(|(i, c)| i == 4 || i == 7 || c.is_ascii_digit())
+}
+
+/// An `x` (also the Cyrillic `х`) between two numbers or brackets means times, spaced evenly on both sides.
+/// `0x10`, `xbox 360` and `10 x64` stay as they are.
+fn times(s: &str) -> String {
+    let chars: Vec<char> = s.chars().collect();
+    let mut out = String::with_capacity(s.len());
+    for (i, &c) in chars.iter().enumerate() {
+        let is_x = matches!(c, 'x' | 'х');
+        if is_x {
+            let prev = chars[..i].iter().rev().find(|c| !c.is_whitespace()).copied();
+            let next = chars[i + 1..].iter().find(|c| !c.is_whitespace()).copied();
+            let spaced_before = i > 0 && chars[i - 1].is_whitespace();
+            let spaced_after = i + 1 < chars.len() && chars[i + 1].is_whitespace();
+            let before = prev.is_some_and(|c| c.is_ascii_digit() || c == ')');
+            let after = next.is_some_and(|c| c.is_ascii_digit() || c == '(');
+            let both = before && after;
+            let same_spacing = spaced_before == spaced_after;
+            // `0x10`: a zero with no digit before it starts a hex literal.
+            let digit_before_zero = i >= 2 && chars[i - 2].is_ascii_digit();
+            let hex = !spaced_before && prev == Some('0') && !digit_before_zero && next.is_some_and(|c| c.is_ascii_alphanumeric());
+            if both && same_spacing && !hex {
+                out.push('*');
+                continue;
+            }
+        }
+        out.push(c);
+    }
+    out
 }
 
 /// `5,000` → `5000`. What is not grouped in thousands stays as it is: `1,5`, `0,500`. `part` stands between the thousands,
@@ -360,5 +396,21 @@ mod tests {
             assert_eq!(shown, comma, "{s} where decimals have a comma");
             assert!(eval(&format!("{shown}*1"), true, true) == eval(s, true, true), "{shown} can be used again");
         }
+    }
+    #[test]
+    fn an_x_between_numbers_means_times() {
+        assert_eq!(eval("12 x 5", false, false), Some(60.0));
+        assert_eq!(eval("12x5", false, false), Some(60.0));
+        assert_eq!(eval("1920x1080", false, false), Some(2073600.0));
+        assert_eq!(eval("(2+1) x (3+1)", false, false), Some(12.0));
+        for no in ["0x10", "xbox 360", "windows 10 x64"] {
+            assert_eq!(eval(no, false, false), None, "{no}");
+        }
+    }
+    #[test]
+    fn ten_character_subtraction_is_arithmetic() {
+        assert_eq!(eval("100-10-200", false, false), Some(-110.0));
+        assert_eq!(eval("1-02-03-04", false, false), Some(-8.0));
+        assert_eq!(eval("2027-02-01", false, false), None);
     }
 }

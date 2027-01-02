@@ -827,6 +827,13 @@ pub fn hung(h: isize) -> bool {
     unsafe { IsHungAppWindow(hwnd(h)).as_bool() }
 }
 /// The process that draws the desktop.
+/// Windows that only take a paste as doing nothing: the desktop and the taskbar of Windows.
+pub fn paste_blocked(h: isize) -> bool {
+    paste_blocked_class(&class(hwnd(h)))
+}
+fn paste_blocked_class(name: &str) -> bool {
+    matches!(name, "Progman" | "WorkerW" | "Shell_TrayWnd" | "Shell_SecondaryTrayWnd")
+}
 pub fn is_shell(pid: u32) -> bool {
     let mut p = 0;
     unsafe { GetWindowThreadProcessId(GetShellWindow(), Some(&mut p)) };
@@ -1496,6 +1503,13 @@ pub fn says(exe: &str, what: &str) -> Option<String> {
 mod tests {
     use super::*;
 
+    #[test]
+    fn folders_accept_a_paste_but_desktop_and_taskbar_do_not() {
+        assert!(paste_blocked_class("Progman") && paste_blocked_class("WorkerW"));
+        assert!(paste_blocked_class("Shell_TrayWnd") && paste_blocked_class("Shell_SecondaryTrayWnd"));
+        assert!(!paste_blocked_class("CabinetWClass"));
+        assert!(!paste_blocked_class("ArdorShell"));
+    }
     #[test]
     fn the_waiting_request_is_recognized_by_the_class_consent_exe_uses() {
         assert!(is_consent_class(CONSENT_CLASS));

@@ -751,7 +751,12 @@ impl App {
             }
             Act::Output(id) => {
                 self.st.sound.device.clone_from(&id);
+                self.st.output_list = false;
                 let _ = self.to.audio.send(audio::Cmd::Device(id));
+                self.dirty |= topic::SOUND;
+            }
+            Act::OutputList => {
+                self.st.output_list ^= true;
                 self.dirty |= topic::SOUND;
             }
             Act::Mixer => {
