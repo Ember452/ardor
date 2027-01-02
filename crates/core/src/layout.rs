@@ -199,6 +199,11 @@ pub fn make_room<K: Copy + PartialEq>(row: &[Placed<K>], new: Placed<K>, width: 
     out
 }
 
+/// How much room is left in a bar of `width` for the apps once `used` is taken and `margin` is kept at both ends.
+pub fn left_over(width: f32, used: f32, margin: f32) -> f32 {
+    (width - 2.0 * margin - used).max(0.0)
+}
+
 /// How many apps fit. With overflow one slot goes to the "more" button.
 pub fn fit_apps(count: usize, slot: f32, pad: f32, room: f32) -> usize {
     let slots = ((room - pad) / slot).floor().max(1.0) as usize;
@@ -779,6 +784,12 @@ mod tests {
         let mut v = vec![1, 2, 3, 4];
         move_item(&mut v, 0, 2);
         assert_eq!(v, [2, 3, 1, 4]);
+    }
+    #[test]
+    fn left_over_room_never_goes_below_zero() {
+        assert_eq!(left_over(1920.0, 1200.0, 8.0), 704.0);
+        assert_eq!(left_over(800.0, 900.0, 8.0), 0.0);
+        assert_eq!(left_over(800.0, 784.0, 8.0), 0.0);
     }
     #[test]
     fn input_bounds_tightly_wraps_active_regions() {

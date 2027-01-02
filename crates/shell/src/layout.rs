@@ -82,6 +82,14 @@ pub fn islands(st: &State, sh: &Shared, ctx: &mut Ctx, grown: Option<(Island, (f
     for i in items.iter_mut().filter(|i| i.kind == Island::Apps) {
         i.w = long(*ctx, Island::Apps);
     }
+    if bar.wide {
+        // What the other islands leave goes to the apps, so the bar spans the whole edge.
+        let used = items.iter().map(|i| i.w).sum::<f32>() + GAP * items.len().saturating_sub(1) as f32;
+        let slack = ardor_core::layout::left_over(width, used, margin);
+        if let Some(apps) = items.iter_mut().find(|i| i.kind == Island::Apps) {
+            apps.w += slack;
+        }
+    }
     let [left, middle, right] = Bar::ZONES.map(|z| items.iter().filter(|i| bar.zone(i.kind) == Some(z)).copied().collect::<Vec<_>>());
     let mut placed = rows([&left, &middle, &right], width, GAP, margin);
     if let Some((i, s)) = grown {
@@ -337,6 +345,33 @@ mod tests {
         let cursor = (1400.0, 400.0);
         let (r, _) = aside(large, size, drag_offset(cursor, grip, large, size));
         assert_eq!((r.cx(), r.cy()), (cursor.0 - grip.0, cursor.1 - grip.1));
+    }
+    #[test]
+    fn full_width_apps_take_the_room_other_islands_leave() {
+        let sh = shared();
+        for (w, h) in [(1920.0, 1080.0), (1366.0, 768.0), (1080.0, 1920.0)] {
+            for edge in Edge::ALL.iter().copied() {
+                for layout in [ardor_core::config::Layout::Middle, ardor_core::config::Layout::Windows] {
+                    let (mut ctx, mut st) = screen(w, h);
+                    st.cfg.bar.edge = edge;
+                    st.cfg.bar.arrange(layout);
+                    st.tasks = (0..6).map(|i| ardor_core::tasks::Task { id: i.to_string(), pinned: true, ..Default::default() }).collect();
+                    let off = islands(&st, &sh, &mut ctx, None);
+                    st.cfg.bar.wide = true;
+                    let on = islands(&st, &sh, &mut ctx, None);
+                    let span = |v: &[(Island, Rect)]| {
+                        let seats: Vec<_> = v.iter().map(|(_, r)| edge.seat((w, h), *r)).collect();
+                        let (first, last) = (seats.iter().map(|s| s.at).fold(f32::MAX, f32::min), seats.iter().map(|s| s.end()).fold(f32::MIN, f32::max));
+                        last - first
+                    };
+                    let width = edge.turn((w, h)).0;
+                    let (apps_off, apps_on) = (off.iter().find(|p| p.0 == Island::Apps).unwrap().1, on.iter().find(|p| p.0 == Island::Apps).unwrap().1);
+                    assert!(edge.turn((apps_on.w, apps_on.h)).0 >= edge.turn((apps_off.w, apps_off.h)).0, "{edge:?} {layout:?} on {w}");
+                    assert!((span(&on) - (width - 2.0 * st.cfg.bar.distance)).abs() <= 1.0, "{edge:?} {layout:?} on {w}: {:?}", on);
+                    assert!(on.windows(2).all(|p| p[0].1.x + p[0].1.w <= p[1].1.x + 0.01 || edge.upright()), "{edge:?} {layout:?} on {w}");
+                }
+            }
+        }
     }
     #[test]
     fn the_pill_can_rest_in_other_ways() {

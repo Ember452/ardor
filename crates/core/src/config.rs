@@ -577,6 +577,8 @@ pub struct Bar {
     /// How high the islands are, or how wide on an upright bar. The pill is a little more.
     pub height: f32,
     pub backing: Backing,
+    /// The apps take the room the other islands leave, so that the bar reaches from one end of the screen to the other.
+    pub wide: bool,
     /// App icon size in device-independent pixels.
     pub icon_size: f32,
     /// Space between two app icons, in pixels. Zero keeps the automatic slot for the icon size and bar height.
@@ -1502,6 +1504,7 @@ impl Default for Bar {
             distance: 8.0,
             height: Bar::HEIGHT,
             backing: Backing::Off,
+            wide: false,
             icon_size: 26.0,
             icon_gap: 0.0,
             magnify: true,
