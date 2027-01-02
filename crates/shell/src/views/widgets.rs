@@ -20,6 +20,27 @@ const APPS_COLS: usize = 5;
 const APPS_PAD: f32 = 10.0;
 /// One window among those of an app.
 pub const PREVIEW: (f32, f32) = (230.0, 170.0);
+const CARD_GAP: f32 = 6.0;
+const CARD_MIN: f32 = 120.0;
+const MARGIN: f32 = 13.0;
+
+/// Wide enough for the window's shape at the usual preview height, without side bands.
+fn card_width_for(w: i32, h: i32) -> f32 {
+    if w <= 0 || h <= 0 {
+        return PREVIEW.0;
+    }
+    let shot = PREVIEW.1 - 42.0;
+    (16.0 + shot * (w as f32 / h as f32)).clamp(CARD_MIN, PREVIEW.0)
+}
+fn card_width(hwnd: isize) -> f32 {
+    ardor_platform::wins::extent(hwnd).map_or(PREVIEW.0, |(w, h)| card_width_for(w, h))
+}
+fn card_widths(list: &[&Win]) -> Vec<f32> {
+    if list.is_empty() {
+        return vec![PREVIEW.0];
+    }
+    list.iter().map(|w| card_width(w.hwnd)).collect()
+}
 
 /// How many windows of an app stand next to each other: not so many that they cover the icon at an upright bar.
 fn abreast(st: &State, ctx: Ctx) -> usize {
@@ -35,10 +56,23 @@ pub fn size(st: &State, ctx: Ctx, w: &What) -> (f32, f32) {
     match w {
         What::Weather => (400.0, WEATHER + forecast(st, max) as f32 * FORECAST),
         What::Windows(id) => {
-            let n = (st.windows_on(id, ctx.monitor).len() + st.snaps_on(id, ctx.monitor).len()).max(1);
+            let list = st.windows_on(id, ctx.monitor);
+            let snaps = st.snaps_on(id, ctx.monitor).len();
             let most = abreast(st, ctx);
+            let total = (list.len() + snaps).max(1);
+            let rows = total.div_ceil(most);
             let keys = if preview_player(st, id).is_some() { TRANSPORT } else { 0.0 };
-            (n.min(most) as f32 * 236.0 + 20.0, (n.div_ceil(most) as f32 * 176.0 + 20.0 + keys).min(max))
+            let widths = card_widths(&list);
+            let mut width = 0.0f32;
+            for row in 0..rows {
+                let from = row * most;
+                let list_in_row = widths.iter().skip(from).take(most.min(list.len().saturating_sub(from))).count();
+                let snaps_in_row = (most.min(total - from)).saturating_sub(list_in_row);
+                let sum: f32 = widths.iter().skip(from).take(list_in_row).sum::<f32>() + snaps_in_row as f32 * PREVIEW.0;
+                let count = list_in_row + snaps_in_row;
+                width = width.max(sum + CARD_GAP * count.saturating_sub(1) as f32);
+            }
+            (width + 2.0 * MARGIN, (rows as f32 * 176.0 + 20.0 + keys).min(max))
         }
         What::Widget(i) => match i {
             Island::System => (396.0, (PAD * 2.0 + 30.0 + 78.0 + 12.0 + 286.0).min(max)),
@@ -878,18 +912,30 @@ fn app_windows(ui: &mut Ui, id: &str) {
     let most = abreast(st, ui.ctx);
     let rows = (list.len() + snaps.len()).div_ceil(most).max(1);
     let step = ((area.h - 20.0) / rows as f32).min(176.0);
-    let place = |n: usize| rect(13.0 + (n % most) as f32 * 236.0, 13.0 + (n / most) as f32 * step, PREVIEW.0, step - 6.0);
-    for (n, w) in list.iter().enumerate() {
-        let r = place(n);
-        let on = w.hwnd == st.active;
-        if on {
-            ui.chosen(r, 15.0, 0.18);
+    let widths = card_widths(&list);
+    let mut next_x = vec![MARGIN; rows];
+    for (row, (items, widths)) in list.chunks(most).zip(widths.chunks(most)).enumerate() {
+        let mut x = MARGIN;
+        let y = MARGIN + row as f32 * step;
+        for (w, width) in items.iter().zip(widths) {
+            let r = rect(x, y, *width, step - 6.0);
+            let on = w.hwnd == st.active;
+            if on {
+                ui.chosen(r, 15.0, 0.18);
+            }
+            ui.spot(r, &w.title, 15.0, Act::Window(w.hwnd)).role = Role::Radio(on);
+            preview(ui, w, r, true, player.filter(|_| plays(st, id, w)));
+            x += *width + CARD_GAP;
         }
-        ui.spot(r, &w.title, 15.0, Act::Window(w.hwnd)).role = Role::Radio(on);
-        preview(ui, w, r, true, player.filter(|_| plays(st, id, w)));
+        next_x[row] = x;
     }
-    for (n, (s, h)) in snaps.into_iter().enumerate() {
-        snap_preview(ui, s, h, place(list.len() + n));
+    for (i, (s, h)) in snaps.into_iter().enumerate() {
+        let n = list.len() + i;
+        let row = n / most;
+        let x = next_x[row];
+        let r = rect(x, MARGIN + row as f32 * step, PREVIEW.0, step - 6.0);
+        next_x[row] += PREVIEW.0 + CARD_GAP;
+        snap_preview(ui, s, h, r);
     }
 }
 /// A snap group: its windows as they lie on their screen, side by side.
@@ -940,6 +986,10 @@ fn preview(ui: &mut Ui, w: &Win, r: Rect, closes: bool, player: Option<&Player>)
             let m = h.cut_right(26.0);
             ui.icon_button(m.center(24.0, 24.0), g::MINUS, &format!("{} {}", tr("Minimize"), w.title), Act::MinimizeWindow(w.hwnd)).tip = None;
         }
+    }
+    if let Some(id) = ui.st.owner.get(&w.hwnd) {
+        ui.picture(&IconRef::App(id.clone()), h.cut_left(16.0).center(16.0, 16.0));
+        h.cut_left(6.0);
     }
     ui.text(&w.title, h, 12.0, 400, ui.c.text);
     let shot = rect(r.x + 8.0, r.y + 34.0, r.w - 16.0, r.h - 42.0);
@@ -1160,6 +1210,14 @@ mod tests {
         assert!(preview_player(&st, "Player").is_some());
     }
 
+    #[test]
+    fn preview_cards_follow_the_shape_of_their_window() {
+        assert_eq!(card_width_for(0, 0), PREVIEW.0);
+        assert_eq!(card_width_for(16, 9), PREVIEW.0);
+        let portrait = card_width_for(305, 320);
+        assert!(portrait > CARD_MIN && portrait < PREVIEW.0, "{portrait}");
+        assert_eq!(card_width_for(100, 1000), CARD_MIN);
+    }
     #[test]
     fn preview_reserves_one_row_per_app_and_respects_screen_height() {
         let mut st = example();

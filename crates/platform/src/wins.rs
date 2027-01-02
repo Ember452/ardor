@@ -1072,6 +1072,12 @@ pub fn reaches(h: isize, monitor: isize, (l, t, r, b): (i32, i32, i32, i32)) -> 
         seen(w).is_some_and(|q| q.left < r && q.right > l && q.top < b && q.bottom > t)
     }
 }
+/// The visible size of a window, without the transparent border DWM adds around it.
+pub fn extent(h: isize) -> Option<(i32, i32)> {
+    let r = seen(hwnd(h))?;
+    let (w, h) = (r.right - r.left, r.bottom - r.top);
+    (w > 0 && h > 0).then_some((w, h))
+}
 /// Where a window is, without the invisible edges that are there to be grabbed.
 fn seen(w: HWND) -> Option<RECT> {
     let mut q = RECT::default();
