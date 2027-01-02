@@ -336,8 +336,9 @@ pub fn words(link: &Link, path: String) {
 }
 /// Look for a QR code in a picture. Like the words, it never leaves the computer.
 pub fn read_code(link: &Link, path: String) {
-    /// Longer pictures are made smaller: wider than two large screens next to each other.
-    const LONGEST: u32 = 8192;
+    /// Longer pictures are made smaller: wider than a 4K screen. A code is still plain to see, and the work stays
+    /// small.
+    const LONGEST: u32 = 4096;
     let link = link.clone();
     thread("code", move || {
         let picture = os::vault::read(&path).map_err(|e| e.to_string()).and_then(|b| os::image::decode(&b, LONGEST).map_err(|e| e.message()));

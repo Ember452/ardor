@@ -20,10 +20,15 @@ const BLOCKS: [[usize; 40]; 4] = [
 
 /// Does it hold the key for codes to sign in with, or the password of a network? Such things are not kept or shown.
 pub fn is_secret(text: &str) -> bool {
-    let head = text.trim_start_matches(|c: char| c.is_whitespace() || c == '\u{feff}');
+    // Characters that take no room on screen do not hide what follows them.
+    let head = text.trim_start_matches(|c: char| c.is_whitespace() || matches!(c, '\u{feff}' | '\u{200b}'..='\u{200f}' | '\u{180e}' | '\u{2060}'));
     let starts = |s: &str| head.get(..s.len()).is_some_and(|t| t.eq_ignore_ascii_case(s));
     starts("otpauth") || starts("wifi:")
 }
+
+/// Larger pictures are refused: a code in a copied picture lies well within this, and this bounds the time and memory
+/// spent on a hostile one.
+pub const MAX_PIXELS: usize = 16 * 1024 * 1024;
 
 /// A picture in black and white.
 struct Page {
@@ -39,7 +44,8 @@ impl Page {
 
 /// What the first code says that can be read. `light` has a byte for each pixel, row by row, 255 for white.
 pub fn read(w: usize, h: usize, light: &[u8]) -> Option<String> {
-    if w < 21 || h < 21 || w.checked_mul(h) != Some(light.len()) {
+    let area = w.checked_mul(h)?;
+    if w < 21 || h < 21 || area != light.len() || area > MAX_PIXELS {
         return None;
     }
     pages(w, h, light).find_map(|mut dark| {
@@ -552,8 +558,24 @@ mod tests {
     }
     #[test]
     fn secrets_are_known() {
-        assert!(["otpauth://totp/a?secret=b", "WIFI:S:home;T:WPA;P:pass;;", "OTPAUTH-MIGRATION://offline?data=a", " \u{feff}wifi:S:a;P:b;;", "\totpauth://x"].iter().all(|t| is_secret(t)));
+        assert!([
+            "otpauth://totp/a?secret=b",
+            "WIFI:S:home;T:WPA;P:pass;;",
+            "OTPAUTH-MIGRATION://offline?data=a",
+            " \u{feff}wifi:S:a;P:b;;",
+            "\totpauth://x",
+            "\u{200b}\u{200c}\u{200d}\u{2060}otpauth://x",
+            "\u{200e}\u{200f} WIFI:S:a;P:b;;",
+        ]
+        .iter()
+        .all(|t| is_secret(t)));
         assert!(["https://a.example", "", "wi", "żółć"].iter().all(|t| !is_secret(t)));
+    }
+    #[test]
+    fn huge_pictures_are_refused_whole() {
+        let side = 4097;
+        assert_eq!(read(side, side, &vec![255; side * side]), None);
+        assert_eq!(read(usize::MAX, 2, &[255; 4]), None);
     }
     #[test]
     fn pages_without_one() {
