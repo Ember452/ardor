@@ -62,6 +62,8 @@ pub static ALT_TAB: AtomicBool = AtomicBool::new(false);
 pub static SAME_APP: AtomicBool = AtomicBool::new(false);
 pub static VOLUME: AtomicBool = AtomicBool::new(false);
 pub static CLIPS: AtomicBool = AtomicBool::new(false);
+/// Win+1…9, with and without Shift.
+pub static NUMBERS: AtomicBool = AtomicBool::new(false);
 pub static SEARCH: AtomicBool = AtomicBool::new(false);
 pub static NOTES: AtomicBool = AtomicBool::new(false);
 /// Whether anybody wants to know of `Key::Language`: 1 for another language, 2 also for another way to write the same one.
@@ -249,6 +251,7 @@ struct On {
     alt_tab: bool,
     volume: bool,
     clips: bool,
+    numbers: bool,
     search: bool,
     notes: bool,
     switching: bool,
@@ -466,7 +469,7 @@ impl Machine {
             if !self.alt && ctrl && on.win {
                 let k = match vk {
                     0x56 if !self.shift => Some(Key::Sound),
-                    0x31..=0x39 if self.shift => Some(Key::AppAdmin(vk as usize - 0x31)),
+                    0x31..=0x39 if self.shift && on.numbers => Some(Key::AppAdmin(vk as usize - 0x31)),
                     _ => None,
                 };
                 if let Some(k) = k {
@@ -475,7 +478,7 @@ impl Machine {
                 }
             }
             // Alt is not AltGr here: Ctrl with it types, and is left alone above.
-            if self.alt && !ctrl && !self.shift && on.win && (0x31..=0x39).contains(&vk) {
+            if self.alt && !ctrl && !self.shift && on.win && on.numbers && (0x31..=0x39).contains(&vk) {
                 self.kept = true;
                 return Verdict { swallow: true, mask: down && !was, key: (down && !was).then_some(Key::AppMenu(vk as usize - 0x31)) };
             }
@@ -483,7 +486,7 @@ impl Machine {
                 let k = match vk {
                     0x56 if on.clips && !self.shift => Some(Key::Clips),
                     _ if !on.win => None,
-                    0x31..=0x39 => Some(Key::App(vk as usize - 0x31, self.shift)),
+                    0x31..=0x39 if on.numbers => Some(Key::App(vk as usize - 0x31, self.shift)),
                     0x41 if !self.shift => Some(Key::Quick),
                     0x42 if !self.shift => Some(Key::Tray),
                     0x58 if !self.shift => Some(Key::System),
@@ -657,6 +660,7 @@ unsafe extern "system" fn hook(code: i32, w: WPARAM, l: LPARAM) -> LRESULT {
                     alt_tab: ALT_TAB.load(Relaxed),
                     volume: VOLUME.load(Relaxed),
                     clips: CLIPS.load(Relaxed),
+                    numbers: NUMBERS.load(Relaxed),
                     search: SEARCH.load(Relaxed),
                     notes: NOTES.load(Relaxed),
                     switching: SWITCHING.load(Relaxed),
@@ -834,6 +838,7 @@ mod tests {
         alt_tab: true,
         volume: true,
         clips: true,
+        numbers: true,
         search: true,
         notes: true,
         switching: false,
@@ -1038,6 +1043,19 @@ mod tests {
         assert_eq!(v[1], Verdict { swallow: true, mask: true, key: Some(Key::System) });
         assert!(v[2].swallow && v[3].swallow && v[2..].iter().all(|v| v.key.is_none()));
         assert_eq!(run(&mut Machine::default(), &On { win: false, ..ALL }, &[(LWIN, true), (VK_X.0, true)])[1], Verdict::default());
+    }
+    #[test]
+    fn numbers_left_to_others() {
+        let on = On { numbers: false, ..ALL };
+        for v in [
+            run(&mut Machine::default(), &on, &[(LWIN, true), (0x31, true), (0x31, false), (LWIN, false)]),
+            run(&mut Machine::default(), &on, &[(LWIN, true), (VK_LSHIFT.0, true), (0x39, true), (0x39, false), (VK_LSHIFT.0, false), (LWIN, false)]),
+        ] {
+            assert!(v.iter().all(|v| *v == Verdict::default()), "nor does Start open");
+        }
+        // Start and the other keys stay here.
+        assert_eq!(run(&mut Machine::default(), &on, &[(LWIN, true), (LWIN, false)])[1].key, Some(Key::Win));
+        assert_eq!(run(&mut Machine::default(), &on, &[(LWIN, true), (0x41, true)])[1].key, Some(Key::Quick));
     }
     #[test]
     fn win_n_opens_notifications() {

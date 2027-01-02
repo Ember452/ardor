@@ -726,9 +726,18 @@ fn keys_of(p: Page) -> &'static [&'static str] {
             "focus.selected_apps_only",
             "focus.apps",
         ],
-        Page::Keys => {
-            &["general.win_key", "general.media_keys", "general.clips_key", "general.clips_at", "general.search_key", "feeds.clipboard", "feeds.skip_secrets", "feeds.forget_days", "feeds.remember"]
-        }
+        Page::Keys => &[
+            "general.win_key",
+            "general.media_keys",
+            "general.clips_key",
+            "general.clips_at",
+            "general.number_keys",
+            "general.search_key",
+            "feeds.clipboard",
+            "feeds.skip_secrets",
+            "feeds.forget_days",
+            "feeds.remember",
+        ],
         Page::Ai => &["ai.t3", "ai.claude", "ai.codex", "ai.ask_claude", "ai.ask_codex", "ai.orca", "ai.number", "ai.both", "ai.count", "ai.detail", "ai.grouped", "ai.warn"],
         Page::About => &["general.updates"],
     }
@@ -1763,7 +1772,10 @@ fn keys(l: &mut List) {
     let cfg = &st.cfg;
     l.section(tr("Taken over from Windows"));
     l.toggle(tr("Windows key"), tr("Start, Win+1–9, Win+A, Win+N, Win+B, Win+S, Win+X"), cfg.general.win_key, |c| c.general.win_key ^= true);
-    l.under(cfg.general.win_key, tr("Windows key"), |l| l.toggle("Win+S", tr("Opens this search. Switched off, that of Windows"), cfg.general.search_key, |c| c.general.search_key ^= true));
+    l.under(cfg.general.win_key, tr("Windows key"), |l| {
+        l.toggle("Win+1–9", tr("Open or switch to an app on the bar"), cfg.general.number_keys, |c| c.general.number_keys ^= true);
+        l.toggle("Win+S", tr("Opens this search. Switched off, that of Windows"), cfg.general.search_key, |c| c.general.search_key ^= true);
+    });
     l.toggle(tr("Volume keys"), tr("The pill shows the volume instead of the Windows bubble"), cfg.general.media_keys, |c| c.general.media_keys ^= true);
     // What Win+V shows, and what of the clipboard is kept for it: all in one place, as it is one thing.
     l.section(tr("Clipboard"));

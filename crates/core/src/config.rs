@@ -467,6 +467,8 @@ pub struct General {
     pub media_keys: bool,
     /// Win+V opens our list of copied things.
     pub clips_key: bool,
+    /// Win+1–9 opens the apps on our bar. Otherwise Windows gets these keys, or a program that asks for them.
+    pub number_keys: bool,
     /// Where Win+V opens: at the pill, or next to the text cursor / pointer.
     pub clips_at: ClipsAt,
     /// Win+S opens our search, not that of Windows.
@@ -1415,6 +1417,7 @@ impl Default for General {
             alt_tab: true,
             media_keys: true,
             clips_key: true,
+            number_keys: true,
             clips_at: ClipsAt::Bar,
             search_key: true,
             clock: Clock::Auto,
