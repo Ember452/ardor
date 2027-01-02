@@ -1306,7 +1306,9 @@ impl Overlay {
                 Some((r.x, r.y))
             };
             let close = |lx: f32, ly: f32| matches!(f.what, What::Island(_)).then(|| f.page.close_to(lx, ly)).flatten();
-            ardor_core::layout::bar_hit(f.local(x, y), below, |lx, ly| f.page.hit(lx, ly).or_else(|| close(lx, ly))).map(|place| (s, place))
+            let direct = |lx: f32, ly: f32| f.page.hit(lx, ly).or_else(|| close(lx, ly));
+            let fixed = |lx: f32, ly: f32| f.page.hit(lx, ly).filter(|p| f.page.spot(*p).is_some_and(|s| s.drag.is_none() && s.take.is_none()));
+            ardor_core::layout::bar_hit(f.local(x, y), below, direct, fixed).map(|place| (s, place))
         })
     }
     pub fn spot(&self, s: Slot, p: Place) -> Option<(&Spot, Rect)> {

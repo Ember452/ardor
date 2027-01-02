@@ -70,9 +70,16 @@ impl Edge {
 
 /// A point inside an island can land on the padding between a button and the screen edge.
 /// Keep a hit on the page itself ahead of one projected from the edge. Empty chrome still owns the point.
-pub fn bar_hit<T>(local: Option<(f32, f32)>, projected: impl FnOnce() -> Option<(f32, f32)>, hit: impl Fn(f32, f32) -> Option<T>) -> Option<Option<T>> {
+/// `projected_hit` is used for a point in the island's own padding: buttons that can be moved by themselves
+/// leave that padding to the island, as beside them the bar itself is taken.
+pub fn bar_hit<T>(
+    local: Option<(f32, f32)>,
+    projected: impl FnOnce() -> Option<(f32, f32)>,
+    hit: impl Fn(f32, f32) -> Option<T>,
+    projected_hit: impl Fn(f32, f32) -> Option<T>,
+) -> Option<Option<T>> {
     if let Some((x, y)) = local {
-        return Some(hit(x, y).or_else(|| projected().and_then(|(x, y)| hit(x, y))));
+        return Some(hit(x, y).or_else(|| projected().and_then(|(x, y)| projected_hit(x, y))));
     }
     projected().map(|(x, y)| hit(x, y))
 }
@@ -391,16 +398,23 @@ mod tests {
             for offset in -8..=24 {
                 let p = edge.place(size, Seat { at: 20.0, off: offset as f32, ..Seat::default() });
                 let local = rect(0.0, 0.0, size.0, size.1).contains(p.x, p.y).then_some((p.x, p.y));
-                let target = bar_hit(local, || Some(edge.turn((20.0, 24.0))), |x, y| button.contains(x, y).then_some(1));
+                let hit = |x, y| button.contains(x, y).then_some(1);
+                let target = bar_hit(local, || Some(edge.turn((20.0, 24.0))), hit, hit);
                 assert_eq!(target, Some(Some(1)), "{edge:?} at {offset}");
             }
         }
     }
     #[test]
     fn direct_hits_win_and_blank_chrome_still_blocks_the_surface_behind_it() {
-        assert_eq!(bar_hit(Some((1.0, 2.0)), || panic!(), |_, y| Some(y)), Some(Some(2.0)));
-        assert_eq!(bar_hit(Some((1.0, 2.0)), || None, |_, _| None::<u8>), Some(None));
-        assert_eq!(bar_hit(None, || None, |_, _| None::<u8>), None);
+        assert_eq!(bar_hit(Some((1.0, 2.0)), || panic!(), |_, y| Some(y), |_, _| None), Some(Some(2.0)));
+        assert_eq!(bar_hit(Some((1.0, 2.0)), || None, |_, _| None::<u8>, |_, _| None), Some(None));
+        assert_eq!(bar_hit(None, || None, |_, _| None::<u8>, |_, _| None), None);
+        // A point in the island's own padding does not fall to a button that moves by itself.
+        let blocked = |_, _| None::<u8>;
+        let allowed = |_, _| Some(1u8);
+        assert_eq!(bar_hit(Some((1.0, 2.0)), || Some((3.0, 4.0)), blocked, allowed), Some(Some(1)));
+        assert_eq!(bar_hit(Some((1.0, 2.0)), || Some((3.0, 4.0)), blocked, blocked), Some(None));
+        assert_eq!(bar_hit(None, || Some((3.0, 4.0)), allowed, blocked), Some(Some(1)));
     }
     #[test]
     fn a_place_is_the_same_seen_from_every_edge() {
