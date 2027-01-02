@@ -9,6 +9,7 @@ use ardor_core::feeds::{self, Town, Weather};
 use ardor_core::i18n::tr;
 use ardor_core::ics::{self, Event};
 use ardor_core::lyrics::{self, Song};
+use ardor_core::qr;
 use ardor_core::removal::Remove;
 use ardor_core::stash::{is_shot, picture_sum, read_text, Picture, StashKind};
 use ardor_core::usage::{self, Plan};
@@ -91,6 +92,8 @@ pub enum Msg {
     Reads(bool),
     /// The words in a picture, or what went wrong.
     Words(Result<String, String>),
+    /// What a QR code in a picture says, if there is one, or what went wrong.
+    CodeRead(Result<Option<String>, String>),
     /// The pointer moves with something dragged out of the stash.
     Dragged,
     /// It has been let go; `true` when somebody took it.
@@ -330,6 +333,16 @@ pub fn switch_aid(link: &Link, aid: Aid, on: bool) {
 pub fn words(link: &Link, path: String) {
     let link = link.clone();
     thread("words", move || link.send(Msg::Words(os::ocr::read(&path).map(|l| read_text(&l)).map_err(|e| e.message()))));
+}
+/// Look for a QR code in a picture. Like the words, it never leaves the computer.
+pub fn read_code(link: &Link, path: String) {
+    /// Longer pictures are made smaller: wider than two large screens next to each other.
+    const LONGEST: u32 = 8192;
+    let link = link.clone();
+    thread("code", move || {
+        let picture = os::vault::read(&path).map_err(|e| e.to_string()).and_then(|b| os::image::decode(&b, LONGEST).map_err(|e| e.message()));
+        link.send(Msg::CodeRead(picture.map(|p| qr::read(p.w as usize, p.h as usize, &p.light()))));
+    });
 }
 
 /// Measures the computer when asked. `None`: nobody looks any more.

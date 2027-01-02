@@ -14,9 +14,9 @@ use ardor_compose::Bitmap;
 use ardor_core::config::Island;
 use ardor_core::edit::TextBox;
 use ardor_core::i18n::tr;
-use ardor_core::rect;
 use ardor_core::secrets::looks_secret;
 use ardor_core::stash::{is_shot, Picture, Sort, Stash, StashKind};
+use ardor_core::{qr, rect};
 use ardor_platform::image::Pixels;
 use ardor_platform::{apps, clipboard, keys, util, vault, wins};
 use std::rc::Rc;
@@ -333,6 +333,26 @@ impl App {
             Ok(t) => {
                 if self.copy(&t) {
                     self.say(tr("Text copied"), &t.split_whitespace().take(30).collect::<Vec<_>>().join(" "));
+                    if self.remembers(&t) {
+                        self.keep(StashKind::Text(t));
+                    }
+                }
+            }
+            Err(e) => self.say(tr("Windows could not read this picture"), &e),
+        }
+    }
+    /// A QR code was looked for in a picture. Where it leads is for the user to see first, so nothing is opened.
+    pub fn code_read(&mut self, found: Result<Option<String>, String>) {
+        match found {
+            Ok(None) => self.say(tr("No QR code in this picture"), ""),
+            Ok(Some(t)) => {
+                if qr::is_secret(&t) {
+                    // Keys and passwords are only put where the user asked for them, and kept out of the history.
+                    if self.copy_code(&t) {
+                        self.say(tr("Text copied"), "");
+                    }
+                } else if self.copy(&t) {
+                    self.say(tr("Text copied"), &t);
                     if self.remembers(&t) {
                         self.keep(StashKind::Text(t));
                     }

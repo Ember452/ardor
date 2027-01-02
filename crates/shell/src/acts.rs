@@ -476,6 +476,10 @@ impl App {
                 self.close(true);
                 jobs::words(&self.link, path);
             }
+            Act::ReadCode(path) => {
+                self.close(true);
+                jobs::read_code(&self.link, path);
+            }
             Act::Peek => self.peek(),
             Act::Sort(s) => self.sort_clips(s),
             Act::Edit(p) => self.draw_on(p),
@@ -1129,7 +1133,7 @@ impl App {
         }
         clipboard::write(self.link_host(), &clipboard::Clip::Text(t.into()))
     }
-    fn copy_code(&self, t: &str) -> bool {
+    pub fn copy_code(&self, t: &str) -> bool {
         self.run.hands_off || clipboard::write_secret(self.link_host(), t)
     }
     /// Remember what was picked for what was typed.
