@@ -1079,3 +1079,6 @@ Repeat one = 单曲循环
 Shuffle = 随机播放
 Windows networks = Windows 网络
 Saved networks = 已保存的网络
+Open on the clicked screen = 在点击的屏幕上打开窗口
+Open or move to that screen = 打开或移至该屏幕
+New windows = 仅新窗口

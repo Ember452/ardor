@@ -646,6 +646,7 @@ fn keys_of(p: Page) -> &'static [&'static str] {
             "bar.recycle_bin",
             "bar.running_only",
             "bar.middle_click_closes",
+            "bar.open_on_screen",
             "bar.several",
             "bar.wheel",
             "bar.marks",
@@ -1326,6 +1327,11 @@ fn apps(l: &mut List) {
     l.section(tr("On the bar"));
     l.toggle(tr("Show only running apps on the taskbar"), "", cfg.bar.running_only, |c| c.bar.running_only ^= true);
     l.toggle(tr("Middle-click to close an app"), tr("Closes all its windows instead of opening a new one"), cfg.bar.middle_click_closes, |c| c.bar.middle_click_closes ^= true);
+    l.pick(
+        tr("Open on the clicked screen"),
+        tr("Open or move to that screen"),
+        picks!(cfg.bar.open_on_screen, bar.open_on_screen; tr("Off") => OpenOnScreen::Off, tr("New windows") => OpenOnScreen::New, tr("All windows") => OpenOnScreen::All),
+    );
     l.pick(tr("Several windows of an app"), "", picks!(cfg.bar.several, bar.several; tr("Next one") => Several::Next, tr("Show all") => Several::Show, tr("An icon each") => Several::Apart));
     let apart = cfg.bar.several == Several::Apart;
     let titles = cfg.bar.titles;

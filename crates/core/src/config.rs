@@ -28,6 +28,10 @@ choice!(
     AppsOn { Everywhere, MainAndOwn, Own }
 );
 choice!(
+    /// Whether clicking an app on a screen's bar opens or moves its window onto that screen.
+    OpenOnScreen { Off, New, All }
+);
+choice!(
     /// An app with several windows: a click goes to the next one, shows all to choose from, or each has its own icon.
     Several { Next, Show, Apart }
 );
@@ -528,6 +532,8 @@ pub struct Bar {
     pub screens: BTreeMap<String, OnScreen>,
     /// Only with a bar on every screen.
     pub apps_on: AppsOn,
+    /// Open or move windows onto the screen whose bar was clicked.
+    pub open_on_screen: OpenOnScreen,
     /// Open panels beside the bar without moving its islands.
     pub floating_panels: bool,
     /// Islands rise slightly towards the pointer on hover.
@@ -1424,6 +1430,7 @@ impl Default for Bar {
             all_screens: true,
             screens: BTreeMap::new(),
             apps_on: AppsOn::Everywhere,
+            open_on_screen: OpenOnScreen::Off,
             floating_panels: false,
             hover_lift: true,
             hide: Hide::Never,
@@ -1975,6 +1982,17 @@ mod tests {
         let saved = Config::parse(&toml::to_string_pretty(&c).unwrap());
         assert!(saved.bar.middle_click_closes);
         assert!(!saved.bar.magnify);
+    }
+    #[test]
+    fn open_on_screen_keeps_the_default_and_round_trips() {
+        assert_eq!(Config::default().bar.open_on_screen, OpenOnScreen::Off);
+        for (raw, expected) in [("off", OpenOnScreen::Off), ("new", OpenOnScreen::New), ("all", OpenOnScreen::All)] {
+            let c = Config::parse(&format!("[bar]\nopen_on_screen = \"{raw}\"\n"));
+            assert_eq!(c.bar.open_on_screen, expected);
+            assert_eq!(Config::parse(&toml::to_string_pretty(&c).unwrap()).bar.open_on_screen, expected);
+        }
+        let bad = Config::parse("[bar]\nmagnify = false\nopen_on_screen = \"sideways\"\n");
+        assert_eq!((bad.bar.open_on_screen, bad.bar.magnify), (OpenOnScreen::Off, false));
     }
 
     #[test]
