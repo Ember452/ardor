@@ -1108,3 +1108,5 @@ App icon spacing = 应用图标间距
 Full width = 占满整栏
 The apps take the room the other islands leave = 应用区占用其他岛屿之外的全部空间
 Item sizes = 项目尺寸
+Show recently used apps = 显示最近使用的应用
+By the last time they were used, without the pinned ones and those already open = 按最近使用时间排序，不包含已固定和已打开的应用

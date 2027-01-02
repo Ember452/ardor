@@ -1883,12 +1883,12 @@ impl App {
         }
         // The time goes to the browser, not to a profile that may be gone tomorrow.
         self.used.0 = self.st.owner.get(&h).map(|id| self.st.profile(id).map_or(id, |p| &p.app).clone()).unwrap_or_default();
-        if self.st.cfg.search.recent_first && self.st.cfg.search.apps_as == AppsAs::Grid {
-            let id = &self.used.0;
-            if self.st.app(id).is_some() && self.st.screen.remember(id) {
-                self.unsaved.screen = true;
-                self.after(Tick::Save, 60_000);
-            }
+        if (self.st.cfg.search.recent_first && self.st.cfg.search.apps_as == AppsAs::Grid || self.st.cfg.search.recent_apps)
+            && self.st.app(&self.used.0).is_some()
+            && self.st.screen.remember(&self.used.0)
+        {
+            self.unsaved.screen = true;
+            self.after(Tick::Save, 60_000);
         }
     }
 
@@ -4602,9 +4602,11 @@ impl App {
         if was.status.keyboard != now.status.keyboard {
             self.look_at_keyboard();
         }
-        if was.search.recent_first != now.search.recent_first {
-            self.st.screen.recent.clear();
-            if now.search.recent_first {
+        if was.search.recent_first != now.search.recent_first || (now.search.recent_apps && !was.search.recent_apps) {
+            if was.search.recent_first != now.search.recent_first {
+                self.st.screen.recent.clear();
+            }
+            if now.search.recent_first || now.search.recent_apps {
                 // Start with the windows we have already seen, newest last.
                 for h in self.recent.iter().rev() {
                     if let Some(id) = self.st.owner.get(h) {

@@ -282,13 +282,15 @@ pub struct ScreenTime {
 }
 
 impl ScreenTime {
+    /// How many apps are kept in the order they were used last.
+    pub const RECENT_LIMIT: usize = 40;
     pub fn remember(&mut self, id: &str) -> bool {
         if id.is_empty() || self.recent.first().is_some_and(|s| s == id) {
             return false;
         }
         self.recent.retain(|s| s != id);
         self.recent.insert(0, id.to_owned());
-        self.recent.truncate(256);
+        self.recent.truncate(Self::RECENT_LIMIT);
         true
     }
     /// Move known apps to the front, preserving name order among the others.
@@ -411,7 +413,7 @@ mod tests {
         for i in 0..300 {
             time.remember(&i.to_string());
         }
-        assert_eq!(time.recent.len(), 256);
+        assert_eq!(time.recent.len(), ScreenTime::RECENT_LIMIT);
         assert_eq!(time.recent[0], "299");
     }
     #[test]

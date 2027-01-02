@@ -64,6 +64,23 @@ fn used(st: &State) -> Vec<&ardor_platform::apps::App> {
     let apps = st.screen.most_used(st.today()).into_iter().filter(|id| !(s.pinned && pins.contains(id) || s.hidden.iter().any(|h| h == id)));
     apps.filter_map(|id| st.apps.iter().find(|a| a.id == id && !a.uninstalls)).take(cols(st, false)).collect()
 }
+/// The apps used last, in that order: one row. Apps with a window are already on the bar, and those pinned right above
+/// stay above; hidden apps stay hidden.
+fn recent_apps(st: &State) -> Vec<&ardor_platform::apps::App> {
+    let s = &st.cfg.search;
+    if !s.recent_apps {
+        return vec![];
+    }
+    let pins = st.start_pins();
+    let open = |id: &str| st.tasks.iter().any(|t| t.id == id && !t.windows.is_empty());
+    st.screen
+        .recent
+        .iter()
+        .filter(|id| !(s.pinned && pins.contains(id) || s.hidden.contains(id) || open(id)))
+        .filter_map(|id| st.apps.iter().find(|a| a.id == *id && !a.uninstalls))
+        .take(cols(st, false))
+        .collect()
+}
 /// The same as a list.
 /// The tiles of the grid: in folders mode the same grouping as the list, else every app on its own.
 fn cells_of(st: &State, all: &[&ardor_platform::apps::App]) -> Vec<Cell> {
@@ -117,7 +134,7 @@ pub fn letters(st: &State) -> Vec<(char, f32)> {
     if st.cfg.search.apps_as == AppsAs::Grid && st.cfg.search.recent_first {
         return vec![];
     }
-    let mut y = pins_height(st, usize::MAX) + used_height(st) + files_height(st) + HEADING;
+    let mut y = pins_height(st, usize::MAX) + recent_apps_height(st) + used_height(st) + files_height(st) + HEADING;
     match st.cfg.search.apps_as {
         AppsAs::Grid => {
             let all = listed(st);
@@ -152,6 +169,13 @@ fn pins_height(st: &State, most: usize) -> f32 {
     let count = st.cfg.bar.start_pins.as_ref().map_or_else(|| st.pins().len(), |p| p.0.len());
     HEADER + count.div_ceil(cols(st, false)).clamp(1, most) as f32 * TILE
 }
+fn recent_apps_height(st: &State) -> f32 {
+    if recent_apps(st).is_empty() {
+        0.0
+    } else {
+        HEADING + TILE
+    }
+}
 fn used_height(st: &State) -> f32 {
     if used(st).is_empty() {
         0.0
@@ -174,12 +198,12 @@ fn list_height(st: &State) -> f32 {
         AppsAs::Grid => HEADING + cells_of(st, &listed(st)).len().div_ceil(cols(st, false)) as f32 * TILE,
         AppsAs::List => HEADING + rows(st).iter().map(row_height).sum::<f32>(),
     };
-    pins_height(st, usize::MAX) + used_height(st) + files_height(st) + apps
+    pins_height(st, usize::MAX) + recent_apps_height(st) + used_height(st) + files_height(st) + apps
 }
 /// The first rows of pins, the recent files, and enough of all apps to see that there is more below.
 fn shown_height(st: &State) -> f32 {
     let (_, pins, apps) = shape(st);
-    pins_height(st, pins) + used_height(st) + files_height(st) + if listed(st).is_empty() { 0.0 } else { HEADING + apps * TILE }
+    pins_height(st, pins) + recent_apps_height(st) + used_height(st) + files_height(st) + if listed(st).is_empty() { 0.0 } else { HEADING + apps * TILE }
 }
 
 pub fn size(st: &State, ctx: Ctx) -> (f32, f32) {
@@ -519,6 +543,11 @@ pub fn body(ui: &mut Ui) {
     if st.cfg.search.pinned {
         ui.text(tr("Pinned"), a.cut_top(HEADER).inset(6.0, 0.0), 13.0, 600, c.dim);
         grid(ui, &mut a, None);
+    }
+    let recent_row = recent_apps(st);
+    if !recent_row.is_empty() {
+        ui.text(tr("Recently used apps"), a.cut_top(HEADING).inset(6.0, 0.0), 13.0, 600, c.dim);
+        app_grid(ui, &mut a, &recent_row);
     }
     let used = used(st);
     if !used.is_empty() {
@@ -860,6 +889,25 @@ mod tests {
         assert_eq!(ids(&st), "013456");
     }
 
+    #[test]
+    fn recently_used_apps_are_one_row_without_pinned_open_or_hidden_ones() {
+        let mut st = state(Config::default());
+        st.apps = (0..8).map(|i| ardor_platform::apps::App { id: i.to_string(), name: i.to_string(), ..Default::default() }).collect();
+        st.taskbar_pins = vec!["1".into()];
+        st.cfg.search.hidden = vec!["2".into()];
+        st.tasks = vec![ardor_core::tasks::Task { id: "3".into(), windows: vec![30], ..Default::default() }];
+        for id in ["0", "1", "2", "3", "4", "5"] {
+            st.screen.remember(id);
+        }
+        let ids = |st: &State| recent_apps(st).iter().map(|a| a.id.clone()).collect::<String>();
+        assert_eq!(ids(&st), "");
+        let (before, first) = (list_height(&st), letters(&st)[0].1);
+        st.cfg.search.recent_apps = true;
+        assert_eq!(ids(&st), "540");
+        assert_eq!((list_height(&st), letters(&st)[0].1), (before + HEADING + TILE, first + HEADING + TILE));
+        st.cfg.search.pinned = false;
+        assert_eq!(ids(&st), "5410");
+    }
     #[test]
     fn the_grid_groups_apps_as_the_list_does() {
         let mut st = state(Config::default());
