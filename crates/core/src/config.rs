@@ -28,6 +28,10 @@ choice!(
     AppsOn { Everywhere, MainAndOwn, Own }
 );
 choice!(
+    /// Whether clicking an app on a screen's bar opens or moves its window onto that screen.
+    OpenOnScreen { Off, New, All }
+);
+choice!(
     /// An app with several windows: a click goes to the next one, shows all to choose from, or each has its own icon.
     Several { Next, Show, Apart }
 );
@@ -72,8 +76,8 @@ choice!(
     TellOn { All, Main, Used }
 );
 choice!(
-    /// The corner of the screen where notifications have a card of their own, if any.
-    Corner { Off, TopLeft, TopRight, BottomLeft, BottomRight }
+    /// The corner of the screen where notifications have a card of their own, if any, or `Top`: at the top, in the middle.
+    Corner { Off, TopLeft, TopRight, BottomLeft, BottomRight, Top }
 );
 choice!(
     /// Which limit of an account stands for all of them.
@@ -241,6 +245,7 @@ pub enum Island {
     Status,
     Pill,
     Apps,
+    System,
     Memory,
     Cpu,
     Gpu,
@@ -264,6 +269,7 @@ impl Island {
         Island::Status,
         Island::Pill,
         Island::Apps,
+        Island::System,
         Island::Memory,
         Island::Cpu,
         Island::Gpu,
@@ -283,7 +289,7 @@ impl Island {
     ];
     /// Those that measure the computer.
     pub fn meter(self) -> bool {
-        matches!(self, Island::Memory | Island::Cpu | Island::Gpu | Island::Disk | Island::Network)
+        matches!(self, Island::System | Island::Memory | Island::Cpu | Island::Gpu | Island::Disk | Island::Network)
     }
     /// The pill, the apps and the clock are the bar itself; the rest can be switched off.
     pub fn fixed(self) -> bool {
@@ -309,6 +315,7 @@ pub enum Tile {
     DarkMode,
     Airplane,
     Hotspot,
+    Ethernet,
     BatterySaver,
     Microphones,
     Cast,
@@ -332,6 +339,7 @@ impl Tile {
         Tile::DarkMode,
         Tile::Airplane,
         Tile::Hotspot,
+        Tile::Ethernet,
         Tile::BatterySaver,
         Tile::Microphones,
         Tile::Cast,
@@ -376,6 +384,7 @@ pub enum Tool {
     TaskManager,
     Files,
     Settings,
+    Cleaner,
 }
 /// Those programs. Empty is the one of Windows.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -385,6 +394,8 @@ pub struct Tools {
     pub file_manager: String,
     /// Gets the address of the page, such as `ms-settings:display`.
     pub settings: String,
+    /// Program launched by "Free up space". Empty opens Windows Storage Sense.
+    pub disk_cleaner: String,
 }
 impl Tools {
     pub fn slot(&mut self, t: Tool) -> &mut String {
@@ -392,6 +403,7 @@ impl Tools {
             Tool::TaskManager => &mut self.task_manager,
             Tool::Files => &mut self.file_manager,
             Tool::Settings => &mut self.settings,
+            Tool::Cleaner => &mut self.disk_cleaner,
         }
     }
     /// The path of the program that was chosen. "Copy as path" puts quotes around it.
@@ -400,6 +412,7 @@ impl Tools {
             Tool::TaskManager => &self.task_manager,
             Tool::Files => &self.file_manager,
             Tool::Settings => &self.settings,
+            Tool::Cleaner => &self.disk_cleaner,
         };
         Some(p.trim().trim_matches('"').trim()).filter(|p| !p.is_empty())
     }
@@ -526,11 +539,15 @@ pub struct Bar {
     pub screens: BTreeMap<String, OnScreen>,
     /// Only with a bar on every screen.
     pub apps_on: AppsOn,
+    /// Open or move windows onto the screen whose bar was clicked.
+    pub open_on_screen: OpenOnScreen,
     /// Open panels beside the bar without moving its islands.
     pub floating_panels: bool,
     /// Islands rise slightly towards the pointer on hover.
     pub hover_lift: bool,
     pub hide: Hide,
+    /// How long the bar waits after the pointer leaves a reveal.
+    pub hide_delay_seconds: u64,
     /// The edge lights up under the pointer that calls the bar.
     pub edge_glow: bool,
     /// The edge also lights up when a new app opens or calls for attention.
@@ -557,12 +574,16 @@ pub struct Bar {
     pub magnify: bool,
     /// How many times its size an icon has under the pointer.
     pub growth: f32,
+    /// Those next to it grow with it, the closer the more.
+    pub neighbours: bool,
     /// Icons hop on a click, while an app starts and when it wants attention.
     pub hop: bool,
     /// Icons that are full squares, such as those of many games, get round corners.
     pub round_icons: bool,
     /// Behind the apps.
     pub recycle_bin: bool,
+    /// Show only the apps that have a window on the bar. Minimized windows count.
+    pub running_only: bool,
     pub middle_click_closes: bool,
     pub several: Several,
     pub wheel: Wheel,
@@ -580,6 +601,8 @@ pub struct Bar {
     /// Show a window whole while pointing at its preview.
     pub peek: bool,
     pub meters: Meters,
+    /// Show the CPU mini-curve inside the merged system monitor capsule.
+    pub system_curve: bool,
     /// Only show the memory meter while usage stays above the alert threshold.
     pub memory_alert: bool,
     pub disk: DiskShows,
@@ -610,6 +633,8 @@ pub struct Bar {
     /// Start follows the bar until its first edit.
     pub start_button: StartButton,
     pub start_pins: Option<crate::start::StartPins>,
+    /// The Quick Launch row in Start, in its own order.
+    pub quick_launch: crate::start::QuickLaunch,
     /// Persistent notification icon identities, in the order they were pinned: `guid:…`, or what `tray_key` says.
     pub tray_pins: Vec<String>,
     /// The others the way somebody has put them. New ones come last.
@@ -742,6 +767,25 @@ impl Bar {
         let Some(z) = to else { return };
         let row = self.row_mut(z);
         row.insert(if z == Zone::Right && i != Island::ShowDesktop { 0 } else { row.len() }, i);
+    }
+    /// Replace separate CPU, memory and disk islands with the combined system capsule in place.
+    pub fn merge_system(&mut self) {
+        let mut target = None;
+        for z in Self::ZONES {
+            if let Some(pos) = self.row(z).iter().position(|x| matches!(x, Island::System | Island::Cpu | Island::Memory | Island::Disk)) {
+                target.get_or_insert((z, pos));
+            }
+        }
+        for z in Self::ZONES {
+            self.row_mut(z).retain(|x| !matches!(x, Island::System | Island::Cpu | Island::Memory | Island::Disk));
+        }
+        match target {
+            Some((z, pos)) => {
+                let row = self.row_mut(z);
+                row.insert(pos.min(row.len()), Island::System);
+            }
+            None => self.put(Island::System, Some(Zone::Middle)),
+        }
     }
     /// Move an island into a row, behind another one there, or to its beginning.
     pub fn move_to(&mut self, i: Island, to: Zone, after: Option<Island>) {
@@ -912,7 +956,8 @@ impl Bar {
         }
         self.screen_pins.retain(|_, pins| !pins.is_empty());
         let (pins, others, hidden, start) = (&self.pins, &self.screen_pins, &self.hidden_apps, &self.start_pins);
-        self.profiles.retain(|id, _| pins.iter().chain(others.values()).flatten().chain(hidden).any(|p| p == id) || start.as_ref().is_some_and(|s| s.contains(id)));
+        let quick = self.quick_launch.ids();
+        self.profiles.retain(|id, _| pins.iter().chain(others.values()).flatten().chain(hidden).chain(quick).any(|p| p == id) || start.as_ref().is_some_and(|s| s.contains(id)));
         for keys in [&mut self.tray_pins, &mut self.tray_order, &mut self.tray_hidden, &mut self.tray_words] {
             let mut seen = std::collections::HashSet::new();
             *keys = keys.iter().map(|k| lasting(k)).filter(|k| seen.insert(k.clone())).collect();
@@ -922,6 +967,7 @@ impl Bar {
             ids.retain(|id| seen.insert(id.clone()));
         }
         self.tray_hidden.retain(|k| !self.tray_pins.contains(k));
+        self.hide_delay_seconds = self.hide_delay_seconds.min(Bar::HIDE_DELAY_MAX);
         self.distance = if self.distance.is_finite() { self.distance.clamp(0.0, Bar::DISTANCE_MAX).round() } else { 8.0 };
         self.height = if self.height.is_finite() { self.height.clamp(Bar::HEIGHT_MIN, Bar::HEIGHT_MAX).round() } else { Bar::HEIGHT };
         self.growth = if self.growth.is_finite() { self.growth.clamp(Bar::GROWTH_MIN, Bar::GROWTH_MAX) } else { 1.4 };
@@ -994,6 +1040,7 @@ impl Profile {
 }
 
 impl Bar {
+    pub const HIDE_DELAY_MAX: u64 = 60;
     pub const DISTANCE_MAX: f32 = 24.0;
     pub const ICON_SIZE_MIN: f32 = 16.0;
     pub const ICON_SIZE_MAX: f32 = 32.0;
@@ -1036,6 +1083,8 @@ pub struct Status {
     pub two_lines: bool,
     /// A click on the clock opens the calendar, and not all that the pill has.
     pub calendar: bool,
+    /// The other time zones with a clock, by the names of their keys in Windows, such as `Tokyo Standard Time`.
+    pub zones: Vec<String>,
     pub hidden: Vec<Symbol>,
     pub battery_percent: Percentage,
     /// Battery rings for connected Bluetooth devices and supported wireless mice.
@@ -1082,6 +1131,8 @@ pub struct PillCfg {
     pub music: bool,
     /// Players whose music it leaves out, by the names Windows has for them.
     pub quiet: Vec<String>,
+    /// Of the music only the cover, until it is pointed at.
+    pub cover: bool,
     /// Keys for the music while it is pointed at.
     pub keys: bool,
     /// Shows how far the song is.
@@ -1128,6 +1179,8 @@ pub struct QuickCfg {
     pub chime: bool,
     /// What can be pulled out, while there is something.
     pub drives: bool,
+    /// They open at the pill, like Home, instead of at their button.
+    pub at_pill: bool,
 }
 
 impl QuickCfg {
@@ -1236,6 +1289,8 @@ pub struct SearchCfg {
     pub everything: bool,
     /// The Windows key and the button open the Start menu of Windows.
     pub windows_start: bool,
+    /// Typing while the pointer rests on the Start button opens it and searches.
+    pub start_on_hover: bool,
     pub start_at: StartAt,
     pub start_size: StartSize,
     pub pinned: bool,
@@ -1405,9 +1460,11 @@ impl Default for Bar {
             all_screens: true,
             screens: BTreeMap::new(),
             apps_on: AppsOn::Everywhere,
+            open_on_screen: OpenOnScreen::Off,
             floating_panels: false,
             hover_lift: true,
             hide: Hide::Never,
+            hide_delay_seconds: 0,
             edge_glow: true,
             edge_glow_apps: false,
             edge_glow_seconds: 2,
@@ -1422,9 +1479,11 @@ impl Default for Bar {
             icon_size: 26.0,
             magnify: true,
             growth: 1.4,
+            neighbours: true,
             hop: true,
             round_icons: false,
             recycle_bin: false,
+            running_only: false,
             middle_click_closes: false,
             several: Several::Next,
             wheel: Wheel::Nothing,
@@ -1437,6 +1496,7 @@ impl Default for Bar {
             previews: Previews::Always,
             peek: false,
             meters: Meters::Full,
+            system_curve: true,
             memory_alert: false,
             disk: DiskShows::Free,
             drive: String::new(),
@@ -1456,6 +1516,7 @@ impl Default for Bar {
             start_button: StartButton::Ardor,
             profiles: BTreeMap::new(),
             start_pins: None,
+            quick_launch: Default::default(),
             tray_pins: vec![],
             tray_order: vec![],
             by_tray: vec![],
@@ -1475,12 +1536,24 @@ impl Default for QuickCfg {
             all_screens: false,
             chime: false,
             drives: true,
+            at_pill: false,
         }
     }
 }
 impl Default for Status {
     fn default() -> Self {
-        Self { seconds: false, date: DateShows::Day, two_lines: false, calendar: true, hidden: vec![], battery_percent: Percentage::Always, devices: false, keyboard: Shows::Auto, keyboard_pill: true }
+        Self {
+            seconds: false,
+            date: DateShows::Day,
+            two_lines: false,
+            calendar: true,
+            zones: vec![],
+            hidden: vec![],
+            battery_percent: Percentage::Always,
+            devices: false,
+            keyboard: Shows::Auto,
+            keyboard_pill: true,
+        }
     }
 }
 impl PillCfg {
@@ -1499,6 +1572,7 @@ impl Default for PillCfg {
             changes: false,
             music: true,
             quiet: vec![],
+            cover: false,
             keys: true,
             progress: false,
             progress_background: false,
@@ -1540,6 +1614,7 @@ impl Default for SearchCfg {
             files: true,
             everything: false,
             windows_start: false,
+            start_on_hover: false,
             start_at: StartAt::Pill,
             start_size: StartSize::Normal,
             pinned: true,
@@ -1734,6 +1809,8 @@ impl Config {
         self.focus.hidden_islands.retain(|i| !i.fixed() && seen.insert(*i));
         let mut seen = std::collections::HashSet::new();
         self.focus.apps.retain(|id| !id.is_empty() && seen.insert(id.clone()));
+        let mut seen = std::collections::HashSet::new();
+        self.status.zones.retain(|z| !z.is_empty() && seen.insert(z.clone()));
         self.home.break_minutes = self.home.break_minutes.clamp(0, 60);
         self.home.remind_minutes = self.home.remind_minutes.clamp(0, 24 * 60);
         self.home.timers = self.home.timers.map(|m| m.clamp(1, 180));
@@ -1797,6 +1874,12 @@ impl Config {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn a_time_zone_has_one_clock() {
+        let mut c = Config::parse("[status]\nzones = ['A', '', 'B', 'A', 'C', 'D']");
+        c.repair();
+        assert_eq!(c.status.zones, ["A", "B", "C", "D"]);
+    }
     #[test]
     fn a_reset_touches_only_what_it_names() {
         let mut c = Config::default();
@@ -1881,13 +1964,31 @@ mod tests {
     }
     #[test]
     fn a_program_stands_in_for_one_of_windows() {
-        let all = [Tool::TaskManager, Tool::Files, Tool::Settings];
+        let all = [Tool::TaskManager, Tool::Files, Tool::Settings, Tool::Cleaner];
         assert!(all.iter().all(|t| Config::default().tools.chosen(*t).is_none()));
         let mut c = Config::parse("[tools]\ntask_manager = ' \"C:\\Tools\\Tasks.exe\" '\nfile_manager = '\"\"'\nsettings = 5");
-        assert_eq!(all.map(|t| c.tools.chosen(t)), [Some(r"C:\Tools\Tasks.exe"), None, None]);
+        assert_eq!(all.map(|t| c.tools.chosen(t)), [Some(r"C:\Tools\Tasks.exe"), None, None, None]);
         *c.tools.slot(Tool::Settings) = r"D:\Set.exe".into();
         assert_eq!(c.tools.chosen(Tool::Settings), Some(r"D:\Set.exe"));
         assert_eq!(Config::parse(&toml::to_string_pretty(&c).unwrap()), c);
+    }
+    #[test]
+    fn merging_the_system_monitor_replaces_separate_meters_in_place() {
+        use crate::config::{Bar, Island, Zone};
+        let mut bar = Bar { order: vec![Island::Pill, Island::Memory, Island::Disk, Island::Cpu, Island::Apps], ..Default::default() };
+        bar.merge_system();
+        assert_eq!(bar.order, vec![Island::Pill, Island::System, Island::Apps]);
+        // One that stands in another row, with other meters before it, is brought to the first place once.
+        bar.order = vec![Island::Pill, Island::Cpu, Island::Apps];
+        bar.right = vec![Island::System, Island::Disk];
+        bar.merge_system();
+        assert_eq!(bar.order, vec![Island::Pill, Island::System, Island::Apps]);
+        assert!(bar.right.is_empty());
+        // Without any meter at all it joins the middle of the bar.
+        bar.order = vec![Island::Pill, Island::Apps];
+        bar.merge_system();
+        assert_eq!(bar.order, vec![Island::Pill, Island::Apps, Island::System]);
+        assert_eq!(bar.zone(Island::System), Some(Zone::Middle));
     }
     #[test]
     fn knows_what_a_program_can_stand_in_for() {
@@ -1928,6 +2029,20 @@ mod tests {
         assert_eq!(Config::parse("[status]\nhidden = [\"toaster\"]\nseconds = true").status, Status { seconds: true, ..Default::default() });
     }
     #[test]
+    fn running_only_survives_a_restart_without_changing_pins() {
+        let old = Config::parse("[bar]\npins = [\"Mail\"]\nrecent = 2");
+        assert!(!old.bar.running_only);
+        let enabled = old.with("bar.running_only = true").unwrap();
+        let path = std::env::temp_dir().join(format!("ardor-running-only-{}.toml", std::process::id()));
+        let writer = crate::store::Writer::new(|_| panic!("could not write settings"));
+        writer.write(path.clone(), enabled.text().unwrap().into_bytes(), Ok).unwrap();
+        writer.finish();
+        let saved = Config::load(&path);
+        std::fs::remove_file(path).unwrap();
+        assert!(saved.bar.running_only);
+        assert_eq!(saved.reset(&["bar.running_only"]), old);
+    }
+    #[test]
     fn middle_click_keeps_the_old_default_and_remembers_the_choice() {
         let mut c = Config::parse("[bar]\nmagnify = false");
         assert!(!c.bar.middle_click_closes);
@@ -1935,6 +2050,17 @@ mod tests {
         let saved = Config::parse(&toml::to_string_pretty(&c).unwrap());
         assert!(saved.bar.middle_click_closes);
         assert!(!saved.bar.magnify);
+    }
+    #[test]
+    fn open_on_screen_keeps_the_default_and_round_trips() {
+        assert_eq!(Config::default().bar.open_on_screen, OpenOnScreen::Off);
+        for (raw, expected) in [("off", OpenOnScreen::Off), ("new", OpenOnScreen::New), ("all", OpenOnScreen::All)] {
+            let c = Config::parse(&format!("[bar]\nopen_on_screen = \"{raw}\"\n"));
+            assert_eq!(c.bar.open_on_screen, expected);
+            assert_eq!(Config::parse(&toml::to_string_pretty(&c).unwrap()).bar.open_on_screen, expected);
+        }
+        let bad = Config::parse("[bar]\nmagnify = false\nopen_on_screen = \"sideways\"\n");
+        assert_eq!((bad.bar.open_on_screen, bad.bar.magnify), (OpenOnScreen::Off, false));
     }
 
     #[test]
@@ -2492,6 +2618,11 @@ mod tests {
         }
         assert!(Engine::KNOWN.iter().all(|k| site(k.2).is_some()));
         assert_eq!(Engine::KNOWN.len() + 1, Engine::ALL.len());
+    }
+    #[test]
+    fn a_card_can_be_at_the_top_in_the_middle() {
+        let c = Config::parse("[alerts]\ncard = \"top\"\n");
+        assert_eq!(c.alerts.card, Corner::Top);
     }
     #[test]
     fn values_are_clamped() {

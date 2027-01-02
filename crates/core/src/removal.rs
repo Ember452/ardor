@@ -2,6 +2,18 @@
 //! nothing that ties them together. A wrong guess removes the wrong program, so in doubt there is none.
 use crate::search::fold;
 
+/// Only once an uninstall is confirmed, and by the whole id. The app list can lack entries for a while; the
+/// user's choices are not removed over that.
+pub fn uninstalled(bar: &mut crate::config::Bar, taskbar: &[String], id: &str) {
+    bar.quick_launch.remove(id);
+    if let Some(start) = &mut bar.start_pins {
+        start.set_pin(id, false);
+    }
+    if bar.pins.as_deref().unwrap_or(taskbar).iter().any(|p| p == id) {
+        bar.pins.get_or_insert_with(|| taskbar.to_vec()).retain(|p| p != id);
+    }
+}
+
 /// One line of the list behind "Installed apps".
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Entry {
@@ -204,6 +216,18 @@ pub fn msi(line: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn uninstalling_a_quick_launch_only_app_keeps_similar_ids_and_inherited_pins() {
+        let mut bar = crate::config::Config::parse("[bar]\nquick_launch = ['MailPro', 'Mail', 'Mail!Work']").bar;
+        let taskbar = ["MailPro".into()];
+        uninstalled(&mut bar, &taskbar, "Mail");
+        assert_eq!(bar.quick_launch.ids(), ["MailPro", "Mail!Work"]);
+        assert!(bar.pins.is_none() && bar.start_pins.is_none());
+        uninstalled(&mut bar, &taskbar, "MailPro");
+        assert_eq!(bar.quick_launch.ids(), ["Mail!Work"]);
+        assert_eq!(bar.pins, Some(vec![]));
+    }
+
     fn e(name: &str, place: &str, icon: &str, command: &str) -> Entry {
         Entry { key: format!("{name}|{command}"), name: name.into(), place: place.into(), icon: icon.into(), command: command.into() }
     }

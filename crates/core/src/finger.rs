@@ -8,8 +8,45 @@ pub const HOLD: Duration = Duration::from_millis(500);
 const TREMBLE: f32 = 10.0;
 /// A finger that has rested this long has stopped the list.
 const STOPPED: Duration = Duration::from_millis(80);
+/// Reports closer together than this say nothing about speed.
+const MIN_SAMPLE: Duration = Duration::from_micros(500);
 /// Nobody follows a list that goes faster, in units per second.
 const FASTEST: f32 = 5000.0;
+
+fn smooth_speed(speed: f32, by: f32, seconds: f32) -> f32 {
+    speed + (by / seconds - speed) * 0.5
+}
+
+/// A touchpad has no lift report of its own, so every report only nudges the target on, with a small
+/// bounded lead ahead of the finger.
+#[derive(Default)]
+pub(crate) struct Glide {
+    at: Option<Instant>,
+    speed: f32,
+    lead: f32,
+}
+
+impl Glide {
+    /// How many slots this report moves, the first one exactly as given.
+    pub(crate) fn advance(&mut self, slots: f32, now: Instant) -> f32 {
+        let Some(last) = self.at.replace(now) else { return slots };
+        let elapsed = now.saturating_duration_since(last);
+        if elapsed >= STOPPED || slots * self.speed < 0.0 {
+            (self.speed, self.lead) = (0.0, 0.0);
+            return slots;
+        }
+        if elapsed < MIN_SAMPLE {
+            return slots;
+        }
+        self.speed = smooth_speed(self.speed, slots, elapsed.as_secs_f32());
+        // Windows also sends the inertia of the swipe. Add only how the lead changed, so it is not counted twice.
+        let lead = (self.speed * 0.016).clamp(-0.25, 0.25);
+        let limit = slots.abs() * 0.5;
+        let change = (lead - self.lead).clamp(-limit, limit);
+        self.lead += change;
+        slots + change
+    }
+}
 
 /// What is under the finger.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -104,13 +141,12 @@ impl Finger {
             }
             Doing::Scrolling => {
                 let since = now.saturating_duration_since(self.at);
-                let time = since.as_secs_f32();
                 // Several reports can come at the same time. The next one makes up for it.
-                if time < 0.0005 {
+                if since < MIN_SAMPLE {
                     return Step::Nothing;
                 }
                 let by = self.y - y;
-                self.speed = if since >= STOPPED { 0.0 } else { self.speed + (by / time - self.speed) * 0.5 };
+                self.speed = if since >= STOPPED { 0.0 } else { smooth_speed(self.speed, by, since.as_secs_f32()) };
                 (self.y, self.at) = (y, now);
                 Step::Scroll(by)
             }

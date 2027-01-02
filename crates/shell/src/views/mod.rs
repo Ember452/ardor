@@ -110,8 +110,9 @@ pub fn topics(w: &What) -> u32 {
         What::Island(I::Cpu) => CPU,
         What::Island(I::Gpu) => GPU,
         What::Island(I::Disk) => DISKS,
+        What::Island(I::System) => CPU | MEMORY | DISKS,
         What::Island(I::Network) => TRAFFIC,
-        What::Widget(I::Memory | I::Cpu | I::Gpu | I::Disk | I::Network) => STATS | ICONS,
+        What::Widget(I::System | I::Memory | I::Cpu | I::Gpu | I::Disk | I::Network) => STATS | ICONS,
         What::Island(I::Ai) | What::Widget(I::Ai) => LIMITS | CLOCK,
         What::Island(I::Github) | What::Widget(I::Github) => GITHUB,
         What::Island(I::ScreenTime) | What::Widget(I::ScreenTime) => SCREEN | ICONS | VIEW,
@@ -194,9 +195,10 @@ pub fn key(st: &State, w: &What, monitor: isize) -> Key {
             },
             match st.keys {
                 _ if st.pill(monitor) != Pill::Media => String::new(),
-                Some(k) if k.monitor == monitor => "keys".into(),
+                Some(k) if k.monitor == monitor => if st.cfg.pill.cover && bar::singing(st, monitor) { "keys words" } else { "keys" }.into(),
+                _ if st.only_cover(monitor) => "cover".into(),
                 _ => {
-                    if bar::singing(st) {
+                    if bar::singing(st, monitor) {
                         "words".into()
                     } else {
                         String::new()
@@ -210,10 +212,12 @@ pub fn key(st: &State, w: &What, monitor: isize) -> Key {
         What::Player => ("player".into(), (st.tab == Tab::Lyrics).to_string()),
         What::Clips => (format!("clips{}", st.peek), format!("{:?}", st.sort)),
         // The results are another list, and the panel changes size: a page change.
-        What::Start => (format!("start{}", st.draft(Field::Search).trim().is_empty()), st.apps_folder.clone().unwrap_or_default()),
+        What::Start => (format!("start{}", st.query(Field::Search).trim().is_empty()), st.apps_folder.clone().unwrap_or_default()),
         What::Update => (format!("update{:?}", std::mem::discriminant(&st.update.stage)), String::new()),
         What::Settings(_) if settings::finding(st) => ("settings".into(), "find".into()),
         What::Settings(p) => ("settings".into(), format!("{p:?}{}", folded(st))),
+        // Each readout of the system monitor is a page of its own.
+        What::Widget(I::System) => ("Widget(System)".into(), st.system_tab.to_string()),
         What::Tip(_) => ("tip".into(), String::new()),
         w => (format!("{w:?}"), String::new()),
     };
@@ -242,7 +246,12 @@ pub fn size(st: &State, sh: &Shared, ctx: Ctx, w: &What) -> (f32, f32) {
         What::Menu(m) => menu::size(st, sh, ctx, m),
         What::Note => note::size(st, sh),
         What::Level => bar::osd_size(st),
-        What::Tip(t) => (sh.measure(t, 12.5, 400, None).0.min(640.0).ceil() + 22.0 + if swatch(t).is_some() { 22.0 } else { 0.0 }, 30.0),
+        What::Tip(t) => {
+            let lines: Vec<&str> = t.lines().collect();
+            let max_w = lines.iter().map(|l| sh.measure(l, 12.5, 400, None).0).fold(0.0f32, f32::max);
+            let h = if lines.len() <= 1 { 30.0 } else { 12.0 + lines.len() as f32 * 18.0 };
+            (max_w.min(640.0).ceil() + 22.0 + if swatch(t).is_some() { 22.0 } else { 0.0 }, h)
+        }
         What::Settings(_) => (settings::W.min(ctx.w - 24.0), settings::H.min(ctx.h - 90.0)),
         What::Welcome(_) => welcome::SIZE,
     }
@@ -310,7 +319,15 @@ pub fn draw(ui: &mut Ui, w: &What) {
                 a.cut_left(9.0);
                 ui.p.fill(a.cut_left(16.0).center(16.0, 16.0), 5.0, c);
             }
-            ui.center(t, a.inset(6.0, 0.0), 12.5, 400, ui.c.text)
+            let lines: Vec<&str> = t.lines().collect();
+            if lines.len() <= 1 {
+                ui.center(t, a.inset(6.0, 0.0), 12.5, 400, ui.c.text);
+            } else {
+                let mut box_r = a.inset(11.0, 6.0);
+                for (i, line) in lines.iter().enumerate() {
+                    ui.text(line, box_r.cut_top(18.0), 12.5, 400, if i == 0 { ui.c.text } else { ui.c.dim });
+                }
+            }
         }
         What::Settings(p) => settings::draw(ui, *p),
         What::Welcome(n) => welcome::draw(ui, *n),

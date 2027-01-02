@@ -9,7 +9,7 @@ use ardor_core::i18n::{capital, pair, plural, span, tr, weekday, weekday_short};
 use ardor_core::usage::{seats, Plan, Window};
 use ardor_core::{rect, Rect};
 use ardor_platform::media::{Button, Cmd, Player};
-use ardor_platform::stats::{By, Gpu};
+use ardor_platform::stats::{may_end, By, Gpu};
 use ardor_platform::wins::{place, Snap, Win};
 
 const PAD: f32 = 18.0;
@@ -41,6 +41,7 @@ pub fn size(st: &State, ctx: Ctx, w: &What) -> (f32, f32) {
             (n.min(most) as f32 * 236.0 + 20.0, (n.div_ceil(most) as f32 * 176.0 + 20.0 + keys).min(max))
         }
         What::Widget(i) => match i {
+            Island::System => (396.0, (PAD * 2.0 + 30.0 + 78.0 + 12.0 + 286.0).min(max)),
             Island::Memory | Island::Cpu => (340.0, (PAD * 2.0 + 30.0 + 92.0 + 34.0 + TOP as f32 * PROGRAM).min(max)),
             Island::Gpu => (340.0, (PAD * 2.0 + 30.0 + 92.0 + CARD + st.stats.gpus.len().saturating_sub(1) as f32 * LINE + 34.0 + TOP as f32 * 38.0).min(max)),
             Island::Network => (340.0, PAD * 2.0 + 30.0 + 150.0 + 66.0),
@@ -99,6 +100,7 @@ pub fn draw(ui: &mut Ui, w: &What) {
         _ => return,
     };
     match i {
+        Island::System => system_panel(ui, a),
         Island::Memory => {
             let s = &st.stats;
             meter_title(ui, &mut a, tr("Memory"), &format!("{} / {}", bytes(s.mem_used), bytes(s.mem_total)));
@@ -174,7 +176,7 @@ pub fn draw(ui: &mut Ui, w: &What) {
                 ui.spot(r, &name, 16.0, Act::Url(format!("{}:\\", d.letter)));
             }
             a.cut_top(6.0);
-            ui.button(a.cut_top(34.0), None, tr("Free up space"), Kind::Normal, Act::Url("ms-settings:storagesense".into()));
+            ui.button(a.cut_top(34.0), None, tr("Free up space"), Kind::Normal, Act::FreeSpace);
         }
         Island::Ai => limits(ui, a),
         Island::Github => github(ui, a),
@@ -201,13 +203,88 @@ pub fn draw(ui: &mut Ui, w: &What) {
     }
 }
 
+fn system_panel(ui: &mut Ui, mut a: Rect) {
+    let (st, c) = (ui.st, ui.c);
+    let s = &st.stats;
+    let tab = st.system_tab.min(2);
+    let up = if s.uptime > 0 { tr("Up for {}").replace("{}", &span(s.uptime)) } else { String::new() };
+    meter_title(ui, &mut a, tr("System monitor"), &up);
+    a.cut_top(2.0);
+
+    let cols = a.cut_top(76.0).columns(3, 8.0);
+    a.cut_top(12.0);
+    let d = super::bar::disk(st).unwrap_or_default();
+    let mem_v = part(s.mem_used, s.mem_total);
+    let disk_v = if d.total > 0 { 1.0 - part(d.free, d.total) } else { 0.0 };
+
+    for (idx, (r, title_s, val_s, sub_s, v)) in [
+        (cols[0], tr("Processor"), percent(s.cpu), tr("CPU").to_string(), s.cpu),
+        (cols[1], tr("Memory"), percent(mem_v), format!("{} / {}", bytes(s.mem_used), bytes(s.mem_total)), mem_v),
+        (cols[2], tr("Disks"), bytes(d.free), tr("{} active").replace("{}", &percent(d.busy)), disk_v),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let active = tab as usize == idx;
+        ui.p.fill(r, 14.0, if active { c.accent.alpha(if c.dark { 0.17 } else { 0.11 }) } else { c.card });
+        ui.p.stroke(r, 14.0, if active { 1.2 } else { 0.8 }, if active { c.accent.alpha(0.55) } else { c.line });
+        let q = r.inset(11.0, 9.0);
+        let col = if v > 0.8 {
+            load_color(&c, v)
+        } else if active {
+            c.accent
+        } else {
+            c.text
+        };
+        ui.text(title_s, rect(q.x, q.y, q.w - 18.0, 14.0), 11.0, 600, if active { c.accent } else { c.dim });
+        ui.p.ring(q.right() - 8.0, q.y + 7.0, 6.5, 1.8, v, load_color(&c, v), c.track);
+        ui.text(&val_s, rect(q.x, q.y + 19.0, q.w, 22.0), 16.5, 700, col);
+        ui.text(&sub_s, rect(q.x, q.bottom() - 14.0, q.w, 13.0), 10.5, 400, c.dim);
+        ui.spot(r, title_s, 14.0, Act::SystemTab(idx as u8));
+    }
+
+    match tab {
+        0 => {
+            lately(ui, &mut a, s.cpu, &st.cpu);
+            top(ui, a, By::Cpu);
+        }
+        1 => {
+            big(ui, &mut a, mem_v, &format!("{} / {}", bytes(s.mem_used), bytes(s.mem_total)));
+            top(ui, a, By::Memory);
+        }
+        _ => {
+            let mut list = a;
+            let foot = list.cut_bottom(34.0);
+            list.cut_bottom(6.0);
+            for d in &s.disks {
+                if list.h < 68.0 {
+                    break;
+                }
+                let r = list.cut_top(68.0).inset(0.0, 3.0);
+                ui.card(r);
+                let mut q = r.inset(13.0, 10.0);
+                let name = d.name();
+                let mut t = q.cut_top(19.0);
+                ui.right(&format!("{} · {}", tr("{} active").replace("{}", &percent(d.busy)), tr("{} free").replace("{}", &bytes(d.free))), t.cut_right(190.0), 11.5, 400, c.dim);
+                ui.text(&name, t, 13.0, 600, c.text);
+                let b = rect(q.x, q.bottom() - 9.0, q.w, 6.5);
+                level(ui, b, 1.0 - part(d.free, d.total));
+                ui.spot(r, &name, 14.0, Act::Url(format!("{}:\\", d.letter)));
+            }
+            ui.button(foot, None, tr("Free up space"), Kind::Normal, Act::FreeSpace);
+        }
+    }
+}
+
 /// The apps there was no room for on the bar.
 fn more_apps(ui: &mut Ui) {
     let (st, c) = (ui.st, ui.c);
-    let tasks = st.tasks_on(ui.ctx.monitor);
+    let mut tasks = st.tasks_on(ui.ctx.monitor);
+    let first = st.app_start(ui.ctx, tasks.len()).round() as usize;
+    tasks.drain(first..first + ui.ctx.apps.min(tasks.len()));
     let icon = st.cfg.bar.icon();
     let mut a = ui.p.area();
-    for row in tasks[ui.ctx.apps.min(tasks.len())..].chunks(APPS_COLS) {
+    for row in tasks.chunks(APPS_COLS) {
         let mut line = a.cut_top(high(st));
         for t in row {
             let r = line.cut_left(slot(st));
@@ -327,28 +404,26 @@ fn top(ui: &mut Ui, mut a: Rect, by: By) {
     };
     ui.text(head, a.cut_top(28.0), 12.5, 600, c.dim);
     a.cut_top(6.0);
-    if by == By::Memory {
-        ui.out.body = Some((a.inset(-8.0, 0.0), PROGRAM * st.top.len() as f32));
-    } else {
-        programs(ui, a, by);
-    }
+    ui.out.body = Some((a.inset(-8.0, 0.0), PROGRAM * st.top.len() as f32));
 }
 
-fn programs(ui: &mut Ui, mut a: Rect, by: By) {
+fn top_body(ui: &mut Ui, by: By) {
     let (st, c) = (ui.st, ui.c);
-    for p in st.top.iter().take((a.h / PROGRAM) as usize) {
-        let mut r = a.cut_top(PROGRAM);
+    let mut a = ui.p.area();
+    for p in &st.top {
+        let all = a.cut_top(PROGRAM);
+        let mut r = rect(all.x + 8.0, all.y, (all.w - 16.0).max(0.0), all.h);
         let name = st.app_name(&p.exe);
-        let act = super::menu::program(p);
-        let all = rect(a.x - 8.0, r.y, a.w + 16.0, r.h);
         let says = match by {
             By::Memory => bytes(p.memory),
             By::Cpu => share(p.cpu),
             By::Gpu => share(p.gpu),
         };
-        if let Some(act) = act {
+        if let Some(act) = super::menu::program(p) {
             let s = ui.spot(all, &name, 11.0, act.clone());
-            (s.alt, s.detail) = (act, says.clone());
+            // The right click asks to end it, with the question first; where that may not be, the same menu as the left click.
+            s.alt = if may_end(p) { Act::Open(What::Menu(Menu::End(p.clone()))) } else { act };
+            s.detail = says.clone();
         }
         // Keep the menu and keyboard target, but request icons only where they are visible.
         if !ui.p.sees(all) {
@@ -847,7 +922,7 @@ fn snap_preview(ui: &mut Ui, s: &Snap, h: isize, r: Rect) {
     for (w, at) in &s.windows {
         let at = rect(x + (at.x - s.work.x) * k, y + (at.y - s.work.y) * k, at.w * k, at.h * k).inset(1.5, 1.5);
         // The window manager keeps the last picture of a minimised one, which covers its icon. One that was never open has none.
-        if let Some(id) = st.owner.get(w).filter(|_| st.wins.iter().any(|x| x.hwnd == *w && x.minimized)) {
+        if let Some(id) = st.owner.get(w).filter(|_| st.wins.iter().any(|x| x.hwnd == *w && x.minimized) || st.away.contains(w)) {
             ui.p.fill(at, 6.0, ui.c.text.alpha(0.06));
             let side = (at.w.min(at.h) - 8.0).clamp(0.0, 32.0);
             ui.picture(&IconRef::App(id.clone()), at.center(side, side));
@@ -882,7 +957,9 @@ fn preview(ui: &mut Ui, w: &Win, r: Rect, closes: bool, player: Option<&Player>)
                 return;
             }
         }
-        // The window manager keeps the last picture of it, which covers this. One that was never open has none.
+    }
+    // Minimized or off-desktop windows have no live thumbnail, so their icon stands in.
+    if w.minimized || ui.st.away.contains(&w.hwnd) {
         if let Some(id) = ui.st.owner.get(&w.hwnd) {
             ui.picture(&IconRef::App(id.clone()), shot.center(40.0, 40.0));
         }
@@ -893,8 +970,19 @@ fn preview(ui: &mut Ui, w: &Win, r: Rect, closes: bool, player: Option<&Player>)
 pub fn body(ui: &mut Ui, w: &What) {
     let st = ui.st;
     let mut a = ui.p.area();
-    if *w == What::Widget(Island::Memory) {
-        return programs(ui, a.inset(8.0, 0.0), By::Memory);
+    match w {
+        What::Widget(Island::Memory) => return top_body(ui, By::Memory),
+        What::Widget(Island::Cpu) => return top_body(ui, By::Cpu),
+        What::Widget(Island::Gpu) => return top_body(ui, By::Gpu),
+        What::Widget(Island::System) => {
+            match st.system_tab {
+                0 => top_body(ui, By::Cpu),
+                1 => top_body(ui, By::Memory),
+                _ => {}
+            }
+            return;
+        }
+        _ => {}
     }
     if *w == What::Widget(Island::Ai) {
         if st.cfg.ai.grouped {
@@ -1128,6 +1216,10 @@ mod tests {
             can_next: true,
             can_prev: true,
             can_seek: false,
+            repeat: ardor_platform::media::Repeat::Off,
+            can_repeat: false,
+            shuffle: false,
+            can_shuffle: false,
             sources: 1,
             source: None,
         });
@@ -1141,5 +1233,40 @@ mod tests {
         st.track.as_mut().unwrap().title = " ".into();
         st.away.clear();
         assert_eq!(shown(&st), [1, 2], "nobody knows which one it is");
+    }
+
+    #[test]
+    fn system_memory_scrolls_right_clicks_to_end_and_disk_opens_cleaner() {
+        let easel = Easel::new();
+        let mut st = example();
+        st.top = (1..=10)
+            .map(|i| ardor_platform::stats::Process {
+                exe: format!(r"C:\Apps\Worker{i}.exe"),
+                memory: i as u64 * (128 << 20),
+                cpu: 0.05,
+                gpu: 0.0,
+                all: vec![ardor_core::stats::Instance { pid: i + 100, started: 1 }],
+                window: true,
+            })
+            .collect();
+        let ctx = Ctx { apps: 10, monitor: 1, w: 1920.0, h: 1080.0 };
+
+        st.system_tab = 1;
+        let mem_what = What::Widget(Island::System);
+        let mem_size = size(&st, ctx, &mem_what);
+        let mem_out = easel.draw(&st, ctx, mem_size, |ui| draw(ui, &mem_what));
+        let (body_r, total_h) = mem_out.body.expect("memory process list should be scrollable");
+        assert_eq!(total_h, 10.0 * 38.0);
+        assert!(total_h > body_r.h);
+        let body_out = easel.draw(&st, ctx, (body_r.w, total_h), |ui| body(ui, &mem_what));
+        assert_eq!(body_out.spots.len(), 10);
+        assert!(matches!(body_out.spots[0].alt, Act::Open(What::Menu(Menu::End(_)))));
+
+        st.system_tab = 2;
+        let sys_disk = easel.draw(&st, ctx, size(&st, ctx, &mem_what), |ui| draw(ui, &mem_what));
+        assert!(sys_disk.spots.iter().any(|s| matches!(s.act, Act::FreeSpace)));
+        let disk_what = What::Widget(Island::Disk);
+        let disk_out = easel.draw(&st, ctx, size(&st, ctx, &disk_what), |ui| draw(ui, &disk_what));
+        assert!(disk_out.spots.iter().any(|s| matches!(s.act, Act::FreeSpace)));
     }
 }

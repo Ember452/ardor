@@ -95,7 +95,7 @@ fn items(st: &State, ctx: Ctx, m: &Menu) -> Vec<Option<Item>> {
                 if !group.title.is_empty() {
                     v.push(i(QUESTION, &group.title, Act::None));
                 }
-                let act = |j: &jumps::Jump| if j.exe.is_empty() { Act::Document(id.clone(), j.args.clone()) } else { Act::Jump(j.exe.clone(), j.args.clone()) };
+                let act = |j: &jumps::Jump| if j.exe.is_empty() { Act::Document(id.clone(), j.args.clone()) } else { Act::Jump(j.exe.clone(), j.args.clone(), false) };
                 v.extend(group.jumps.iter().map(|j| i(glyph, &j.label, act(j))));
                 v.push(None);
             }
@@ -178,6 +178,11 @@ fn items(st: &State, ctx: Ctx, m: &Menu) -> Vec<Option<Item>> {
             let mut v = vec![i(g::WINDOW, tr("Open"), Act::Launch(id.clone()))];
             v.extend(run.into_iter().map(|(glyph, label, act)| i(glyph, label, act)));
             v.push(None);
+            v.push(if st.cfg.bar.quick_launch.contains(id) {
+                i(g::CLOSE, tr("Remove from Quick Launch"), Act::QuickLaunch(id.clone(), false))
+            } else {
+                i(g::ADD, tr("Add to Quick Launch"), Act::QuickLaunch(id.clone(), true))
+            });
             let start = st.start_pins();
             if let Some(f) = st.start_folder().filter(|f| f.apps.contains(id)) {
                 v.push(i(g::BACK, tr("Move out of folder"), Act::MoveOut(f.id, id.clone())));
@@ -312,6 +317,13 @@ fn items(st: &State, ctx: Ctx, m: &Menu) -> Vec<Option<Item>> {
             let used = Some(now).filter(|n| !n.is_empty()).map(|n| line(n, n));
             let others = st.fonts.iter().filter(|f| !f.eq_ignore_ascii_case(now)).map(|f| line(f, f));
             [line("", tr("Like Windows"))].into_iter().chain(used).chain([None]).chain(others).collect()
+        }
+        Menu::Zones => {
+            let line = |z: &ardor_platform::zones::Zone| {
+                let id = z.id.clone();
+                i(NONE, &z.name, Act::Set(std::rc::Rc::new(move |c: &mut Config| c.status.zones.push(id.clone()))))
+            };
+            st.zones.iter().filter(|z| !st.cfg.status.zones.contains(&z.id)).map(line).collect()
         }
         Menu::Engine => {
             let now = st.cfg.search.engine;
@@ -491,6 +503,7 @@ fn items(st: &State, ctx: Ctx, m: &Menu) -> Vec<Option<Item>> {
                     if st.reads == Some(true) {
                         v.push(i(g::TEXT, tr("Copy the text in it"), Act::Words(p.clone())));
                     }
+                    v.push(i(g::QR, tr("Read the QR code"), Act::ReadCode(p.clone())));
                 }
                 _ => {}
             }
@@ -523,7 +536,7 @@ fn letters(ui: &mut Ui) {
 /// So much of a list without end is seen at once. The half row says that there is more.
 const SEEN: f32 = 10.5 * ROW;
 fn scrolls(m: &Menu) -> bool {
-    *m == Menu::Fonts
+    matches!(m, Menu::Fonts | Menu::Zones)
 }
 /// The languages are read down one column after the other, so that all of them are seen at once.
 fn columns(m: &Menu) -> usize {
@@ -561,7 +574,7 @@ pub fn size(st: &State, sh: &Shared, ctx: Ctx, m: &Menu) -> (f32, f32) {
         _ => sh.measure(&i.label, 13.0, 400, None).0,
     });
     let cols = columns(m);
-    let w = w.fold(if cols > 1 { 0.0 } else { 120.0 }, f32::max).min(if matches!(m, Menu::App(_)) { 400.0 } else { 320.0 });
+    let w = w.fold(if cols > 1 { 0.0 } else { 120.0 }, f32::max).min(if matches!(m, Menu::App(_) | Menu::Zones) { 400.0 } else { 320.0 });
     let first = &v[..v.len().div_ceil(cols)];
     let h = if scrolls(m) { height(&v, ROW).min(SEEN) } else { height(first, row_height(ctx, first)) };
     let key = if v.iter().flatten().any(|i| i.key.is_some()) { KEY } else { 0.0 };
@@ -623,6 +636,33 @@ fn rows(ui: &mut Ui, mut a: Rect, items: Vec<Option<Item>>, row: f32) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn only_zones_without_a_clock_are_offered() {
+        let mut st = crate::ui::tests::state();
+        st.zones = ["A", "B", "C"].map(|z| ardor_platform::zones::Zone { id: z.into(), name: z.to_lowercase() }).into();
+        st.cfg.status.zones = vec!["B".into(), "Gone".into()];
+        let list: Vec<_> = items(&st, crate::ui::tests::screen(1080.0), &Menu::Zones).into_iter().flatten().map(|i| i.label).collect();
+        assert_eq!(list, ["a", "c"]);
+    }
+    #[test]
+    fn start_app_menu_offers_one_quick_launch_action_without_changing_pins() {
+        let mut st = crate::ui::tests::state();
+        st.taskbar_pins.push("Mail".into());
+        let actions = |st: &State| {
+            items(st, crate::ui::tests::screen(1080.0), &Menu::StartApp("Mail".into()))
+                .into_iter()
+                .flatten()
+                .filter_map(|item| match item.act {
+                    Act::QuickLaunch(id, add) if id == "Mail" => Some(add),
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(actions(&st), [true]);
+        st.cfg.bar.quick_launch.insert("Mail", 0).unwrap();
+        assert_eq!(actions(&st), [false]);
+        assert!(st.start_pins().contains("Mail"));
+    }
     #[test]
     fn system_menu_targets_start_and_only_offers_reset_for_a_custom_icon() {
         use ardor_core::config::StartButton;

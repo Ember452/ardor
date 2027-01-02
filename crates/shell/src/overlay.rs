@@ -3,7 +3,7 @@ use crate::clips::Flight;
 use crate::layout;
 use crate::state::*;
 use crate::surface::{px, Cx, Place, Surface};
-use crate::ui::{Ctx, Spot};
+use crate::ui::{Ctx, Out, Spot};
 use crate::views;
 use crate::win;
 use ardor_compose::painter::Shared;
@@ -14,7 +14,7 @@ use ardor_core::color::Color;
 use ardor_core::config::{Backing, ClipsAt, Corner, Edge, Island, StartAt, SwitcherAt, TrayDrop};
 use ardor_core::layout::Seat;
 use ardor_core::{rect, Rect};
-use ardor_motion::Motion;
+use ardor_motion::{Motion, Spring};
 use ardor_platform::taskbar::{strip_rect, Strip};
 use ardor_platform::util::Monitor;
 use ardor_platform::wins::Landing;
@@ -61,18 +61,18 @@ pub struct Cargo {
 
 /// Which island a panel grows out of, if it does.
 pub fn grows_from(st: &State, monitor: isize, w: &What) -> Option<Island> {
-    panel_owner(w).filter(|_| !floats(st, monitor, w))
+    panel_owner(st, w).filter(|_| !floats(st, monitor, w))
 }
 /// Whether a panel that could grow out of an island opens beside the bar instead. Start and Win+V can do so on their own.
 pub fn floats(st: &State, monitor: isize, w: &What) -> bool {
-    panel_owner(w).is_some() && (st.floats_on(monitor) || *w == What::Start && st.cfg.search.start_at != StartAt::Pill || *w == What::Clips && st.cfg.general.clips_at == ClipsAt::Cursor)
+    panel_owner(st, w).is_some() && (st.floats_on(monitor) || *w == What::Start && st.cfg.search.start_at != StartAt::Pill || *w == What::Clips && st.cfg.general.clips_at == ClipsAt::Cursor)
 }
 
 /// Where a floating panel folds back to. Start uses its button, never the whole Apps island.
 fn fold_owner(st: &State, w: &What, edge: Edge, side: Side) -> Option<Island> {
     let island = match w {
         What::Start => (st.cfg.search.start_at == StartAt::Button).then_some(Island::Apps)?,
-        _ => panel_owner(w).filter(|_| edge.upright())?,
+        _ => panel_owner(st, w).filter(|_| edge.upright())?,
     };
     side.shows(island).then_some(island)
 }
@@ -83,8 +83,9 @@ fn start_shape(spots: &[Spot], apps: Rect, scale: f32) -> Option<Shape> {
 }
 
 /// The island that normally expands, even when the panel is set to float.
-pub fn panel_owner(w: &What) -> Option<Island> {
+pub fn panel_owner(st: &State, w: &What) -> Option<Island> {
     match w {
+        What::Quick(_) if st.cfg.quick.at_pill => Some(Island::Pill),
         What::Home | What::Player | What::Start | What::Code | What::Clips | What::Shot | What::Update => Some(Island::Pill),
         What::Quick(_) => Some(Island::Status),
         _ => layout::widget_owner(w),
@@ -139,6 +140,17 @@ pub fn place_of(st: &State, sh: &Shared, ctx: Ctx, p: &Panel, apps: Option<Rect>
         w if floats(st, ctx.monitor, w) => layout::popover(st, ctx, p.from, s),
         _ => layout::above(st, ctx, p.from, s, 10.0),
     }
+}
+
+/// The middle of the icon whose button is closest to a point along the bar.
+fn pointed_at(out: &Out, edge: Edge, x: f32) -> f32 {
+    let far = |r: Rect| {
+        let (from, len) = (edge.turn((r.x, r.y)).0, edge.turn((r.w, r.h)).0);
+        (from - x).max(x - from - len)
+    };
+    let Some(s) = out.spots.iter().min_by(|a, b| far(a.r).total_cmp(&far(b.r))) else { return x };
+    let icon = out.sprites.iter().find(|i| Some(&i.key) == s.pic.as_ref());
+    edge.turn(icon.map_or(s.r, |i| i.r).center_point()).0
 }
 
 /// Start can open in the middle of the screen too.
@@ -419,7 +431,11 @@ impl Overlay {
     /// Where the icon of an app rests, in pixels of the desktop.
     pub fn icon(&self, id: &str) -> Option<[i16; 4]> {
         let bar = self.surface(Slot::Bar(Island::Apps)).filter(|_| self.side.shows(Island::Apps))?;
-        let r = bar.page.out.sprites.iter().find(|s| s.key == id)?.r.offset(bar.rect.x, bar.rect.y);
+        let r = bar.page.out.sprites.iter().find(|s| s.key == id)?.r;
+        if bar.page.out.app_strip.is_some_and(|(clip, _)| !clip.contains(r.cx(), r.cy())) {
+            return None;
+        }
+        let r = r.offset(bar.rect.x, bar.rect.y);
         pixels(r, self.scale, (self.m.x, self.m.y))
     }
     /// How strong the shadows are, and how round.
@@ -651,9 +667,9 @@ impl Overlay {
         let edge = self.edge;
         let mut places = if self.has_bar { arrange(st, &sh, &mut self.ctx, panel.as_ref(), grown) } else { vec![] };
         // Adding a pin changes the width of the whole bar. Keep the switches under the pointer.
-        if let Some(what @ What::Quick(Quick::Tray | Quick::Main)) = panel.as_ref().map(|p| &p.what) {
-            if let Some(x) = self.surface(Slot::Bar(Island::Status)).filter(|s| s.what == *what).map(|s| s.rect.x) {
-                layout::hold(st, self.ctx, &mut places, Island::Status, x);
+        if let Some((what @ What::Quick(Quick::Tray | Quick::Main), i)) = panel.as_ref().and_then(|p| Some((&p.what, panel_owner(st, &p.what)?))) {
+            if let Some(x) = self.surface(Slot::Bar(i)).filter(|s| s.what == *what).map(|s| s.rect.x) {
+                layout::hold(st, self.ctx, &mut places, i, x);
             }
         }
         if self.alone {
@@ -731,7 +747,7 @@ impl Overlay {
                     shut |= !matches!(s.what, What::Island(_)) && matches!(what, What::Island(_));
                     // Growing swings a little, going back does not.
                     let spring = match panel {
-                        _ if held || unseen => None,
+                        _ if held || unseen || what == What::Island(Island::Apps) && st.saving() => None,
                         // A growing pill is given each width in turn. A spring would lag behind what is painted on it.
                         _ if *i == Island::Pill && st.pill_moving() => None,
                         None if r.w <= s.rect.w && r.h <= s.rect.h => motion.retreat(),
@@ -1207,6 +1223,11 @@ impl Overlay {
         }
         out
     }
+    /// Whether that place is in Start or in a folder of it, or no further than that from them.
+    pub fn in_start(&self, x: f32, y: f32, beside: f32) -> bool {
+        let near = |s: &Surface| matches!(s.what, What::Start | What::StartFolder(_)) && s.rect.inset(-beside, -beside).contains(x, y);
+        [&self.pop, &self.sheet].into_iter().flatten().any(near) || self.bar.iter().any(|b| near(&b.1))
+    }
     pub fn surface(&self, s: Slot) -> Option<&Surface> {
         match s {
             Slot::Menu => self.menu.as_ref(),
@@ -1263,7 +1284,7 @@ impl Overlay {
         if !all.inset(-12.0, -12.0).contains(x, y) {
             return if pinned { TrayDrop::Out } else { TrayDrop::Keep };
         }
-        let others: Vec<&String> = st.cfg.bar.tray_pins.iter().filter(|k| *k != key && st.tray.iter().any(|t| t.available() && t.pin_key == **k)).collect();
+        let others: Vec<&String> = st.cfg.bar.tray_pins.iter().filter(|k| *k != key && st.tray.iter().any(|t| t.available() && t.matches_pin(k))).collect();
         // Without pins there is no place of their own yet, so the whole bar takes it.
         if others.is_empty() {
             return if pinned { TrayDrop::Keep } else { TrayDrop::Pin(None) };
@@ -1305,9 +1326,10 @@ impl Overlay {
                 let r = self.edge.place((f.rect.w, f.rect.h), Seat { at, off: inside, ..Default::default() });
                 Some((r.x, r.y))
             };
-            let (lx, ly) = f.local(x, y).or_else(below)?;
-            let close = || matches!(f.what, What::Island(_)).then(|| f.page.close_to(lx, ly)).flatten();
-            Some((s, f.page.hit(lx, ly).or_else(close)))
+            let close = |lx: f32, ly: f32| matches!(f.what, What::Island(_)).then(|| f.page.close_to(lx, ly)).flatten();
+            let direct = |lx: f32, ly: f32| f.page.hit(lx, ly).or_else(|| close(lx, ly));
+            let fixed = |lx: f32, ly: f32| f.page.hit(lx, ly).filter(|p| f.page.spot(*p).is_some_and(|s| s.drag.is_none() && s.take.is_none()));
+            ardor_core::layout::bar_hit(f.local(x, y), below, direct, fixed).map(|place| (s, place))
         })
     }
     pub fn spot(&self, s: Slot, p: Place) -> Option<(&Spot, Rect)> {
@@ -1335,15 +1357,18 @@ impl Overlay {
     }
 
     /// The pointer is over the apps, there on the screen in units of the interface, or no longer.
-    pub fn magnify(&self, at: Option<(f32, f32)>, motion: Motion) {
+    pub fn magnify(&self, st: &State, at: Option<(f32, f32)>, motion: Motion) {
         if let Some(at) = at {
-            self.lens_to(at);
+            self.lens_to(st, at, None);
         }
         let _ = self.lens.strength(at.is_some() as u8 as f32, motion.popover());
     }
-    pub fn lens_to(&self, (x, y): (f32, f32)) {
-        let r = self.island(Island::Apps).unwrap_or_default();
-        let _ = self.lens.follow(self.edge.turn((x - r.x, y - r.y)).0 * self.scale);
+    /// Where only one icon grows, the growth goes on a spring from one to the next: the pointer may cross from icon to icon in
+    /// a single step.
+    pub fn lens_to(&self, st: &State, (x, y): (f32, f32), on: Option<Spring>) {
+        let Some(s) = self.surface(Slot::Bar(Island::Apps)) else { return };
+        let x = self.edge.turn((x - s.rect.x, y - s.rect.y)).0;
+        let _ = if st.cfg.bar.neighbours { self.lens.follow(x * self.scale) } else { self.lens.send(pointed_at(&s.page.out, self.edge, x) * self.scale, on) };
     }
 
     pub fn levels(&self, v: &[f32; 5], time: Duration) {
@@ -1825,6 +1850,24 @@ mod tests {
         assert_eq!(plan_thumbs(&[], false, Some(t0 + delay), &a, t0, delay), ThumbPlan::Clear);
     }
     #[test]
+    fn a_single_icon_grows_for_the_whole_of_its_button() {
+        use crate::ui::{tests, Drawn, Sprite};
+        let out = tests::Easel::new().draw(&tests::state(), tests::screen(1080.0), (300.0, 40.0), |ui| {
+            // Start, an app with its title, and a button without an icon that could grow.
+            for (key, at, wide) in [("start", 5.0, 42.0), ("app", 47.0, 142.0), ("", 189.0, 42.0)] {
+                ui.spot(rect(at + 2.0, 3.0, wide - 4.0, 34.0), key, 11.0, Act::None).pic = (!key.is_empty()).then(|| key.into());
+                if !key.is_empty() {
+                    ui.out.sprites.push(Sprite { key: key.into(), r: rect(at + 8.0, 7.0, 26.0, 26.0), draw: Drawn::Mark, badge: None, magnify: true });
+                }
+            }
+        });
+        // At both ends, in the gaps, on the icon and far out on its title.
+        for (x, to) in [(0.0, 26.0), (26.0, 26.0), (46.0, 26.0), (48.0, 68.0), (68.0, 68.0), (180.0, 68.0), (192.0, 210.0), (400.0, 210.0)] {
+            assert_eq!(pointed_at(&out, Edge::Bottom, x), to, "{x}");
+        }
+        assert_eq!(pointed_at(&Out::default(), Edge::Left, 7.0), 7.0);
+    }
+    #[test]
     fn floating_panels_leave_their_islands_in_place() {
         let look = ardor_platform::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, language: "en", accent: None };
         let mut st = State::new(Default::default(), look);
@@ -1839,6 +1882,11 @@ mod tests {
             for i in [Island::Memory, Island::Cpu, Island::Gpu, Island::Disk, Island::Network, Island::Ai, Island::Github, Island::ScreenTime, Island::Wallpaper, Island::Notifications] {
                 assert_eq!(grows_from(&st, 0, &What::Widget(i)), (!floating).then_some(i), "{i:?}");
             }
+            st.cfg.quick.at_pill = true;
+            assert_eq!(panel_owner(&st, &What::Quick(Quick::Sound)), Some(Island::Pill), "also where it floats");
+            assert_eq!(grows_from(&st, 0, &What::Quick(Quick::Sound)), (!floating).then_some(Island::Pill));
+            assert_eq!(grows_from(&st, 0, &What::Weather), (!floating).then_some(Island::Status), "the others do not care");
+            st.cfg.quick.at_pill = false;
             assert_eq!(grows_from(&st, 0, &What::Widget(Island::Apps)), None);
             assert_eq!(grows_from(&st, 0, &What::Windows("app".into())), None);
         }

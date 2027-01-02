@@ -24,6 +24,10 @@ impl Pixels {
     pub fn rgba(&self) -> Vec<u8> {
         self.bgra.as_chunks::<4>().0.iter().flat_map(|p| [p[2], p[1], p[0], p[3]]).collect()
     }
+    /// How light each pixel is, on white where one can see through it.
+    pub fn light(&self) -> Vec<u8> {
+        self.bgra.as_chunks::<4>().0.iter().map(|p| ((p[0] as u32 * 29 + p[1] as u32 * 150 + p[2] as u32 * 77) / 256 + 255 - p[3] as u32).min(255) as u8).collect()
+    }
     /// Shrink by averaging; used for colour extraction and blurring.
     pub fn shrink(&self, w: u32, h: u32) -> Pixels {
         if self.w == 0 || self.h == 0 || self.bgra.len() < (self.w as usize) * (self.h as usize) * 4 {

@@ -9,6 +9,7 @@ use ardor_core::feeds::{self, Town, Weather};
 use ardor_core::i18n::tr;
 use ardor_core::ics::{self, Event};
 use ardor_core::lyrics::{self, Song};
+use ardor_core::qr;
 use ardor_core::removal::Remove;
 use ardor_core::stash::{is_shot, picture_sum, read_text, Picture, StashKind};
 use ardor_core::usage::{self, Plan};
@@ -91,6 +92,8 @@ pub enum Msg {
     Reads(bool),
     /// The words in a picture, or what went wrong.
     Words(Result<String, String>),
+    /// What a QR code in a picture says, if there is one, or what went wrong.
+    CodeRead(Result<Option<String>, String>),
     /// The pointer moves with something dragged out of the stash.
     Dragged,
     /// It has been let go; `true` when somebody took it.
@@ -331,6 +334,17 @@ pub fn words(link: &Link, path: String) {
     let link = link.clone();
     thread("words", move || link.send(Msg::Words(os::ocr::read(&path).map(|l| read_text(&l)).map_err(|e| e.message()))));
 }
+/// Look for a QR code in a picture. Like the words, it never leaves the computer.
+pub fn read_code(link: &Link, path: String) {
+    /// Longer pictures are made smaller: wider than a 4K screen. A code is still plain to see, and the work stays
+    /// small.
+    const LONGEST: u32 = 4096;
+    let link = link.clone();
+    thread("code", move || {
+        let picture = os::vault::read(&path).map_err(|e| e.to_string()).and_then(|b| os::image::decode(&b, LONGEST).map_err(|e| e.message()));
+        link.send(Msg::CodeRead(picture.map(|p| qr::read(p.w as usize, p.h as usize, &p.light()))));
+    });
+}
 
 /// Measures the computer when asked. `None`: nobody looks any more.
 pub fn stats(link: &Link) -> Sender<Option<os::stats::Ask>> {
@@ -515,27 +529,16 @@ pub fn weather(link: &Link, t: &Town, air: bool) {
         link.send(Msg::Weather(turn, w))
     });
 }
-pub fn songs(link: &Link, key: String, urls: Vec<String>, duration: f64, prefer_latin: bool) {
+pub fn songs(link: &Link, key: String, title: String, artist: String, duration: f64) {
     let link = link.clone();
+    let language = ardor_core::i18n::language_code();
     thread("lyrics", move || {
-        let mut all = Vec::new();
-        let mut failed = false;
-        for url in urls {
-            match os::web::get(&url) {
-                Ok(j) => {
-                    all.extend(lyrics::songs(&j));
-                    if lyrics::pick(&all, duration, prefer_latin).is_some() {
-                        break;
-                    }
-                }
-                Err(e) if os::web::missing(&e) => {}
-                Err(_) => {
-                    failed = true;
-                    break;
-                }
-            }
-        }
-        let found = (!failed).then_some(all);
+        let fetch = |url: &str| match os::web::get(url) {
+            Ok(j) => Some(lyrics::songs(&j)),
+            Err(e) if os::web::missing(&e) => Some(vec![]),
+            Err(_) => None,
+        };
+        let found = lyrics::search(&title, &artist, duration, language, fetch, os::util::chinese);
         link.send(Msg::Songs(key, found))
     });
 }

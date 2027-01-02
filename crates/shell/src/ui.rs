@@ -253,6 +253,9 @@ impl PartialEq for Drawn {
 #[derive(Default, Clone)]
 pub struct Out {
     pub spots: Vec<Spot>,
+    /// While the app strip overflows, the area its icons clip to and how many apps there are, without Start,
+    /// "More apps" and the recycle bin.
+    pub app_strip: Option<(Rect, usize)>,
     /// Full cells, including the spaces between shortcuts and the end of the last row.
     pub pin_cells: Vec<Rect>,
     /// Where the scrolled part goes and how tall it is.
@@ -286,6 +289,9 @@ impl Out {
         self.edits.iter_mut().for_each(|e| flip(&mut e.1));
         self.pin_cells.iter_mut().chain(&mut self.leaves).chain(&mut self.caret).chain(&mut self.centre).for_each(flip);
         self.body.iter_mut().chain(&mut self.day).chain(&mut self.ring).for_each(|b| flip(&mut b.0));
+        if let Some((r, _)) = &mut self.app_strip {
+            flip(r);
+        }
         self.wave.iter_mut().for_each(|w| flip(&mut w.0));
         self.marquee.iter_mut().chain(&mut self.verse).for_each(|t| flip(&mut t.0));
     }

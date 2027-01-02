@@ -1,8 +1,9 @@
 //! Things the user keeps: to-dos, own events, screen time. Plain JSON files, written atomically.
 use crate::date::Date;
+use crate::search::plain;
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
 use serde_json::Value;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
@@ -240,6 +241,11 @@ pub struct KeptTimer {
     pub at: i64,
     pub paused: bool,
     pub focus: bool,
+    /// The break after focus.
+    pub rest: bool,
+    /// Those that run next to it. Versions that know only one timer go on with this one.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub more: Vec<KeptTimer>,
 }
 impl KeptTimer {
     /// Milliseconds left now, if it still runs, or passed for one that counts up.
@@ -322,6 +328,49 @@ impl ScreenTime {
         v.truncate(n);
         v
     }
+    /// The last two weeks together.
+    pub fn used(&self, today: Date) -> Used {
+        let mut apps: HashMap<&str, i64> = HashMap::new();
+        for (id, secs) in self.days.range(today.add(-13).key()..).flat_map(|d| d.1) {
+            *apps.entry(id).or_default() += secs;
+        }
+        let mut out = HashMap::new();
+        for (id, secs) in apps {
+            for n in names(id) {
+                *out.entry(n).or_default() += secs;
+            }
+        }
+        Used(out)
+    }
+}
+
+/// What an app may be called in a list of apps. A program that is in none goes by its path, and there the names of its file and
+/// its folders count too: a launcher starts its games from there, and nothing else tells which app they are.
+fn names(id: &str) -> Vec<String> {
+    let mut v = vec![id.to_string()];
+    if id.contains(":\\") {
+        let path = plain(id);
+        // Games are below the folder of Steam, but they are not Steam.
+        let own = path.rsplit("\\steamapps\\").next().unwrap_or_default();
+        v.extend(own.split('\\').map(|n| n.trim_end_matches(".exe").to_string()).filter(|n| !n.is_empty()));
+        v.sort();
+        v.dedup();
+    }
+    v
+}
+
+/// Seconds in front, by the names of the apps.
+pub struct Used(HashMap<String, i64>);
+
+impl Used {
+    /// How much higher an app belongs in the results of the search. It decides among names that match equally well, and is less
+    /// than even half of what `Habits` give. Twice the time is one step up, or else one evening with a game would count for more
+    /// than a tool that is needed every day. `place` is the folder of the app, if it is known.
+    pub fn lift(&self, id: &str, name: &str, place: &str) -> i32 {
+        let folder = place.rsplit('\\').next().unwrap_or_default();
+        let secs = [id, &plain(name), &plain(folder)].into_iter().filter_map(|n| self.0.get(n)).max().copied().unwrap_or(0);
+        ((secs as f32 / 60.0 + 1.0).log2() * 5.0).min(55.0) as i32
+    }
 }
 
 /// What Claude Code told, by account; the usual one has no name and comes first.
@@ -401,11 +450,15 @@ mod tests {
     }
     #[test]
     fn a_timer_goes_on() {
-        let t = KeptTimer { total: 600, left: 90_000, at: 1000, paused: false, focus: true };
+        let t = KeptTimer { total: 600, left: 90_000, at: 1000, paused: false, focus: true, ..Default::default() };
         assert_eq!((t.now(1002), t.now(990), t.now(1090)), (Some(88_000), Some(90_000), None));
-        assert_eq!(KeptTimer { paused: true, ..t }.now(5000), Some(90_000));
+        assert_eq!(KeptTimer { paused: true, ..t.clone() }.now(5000), Some(90_000));
         assert_eq!(KeptTimer::default().now(0), None);
-        assert_eq!(KeptTimer { total: 0, ..t }.now(1002), Some(92_000), "a stopwatch has gone on");
+        assert_eq!(KeptTimer { total: 0, ..t.clone() }.now(1002), Some(92_000), "a stopwatch has gone on");
+        let several = KeptTimer { more: vec![KeptTimer { total: 60, ..t.clone() }], ..t.clone() };
+        assert_eq!(serde_json::from_str::<KeptTimer>(&serde_json::to_string(&several).unwrap()).unwrap(), several);
+        let old = serde_json::from_str::<KeptTimer>(r#"{"total":600,"left":90000,"at":1000,"paused":false,"focus":true}"#).unwrap();
+        assert!(old == t && !serde_json::to_string(&t).unwrap().contains("more"), "as before for a single one");
     }
     #[test]
     fn forgets_only_what_is_not_the_users() {
@@ -617,5 +670,33 @@ mod tests {
         s.add(d.add(-6), "Notepad", 60);
         s.add(d.add(-7), "Paint", 999);
         assert_eq!(s.most_used(d), ["Notepad", "Edge"]);
+    }
+    #[test]
+    fn what_is_used_more_goes_higher() {
+        let mut s = ScreenTime::default();
+        let d = Date::new(2026, 12, 24);
+        let lift = |s: &ScreenTime, id: &str| s.used(d).lift(id, "", "");
+        s.add(d.add(-14), "Edge", 9999);
+        assert_eq!(lift(&s, "Edge"), 0, "long ago");
+        s.add(d.add(-13), "Edge", 1800);
+        s.add(d, "Edge", 1800);
+        s.add(d, "Notepad", 60);
+        s.add(d, "Game", 14 * 86400);
+        assert_eq!(["Paint", "Notepad", "Edge", "Game"].map(|id| lift(&s, id)), [0, 5, 29, 55]);
+        let mut chosen = crate::habits::Habits::default();
+        chosen.learn("paint", "Paint", 1);
+        assert!(lift(&s, "Game") < chosen.lifts("pa")["Paint"]);
+    }
+    #[test]
+    fn a_game_is_known_by_its_file_or_its_folder() {
+        let mut s = ScreenTime::default();
+        let d = Date::new(2026, 12, 24);
+        s.add(d, r"D:\Games\Zombie Racers\Game\Zombie Racers.exe", 1800);
+        s.add(d, r"D:\Games\Zombie Racers\Launcher.exe", 1800);
+        s.add(d, r"C:\Program Files (x86)\Steam\steamapps\common\dota 2 beta\game\bin\win64\dota2.EXE", 3600);
+        let used = s.used(d);
+        assert_eq!(used.lift("racers", "Zombie Racers", ""), 29, "both of its programs");
+        assert_eq!(used.lift("steam://rungameid/570", "Dota 2", r"C:\Program Files (x86)\Steam\steamapps\common\dota 2 beta"), 29);
+        assert_eq!((used.lift("steam", "Steam", ""), used.lift("other", "Dota", r"D:\Dota")), (0, 0), "its games are not Steam");
     }
 }

@@ -74,8 +74,9 @@ pub enum Ev {
     Plugged,
     /// Woke up from sleep.
     Resumed,
-    /// The screen went on or off, or the session was locked or unlocked.
+    /// The screen went on or off. It can light up while the session is still locked.
     Visible(bool),
+    Locked(bool),
     Power,
     /// Another power plan is in use.
     Plan,
@@ -111,13 +112,16 @@ pub struct Wheel {
     pub delta: i32,
     /// Not in whole notches.
     pub fine: bool,
+    pub horizontal: bool,
 }
 impl Wheel {
-    fn new(delta: i32) -> Self {
+    fn new(delta: i32, horizontal: bool) -> Self {
         // Some touchpads pass for a mouse, but those do not keep to whole notches.
         let mut from = INPUT_MESSAGE_SOURCE::default();
         let touchpad = unsafe { GetCurrentInputMessageSource(&mut from).is_ok() } && from.deviceType == IMDT_TOUCHPAD;
-        Self { delta, fine: touchpad || delta % WHEEL_DELTA as i32 != 0 }
+        // Windows counts a sideways wheel to the right as positive and a vertical one downwards as negative. Both are
+        // negative here when they move towards what comes later.
+        Self { delta: if horizontal { -delta } else { delta }, fine: touchpad || delta % WHEEL_DELTA as i32 != 0, horizontal }
     }
     /// How far to scroll a list `h` high. `lines` for each notch, as set in Windows; there `u32::MAX` means a whole page.
     pub fn distance(self, lines: u32, h: f32) -> f32 {
@@ -190,8 +194,9 @@ fn queue(q: &mut VecDeque<Ev>, e: Ev) {
             q.pop_back();
         }
         // Painted once for all the small steps that have come together, but turning back is a step of its own.
-        (Ev::Wheel(a, new, x, y), Some(Ev::Wheel(b, was, u, v))) if (a, x, y) == (b, u, v) && was.delta.signum() == new.delta.signum() => {
-            *was = Wheel { delta: was.delta + new.delta, fine: was.fine || new.fine };
+        (Ev::Wheel(a, new, x, y), Some(Ev::Wheel(b, was, u, v))) if (a, x, y, new.horizontal) == (b, u, v, was.horizontal) && was.delta.signum() == new.delta.signum() => {
+            was.delta += new.delta;
+            was.fine |= new.fine;
             return;
         }
         _ => {}
@@ -285,8 +290,8 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT
                 push(Ev::Release(me, Button::Middle, sx, sy));
             }
             WM_CAPTURECHANGED => push(Ev::Lost),
-            WM_MOUSEWHEEL => {
-                push(Ev::Wheel(me, Wheel::new((w.0 >> 16) as i16 as i32), x, y));
+            WM_MOUSEWHEEL | WM_MOUSEHWHEEL => {
+                push(Ev::Wheel(me, Wheel::new((w.0 >> 16) as i16 as i32, m == WM_MOUSEHWHEEL), x, y));
             }
             WM_SETCURSOR => {
                 if let Ok(c) = LoadCursorW(None, if TEXT_CURSOR.get() { IDC_IBEAM } else { IDC_ARROW }) {
@@ -398,8 +403,8 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT
                 _ => push(Ev::Power),
             },
             WM_WTSSESSION_CHANGE => match w.0 as u32 {
-                WTS_SESSION_LOCK => push(Ev::Visible(false)),
-                WTS_SESSION_UNLOCK => push(Ev::Visible(true)),
+                WTS_SESSION_LOCK => push(Ev::Locked(true)),
+                WTS_SESSION_UNLOCK => push(Ev::Locked(false)),
                 _ => {}
             },
             WM_QUERYENDSESSION => {
@@ -519,6 +524,24 @@ fn listen(host: isize) -> bool {
     wait.recv_timeout(std::time::Duration::from_secs(2)).is_ok()
 }
 
+/// Ardor can restart while the computer is locked. Registration reports future changes only.
+fn session_locked() -> bool {
+    unsafe {
+        let (mut buffer, mut bytes) = (PWSTR::null(), 0);
+        if WTSQuerySessionInformationW(None, WTS_CURRENT_SESSION, WTSSessionInfoEx, &mut buffer, &mut bytes).is_err() || buffer.is_null() {
+            return false;
+        }
+        let locked = if bytes as usize >= size_of::<WTSINFOEXW>() {
+            let info = &*buffer.0.cast::<WTSINFOEXW>();
+            info.Level == 1 && info.Data.WTSInfoExLevel1.SessionFlags as u32 == WTS_SESSIONSTATE_LOCK
+        } else {
+            false
+        };
+        WTSFreeMemory(buffer.0.cast());
+        locked
+    }
+}
+
 /// The window that hears about the system. Never shown.
 pub fn host() -> Result<isize> {
     unsafe {
@@ -530,7 +553,9 @@ pub fn host() -> Result<isize> {
         for what in [GUID_CONSOLE_DISPLAY_STATE, GUID_ACTIVE_POWERSCHEME, GUID_DEVICE_POWER_POLICY_VIDEO_BRIGHTNESS, GUID_POWER_SAVING_STATUS, ENERGY_SAVER] {
             let _ = RegisterPowerSettingNotification(h.into(), &what, DEVICE_NOTIFY_WINDOW_HANDLE);
         }
-        let _ = WTSRegisterSessionNotification(h, NOTIFY_FOR_THIS_SESSION);
+        if WTSRegisterSessionNotification(h, NOTIFY_FOR_THIS_SESSION).is_ok() && session_locked() {
+            push(Ev::Locked(true));
+        }
         // Another instance may run without our rights, or with more, and Explorer always runs without those of an administrator.
         for m in IDS.get() {
             let _ = ChangeWindowMessageFilterEx(h, m, MSGFLT_ALLOW, None);
@@ -801,6 +826,24 @@ pub fn call(c: Call) -> Option<u32> {
 mod tests {
     use super::*;
     #[test]
+    fn unlock_is_distinct_from_waking_the_monitor() {
+        let send = |msg, code: u32, data| {
+            unsafe { proc(HWND::default(), msg, WPARAM(code as usize), LPARAM(data)) };
+            next().unwrap()
+        };
+        let power = |on| {
+            let setting = POWERBROADCAST_SETTING { PowerSetting: GUID_CONSOLE_DISPLAY_STATE, DataLength: 4, Data: [on] };
+            send(WM_POWERBROADCAST, PBT_POWERSETTINGCHANGE, &raw const setting as isize)
+        };
+        let lock = send(WM_WTSSESSION_CHANGE, WTS_SESSION_LOCK, 0);
+        let off = power(0);
+        let on = power(1);
+        let unlock = send(WM_WTSSESSION_CHANGE, WTS_SESSION_UNLOCK, 0);
+        assert_eq!((lock, unlock), (Ev::Locked(true), Ev::Locked(false)));
+        assert_eq!((off, on), (Ev::Visible(false), Ev::Visible(true)));
+        assert!(next().is_none());
+    }
+    #[test]
     fn a_window_goes_to_its_icon() {
         let icon = [-640, 50, -610, 80];
         aim(vec![(10, icon)]);
@@ -830,7 +873,7 @@ mod tests {
     #[test]
     fn small_steps_of_a_touchpad_add_up() {
         let mut q = VecDeque::new();
-        let step = |delta| Ev::Wheel(1, Wheel { delta, fine: true }, 20, 30);
+        let step = |delta| Ev::Wheel(1, Wheel { delta, fine: true, horizontal: false }, 20, 30);
         (0..120).for_each(|_| queue(&mut q, step(-1)));
         queue(&mut q, step(1));
         let all: Vec<_> = q.iter().map(|e| if let Ev::Wheel(_, w, ..) = e { w.delta } else { 0 }).collect();
@@ -838,7 +881,7 @@ mod tests {
     }
     #[test]
     fn a_notch_scrolls_as_far_as_windows_says() {
-        let notch = |lines| Wheel { delta: -120, fine: false }.distance(lines, 500.0);
+        let notch = |lines| Wheel { delta: -120, fine: false, horizontal: false }.distance(lines, 500.0);
         assert_eq!((notch(0), notch(3), notch(6), notch(u32::MAX)), (0.0, 92.0, 184.0, 500.0));
     }
 }

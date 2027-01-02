@@ -32,7 +32,7 @@ use std::time::{Duration, Instant};
 use windows::core::Result;
 use windows::Win32::System::WinRT::*;
 
-/// `what out.png [light] [contrast] [12h] [many] [en|pl|ru|…] [scale=1.5] [screen=1366x768] [scroll=300] [open=home] [set=status.seconds=true] [wall=picture.jpg] [accent=#rrggbb]`
+/// `what out.png [light] [contrast] [12h] [many] [clocks] [en|pl|ru|…] [scale=1.5] [screen=1366x768] [scroll=300] [open=home] [set=status.seconds=true] [wall=picture.jpg] [accent=#rrggbb]`
 /// With an accent the picture is used as it is, so that several views can be put back into one scene. `open`: what is to
 /// be open beside the whole bar, or what its pill tells.
 pub fn run(args: &[String]) -> Result<()> {
@@ -57,6 +57,9 @@ pub fn run(args: &[String]) -> Result<()> {
         }
         if has("many") {
             many(&mut st);
+        }
+        if has("clocks") {
+            clocks(&mut st);
         }
         for change in args.iter().filter_map(|a| a.strip_prefix("set=")) {
             match st.cfg.with(change) {
@@ -168,7 +171,7 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
             st.cfg.focus.selected_apps_only = true;
             st.cfg.focus.apps = st.tasks.iter().take(3).map(|task| task.id.clone()).collect();
             st.code = None;
-            st.timer = Some(Timer { total: 1500, ends: Instant::now() + std::time::Duration::from_secs(1112), paused: None, focus: true });
+            st.timers.start(Timer { ends: Instant::now() + Duration::from_secs(1112), ..Timer::new(1500, true) });
             return Some(vec![]);
         }
         "settings-focus" => What::Settings(Page::Alerts),
@@ -256,8 +259,14 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
                 What::Home
             }
         }
+        "home-timers" => {
+            let end = |secs, t| Timer { ends: Instant::now() + Duration::from_secs(secs), ..t };
+            let _ = [end(1112, Timer::new(1500, true)), end(203, Timer::new(600, false)), Timer::up(Duration::from_secs(754))].map(|t| st.timers.start(t));
+            st.timer_more = true;
+            What::Home
+        }
         "players" | "home-players" | "pill-stack" | "pill-stack-three" => {
-            (st.code, st.timer) = (None, None);
+            (st.code, st.timers) = (None, Timers::default());
             let front = st.track.clone().unwrap();
             let paint = |b: [u8; 3]| Arc::new(ardor_platform::image::Pixels { w: 64, h: 64, bgra: (0..64 * 64).flat_map(|i| [b[0], b[1], (b[2] as i32 - i / 64) as u8, 255]).collect() });
             let rest = [("Harbour lights, a very long film about boats", "Slow Television", true, paint([70, 90, 220])), ("Morning news", "", name.ends_with("three"), paint([90, 190, 90]))];
@@ -514,6 +523,11 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
             st.net.scanning = name == "wifi-refreshing";
             What::Quick(Quick::Wifi)
         }
+        "wifi-offline" | "wifi-sign-in" => {
+            (st.net.online, st.net.portal) = (false, name == "wifi-sign-in");
+            st.wifi_ask = None;
+            What::Quick(Quick::Wifi)
+        }
         "wifi-password" => {
             st.drafts.insert(Field::WifiPassword, TextBox::new("correct horse battery"));
             (st.field, st.wifi_show) = (Some(Field::WifiPassword), true);
@@ -529,6 +543,10 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
             What::Quick(Quick::Wifi)
         }
         "bluetooth" => What::Quick(Quick::Bluetooth),
+        "bluetooth-forget" => {
+            st.unpair_ask = Some(st.net.devices[1].ids.clone());
+            What::Quick(Quick::Bluetooth)
+        }
         "bluetooth-asked" => {
             st.net.asked = [(1, false, false), (2, true, false), (3, true, true)].map(|(n, connect, failed)| os::net::Asked { device: n, connect, failed }).into();
             What::Quick(Quick::Bluetooth)
@@ -616,6 +634,8 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
         "menu-keyboard" => What::Menu(Menu::Keyboard),
         "menu-drive" => What::Menu(Menu::Drive),
         "menu-adapter" => What::Menu(Menu::Adapter),
+        "menu-zones" => What::Menu(Menu::Zones),
+        "tip-clock" => What::Tip(std::iter::once(st.long_date(st.today())).chain(st.other_clocks()).collect::<Vec<_>>().join("\n")),
         "menu-card" => What::Menu(Menu::Card),
         "menu-bin" => What::Menu(Menu::RecycleBin),
         "menu-rest" => What::Menu(Menu::AtRest),
@@ -698,6 +718,10 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
                         st.cfg.pill.progress_background = true;
                     }
                     "music-lyrics" => sing(st),
+                    "music-lyrics-keys" => {
+                        sing(st);
+                        st.keys = Some(Keys { monitor: 1, width: 0.0, hold: false });
+                    }
                     "music-keys" => st.keys = Some(Keys { monitor: 1, width: 0.0, hold: false }),
                     "music-video" => {
                         let t = st.track.as_mut()?;
@@ -732,8 +756,9 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
                             _ => AtRest::Greeting,
                         };
                     }
-                    "stopwatch" => st.timer = Some(Timer::up(Duration::from_secs(754))),
-                    "timer" => st.timer = Some(Timer { total: 1500, ends: Instant::now() + Duration::from_secs(1112), paused: None, focus: true }),
+                    "stopwatch" => st.timers.start(Timer::up(Duration::from_secs(754))),
+                    "timers" => [600, 1500].map(|s| st.timers.start(Timer { ends: Instant::now() + Duration::from_secs(s - 388), ..Timer::new(s as i64, false) })).into_iter().collect(),
+                    "timer" => st.timers.start(Timer { ends: Instant::now() + Duration::from_secs(1112), ..Timer::new(1500, true) }),
                     _ => {}
                 }
                 (st.cfg.alerts.agents, st.cfg.alerts.copilot) = (Agents::All, Agents::All);
@@ -769,6 +794,21 @@ fn many(st: &mut State) {
         Plan { balance: Money::new(12.4, "USD"), ..plan("OpenRouter", "OpenRouter", vec![]) },
     ];
     st.cfg.ai.accounts = st.accounts.iter().map(|p| (p.id.clone(), Showing::Bar)).collect();
+}
+/// Three clocks for other time zones, and those to choose from.
+fn clocks(st: &mut State) {
+    use os::zones::{places, Clock, Zone};
+    let all = [
+        ("Pacific Standard Time", "(UTC-08:00) Pacific Time (US & Canada)", -9 * 3600),
+        ("Eastern Standard Time", "(UTC-05:00) Eastern Time (US & Canada)", -6 * 3600),
+        ("India Standard Time", "(UTC+05:30) Chennai, Kolkata, Mumbai, New Delhi", 7 * 1800),
+        ("Tokyo Standard Time", "(UTC+09:00) Osaka, Sapporo, Tokyo", 7 * 3600),
+        ("AUS Eastern Standard Time", "(UTC+10:00) Canberra, Melbourne, Sydney", 8 * 3600),
+    ];
+    st.zones = all.map(|(id, name, _)| Zone { id: id.into(), name: name.into() }).into();
+    let shown = [&all[1], &all[2], &all[4]];
+    st.cfg.status.zones = shown.map(|z| z.0.into()).into();
+    st.clocks = shown.map(|z| Clock { id: z.0.into(), name: places(z.1).into(), ahead: z.2 }).into();
 }
 /// Nothing is going on.
 fn quiet(st: &mut State) {
@@ -835,7 +875,7 @@ fn layers(gfx: &Rc<Gfx>, demo: impl Fn() -> State, mut icons: std::collections::
         let number = value.parse::<f32>().ok();
         match (name, number) {
             ("pill-volume", Some(v)) => st.sound.volume = v,
-            ("pill-timer", Some(v)) => st.timer = Some(Timer { total: 600, ends: Instant::now(), paused: None, focus: false }).map(|t| Timer { ends: t.ends + Duration::from_secs_f32(v), ..t }),
+            ("pill-timer", Some(v)) => st.timers.start(Timer { ends: Instant::now() + Duration::from_secs_f32(v), ..Timer::new(600, false) }),
             ("switcher", Some(v)) => {
                 st.selected = v as usize;
                 st.switch.truncate(6);
@@ -975,9 +1015,16 @@ pub fn view(p: &mut Painter, st: &State, ctx: Ctx, w: &What, r: Rect, scroll: f3
         }
         // As on the screen, where a dot goes beneath those before it.
         for s in out.sprites.iter().rev() {
+            let clip = out.app_strip.filter(|_| s.key != views::bar::START);
+            if let Some((r, _)) = clip {
+                p.clip(r);
+            }
             draw_sprite(p, &st.pal, &s.draw, s.r);
             if let Some(b) = &s.badge {
                 b.draw(p, b.place(s.r));
+            }
+            if clip.is_some() {
+                p.unclip();
             }
         }
         if let Some((r, c)) = out.wave {
@@ -1034,7 +1081,7 @@ pub fn view(p: &mut Painter, st: &State, ctx: Ctx, w: &What, r: Rect, scroll: f3
 }
 /// Where that would be opened from: its island, or one of the apps.
 fn source(st: &State, sh: &Shared, mut ctx: Ctx, w: &What) -> Rect {
-    let owner = overlay::panel_owner(w).filter(|_| *w != What::Start).unwrap_or(Island::Apps);
+    let owner = overlay::panel_owner(st, w).filter(|_| *w != What::Start).unwrap_or(Island::Apps);
     let r = layout::islands(st, sh, &mut ctx, None).into_iter().find(|i| i.0 == owner).map_or(Rect::default(), |i| i.1);
     if owner != Island::Apps {
         return r;
@@ -1226,6 +1273,10 @@ pub fn demo(dark: bool, wall: Option<&str>, accent: Option<Color>) -> State {
         can_next: true,
         can_prev: true,
         can_seek: true,
+        repeat: os::media::Repeat::One,
+        can_repeat: true,
+        shuffle: true,
+        can_shuffle: true,
         source: Some(1),
         sources: 3,
     });
@@ -1241,7 +1292,7 @@ pub fn demo(dark: bool, wall: Option<&str>, accent: Option<Color>) -> State {
         stepped: None,
     };
     let wifi = |s: &str, signal, secure, known, connected| os::net::Wifi { ssid: s.into(), signal, secure, known, connected, profile: String::new() };
-    let bt = |n: u128, name: &str, kind, connected, battery| os::net::Bluetooth { name: name.into(), connected, battery, kind, container: n, audio: n < 4 };
+    let bt = |n: u128, name: &str, kind, connected, battery| os::net::Bluetooth { name: name.into(), connected, battery, kind, container: n, audio: n < 4, ids: vec![name.into()] };
     // The filters are not ours to switch here, and one has not worked.
     let aid = |aid| Switch { aid, on: aid == Aid::Magnifier, ours: aid != Aid::ColourFilters, busy: false, failed: aid == Aid::StickyKeys };
     st.aids.found(Aid::ALL.map(aid).into());
@@ -1258,6 +1309,7 @@ pub fn demo(dark: bool, wall: Option<&str>, accent: Option<Color>) -> State {
         airplane: Some(false),
         flight: false,
         hotspot: Some(false),
+        ethernet: Some(true),
         vpns: vec![vpn("Office", true), vpn("Home", false), vpn("University", false)],
         networks: vec![wifi("Lighthouse", 90, true, true, true), wifi("Harbour Guest", 70, false, false, false), wifi("Library", 40, true, false, false)],
         blocked: false,

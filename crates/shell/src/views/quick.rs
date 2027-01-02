@@ -1,5 +1,5 @@
 //! Quick settings: what the status island grows into.
-use super::bar::{battery_color, battery_glyph, device_color, device_glyph, net_glyph, percent, volume_glyph};
+use super::bar::{battery_color, battery_glyph, cut_off, device_color, device_glyph, net_glyph, percent, volume_glyph};
 use crate::state::*;
 use crate::ui::*;
 use ardor_core::aids::{Aid, Switch};
@@ -18,6 +18,8 @@ const PAD: f32 = 16.0;
 const TRAY_COLS: usize = 8;
 /// Where Windows has its Bluetooth devices, and pairs new ones.
 const DEVICES: &str = "ms-settings:bluetooth";
+/// Where Windows itself goes to sign in to a network, which answers with its own page.
+const PORTAL: &str = "http://www.msftconnecttest.com/redirect";
 
 /// The icons in the quick settings themselves.
 fn tray(st: &State) -> Vec<usize> {
@@ -29,7 +31,7 @@ fn tray(st: &State) -> Vec<usize> {
 }
 /// All that can be pinned, and last those that are hidden.
 fn every_tray(st: &State) -> Vec<usize> {
-    let hidden = |i: &usize| st.tray[*i].available() && st.cfg.bar.tray_hidden.contains(&st.tray[*i].pin_key);
+    let hidden = |i: &usize| st.tray[*i].listed() && st.cfg.bar.tray_hidden.iter().any(|k| st.tray[*i].matches_pin(k));
     st.tray_icons().into_iter().chain((0..st.tray.len()).filter(hidden)).collect()
 }
 
@@ -59,7 +61,7 @@ pub(super) fn tray_icon(ui: &mut Ui, i: usize, q: Rect) {
 }
 /// The picture in `at`, and all of `q` to click.
 pub(super) fn tray_button(ui: &mut Ui, i: usize, q: Rect, at: Rect) {
-    let (tip, key) = (tray_label(ui.st, i), ui.st.tray[i].pin_key.clone());
+    let (tip, key) = (tray_label(ui.st, i), ui.st.tray_cfg_key(i));
     if ui.st.tray_drag.as_ref().is_some_and(|d| d.key == key) {
         // It hangs on the pointer, and this is where it would go.
         ui.p.fill(at.center(26.0, 26.0), 9.0, ui.c.track);
@@ -87,7 +89,7 @@ fn tray_rows(ui: &mut Ui, a: &mut Rect, icons: &[usize], cols: usize, pins: bool
 /// screen readers, but only drawn on hover, on focus or when pinned.
 fn tray_pin(ui: &mut Ui, i: usize, q: Rect) {
     let (st, c) = (ui.st, ui.c);
-    let key = st.tray[i].pin_key.clone();
+    let key = st.tray_cfg_key(i);
     let on = st.cfg.bar.tray_pins.contains(&key);
     let r = rect(q.right() - 14.0, q.y - 1.0, 15.0, 15.0);
     let pointed = [&st.tray_pointed, &st.tray_focused].iter().any(|k| k.as_deref() == Some(&*key));
@@ -154,6 +156,13 @@ fn one_click_does_not_cut_the_connection() {
     assert!(matches!(click(&st, &other), Some(Act::Connect(s, true)) if s == "other"));
     st.wifi_open = Some("home".into());
     assert!(opened(&st, &home) && !opened(&st, &other));
+    // A saved network opens its buttons the same way, and one that was never saved never does.
+    let saved_open = Wifi { known: true, ..Wifi { ssid: "other".into(), secure: true, known: true, connected: false, ..Default::default() } };
+    st.wifi_open = Some("other".into());
+    assert!(opened(&st, &saved_open));
+    st.wifi_open = Some("guest".into());
+    assert!(!opened(&st, &Wifi { ssid: "guest".into(), ..Default::default() }));
+    st.wifi_open = Some("home".into());
     st.net.joining = Some("other".into());
     assert!(click(&st, &other).is_none());
 
@@ -188,6 +197,7 @@ pub fn tile(t: Tile) -> (char, &'static str) {
         Tile::DarkMode => (g::CONTRAST, tr("Dark mode")),
         Tile::Airplane => (g::AIRPLANE, tr("Airplane mode")),
         Tile::Hotspot => (g::HOTSPOT, tr("Hotspot")),
+        Tile::Ethernet => (g::ETHERNET, tr("Ethernet")),
         Tile::BatterySaver => (g::LEAF, tr("Battery saver")),
         Tile::Microphones => (g::MIC_OFF, tr("Mute microphones")),
         Tile::Cast => (g::CAST, tr("Cast")),
@@ -207,6 +217,7 @@ fn page(t: Tile) -> Act {
         Tile::DarkMode => "ms-settings:personalization-colors",
         Tile::Airplane => ardor_platform::net::AIRPLANE_PAGE,
         Tile::Hotspot => ardor_platform::hotspot::PAGE,
+        Tile::Ethernet => ardor_platform::ethernet::PAGE,
         Tile::BatterySaver => "ms-settings:batterysaver",
         Tile::Project => "ms-settings:display",
         Tile::Accessibility => "ms-settings:easeofaccess",
@@ -262,21 +273,19 @@ fn foot_height(st: &State) -> f32 {
     }
 }
 
+fn main_height(st: &State, ctx: Ctx) -> f32 {
+    let sliders = 1.0 + brightness(st, ctx).is_some() as u8 as f32;
+    PAD * 2.0 + tiles_height(tiles(st, true).len(), WIDE) + sliders * 48.0 + small_height(st) + drives_height(st) + foot_height(st)
+}
+
 pub fn size(st: &State, ctx: Ctx, q: Quick) -> (f32, f32) {
+    let base = main_height(st, ctx);
     let h = match q {
-        Quick::Main => {
-            let sliders = 1.0 + brightness(st, ctx).is_some() as u8 as f32;
-            PAD * 2.0 + tiles_height(tiles(st, true).len(), WIDE) + sliders * 48.0 + small_height(st) + drives_height(st) + foot_height(st)
-        }
-        Quick::Wifi | Quick::Bluetooth => 440.0,
-        Quick::Vpn => (PAD * 2.0 + 48.0 + (st.net.vpns.len() as f32 * 48.0).max(150.0) + 46.0).min(440.0),
+        Quick::Main => base,
+        // Pages open at the height of the main one, so that going into one does not make the panel jump.
+        Quick::Wifi | Quick::Bluetooth | Quick::Vpn | Quick::Sound | Quick::Power => base.max(360.0),
         Quick::Aids => PAD * 2.0 + 48.0 + st.aids.0.len() as f32 * 48.0 + 46.0,
         Quick::Tray => (PAD * 2.0 + 48.0 + every_tray(st).len().max(1) as f32 * 46.0).min(500.0),
-        Quick::Sound => (PAD * 2.0 + 48.0 + 48.0 + 28.0 + st.sound.devices.len() as f32 * 44.0 + 44.0 + session_height(st)).min(620.0),
-        Quick::Power => {
-            let above = if st.battery.is_some() { 76.0 } else { 0.0 } + if st.mode.is_some() { 28.0 + 40.0 + 12.0 } else { 0.0 };
-            PAD * 2.0 + 48.0 + above + 28.0 + (st.plans.len() as f32 * 42.0).min(260.0) + 44.0
-        }
     };
     (W, h.min(ctx.h - 24.0))
 }
@@ -409,6 +418,18 @@ pub fn mode_name(m: Mode) -> &'static str {
     }
 }
 
+/// What the tile says about the network: its name, unless it asks for a sign-in. Why there is no internet is in the list, here is
+/// little room for it, and where the check of Windows is blocked every network would seem to have none. A connection that goes
+/// through the Wi-Fi, such as a VPN, says nothing about the Wi-Fi itself.
+fn network(st: &State) -> &str {
+    let n = &st.net;
+    let wifi = n.wifi_name.as_deref().filter(|s| !s.is_empty());
+    match wifi {
+        Some(name) if !n.wireless => name,
+        _ if n.portal => tr("No internet"),
+        _ => wifi.or(Some(n.name.as_str()).filter(|s| !s.is_empty())).unwrap_or(tr("Not connected")),
+    }
+}
 fn wide_tile(ui: &mut Ui, r: Rect, t: Tile) {
     let (st, dark) = (ui.st, ui.c.dark);
     let n = &st.net;
@@ -417,7 +438,7 @@ fn wide_tile(ui: &mut Ui, r: Rect, t: Tile) {
     match t {
         Tile::Network => {
             let wifi_name = n.wifi_name.as_deref().filter(|s| !s.is_empty());
-            let name = wifi_name.or_else(|| (!n.name.is_empty()).then_some(n.name.as_str())).unwrap_or(tr("Not connected"));
+            let name = network(st);
             match n.wifi {
                 Some(on) if n.wireless || wifi_name.is_some() || n.name.is_empty() => {
                     let glyph = if on {
@@ -473,10 +494,10 @@ fn wide_tile(ui: &mut Ui, r: Rect, t: Tile) {
             wide(ui, r, t, glyph, name, state_sub(Some(on)), on, Act::Set(Rc::new(|c| c.alerts.do_not_disturb ^= true)), None);
         }
         Tile::Focus => {
-            let focus = st.timer.as_ref().filter(|t| t.focus);
+            let focus = st.timers.focus();
             let left = focus.map(|t| t.shown().0);
             let sub = left.as_deref().unwrap_or(tr("Off"));
-            wide(ui, r, t, glyph, name, sub, focus.is_some(), if focus.is_some() { Act::TimerStop } else { Act::Focus }, None);
+            wide(ui, r, t, glyph, name, sub, focus.is_some(), focus.map_or(Act::Focus, |t| Act::TimerStop(t.id)), None);
         }
         Tile::Theme => {
             let sub = if dark { tr("Dark") } else { tr("Light") };
@@ -491,6 +512,7 @@ fn wide_tile(ui: &mut Ui, r: Rect, t: Tile) {
         }
         Tile::Airplane => wide(ui, r, t, glyph, name, state_sub(n.airplane), n.airplane == Some(true), n.airplane.map_or(page(t), |on| Act::Airplane(!on)), None),
         Tile::Hotspot => wide(ui, r, t, glyph, name, state_sub(n.hotspot), n.hotspot == Some(true), n.hotspot.map_or(page(t), |on| Act::Hotspot(!on)), None),
+        Tile::Ethernet => wide(ui, r, t, glyph, name, state_sub(n.ethernet), n.ethernet == Some(true), n.ethernet.map_or(page(t), |on| Act::Ethernet(!on)), None),
         Tile::BatterySaver => {
             let on = st.battery.map(|b| b.saver);
             wide(ui, r, t, glyph, name, state_sub(on), on == Some(true), page(t), None);
@@ -549,8 +571,8 @@ fn small_tile(ui: &mut Ui, r: Rect, t: Tile) {
         Tile::Vpn => (Some(n.vpns.iter().any(|v| v.connected)), open(Quick::Vpn)),
         Tile::Quiet => (Some(st.cfg.alerts.do_not_disturb), Act::Set(Rc::new(|c| c.alerts.do_not_disturb ^= true))),
         Tile::Focus => {
-            let on = st.timer.as_ref().is_some_and(|t| t.focus);
-            (Some(on), if on { Act::TimerStop } else { Act::Focus })
+            let on = st.timers.focus();
+            (Some(on.is_some()), on.map_or(Act::Focus, |t| Act::TimerStop(t.id)))
         }
         Tile::Theme => {
             name = if dark { tr("Dark") } else { tr("Light") };
@@ -562,6 +584,7 @@ fn small_tile(ui: &mut Ui, r: Rect, t: Tile) {
         Tile::DarkMode => (Some(st.all_dark), Act::AllDark(!st.all_dark)),
         Tile::Airplane => (n.airplane, n.airplane.map_or(page(t), |on| Act::Airplane(!on))),
         Tile::Hotspot => (n.hotspot, n.hotspot.map_or(page(t), |on| Act::Hotspot(!on))),
+        Tile::Ethernet => (n.ethernet, n.ethernet.map_or(page(t), |on| Act::Ethernet(!on))),
         // Windows lets nobody else switch it.
         Tile::BatterySaver => (st.battery.map(|b| b.saver), page(t)),
         Tile::Microphones => {
@@ -720,7 +743,11 @@ fn wifi(ui: &mut Ui, mut a: Rect) {
     let on = st.net.wifi.unwrap_or(false);
     head(ui, &mut a, "Wi-Fi", st.net.wifi.map(|on| (on, Act::Wifi(!on))));
     let mut foot = a.cut_bottom(36.0);
-    if on {
+    if st.net.blocked {
+        let new = foot.cut_left(152.0);
+        foot.cut_left(8.0);
+        ui.button(new, None, tr("Windows networks"), Kind::Normal, Act::Url("ms-availablenetworks:".into()));
+    } else if on {
         let refresh = foot.cut_left(132.0);
         foot.cut_left(8.0);
         if st.net.scanning {
@@ -733,15 +760,22 @@ fn wifi(ui: &mut Ui, mut a: Rect) {
     a.cut_bottom(10.0);
     if !on {
         ui.empty(a, g::WIFI[0], tr("Wi-Fi is off"), "");
-    } else if st.net.blocked {
-        ui.empty(rect(a.x, a.y, a.w, a.h - 40.0), g::PLACE, tr("Windows hides the network list"), tr("Allow location access for desktop apps"));
-        ui.button(rect(a.cx() - 90.0, a.bottom() - 110.0, 180.0, 34.0), None, tr("Open settings"), Kind::Normal, Act::Url("ms-settings:privacy-location".into()));
-    } else if st.net.networks.is_empty() {
-        ui.empty(a, g::WIFI[4], tr("Looking for networks…"), "");
     } else {
-        let ask = st.wifi_ask.as_deref().is_some_and(|ssid| st.net.networks.iter().any(|w| w.ssid == ssid));
-        let more = ask as usize + st.net.networks.iter().filter(|w| opened(st, w)).count();
-        ui.out.body = Some((a, st.net.networks.len() as f32 * 48.0 + more as f32 * 46.0));
+        if st.net.blocked {
+            ui.text(tr("Saved networks"), a.cut_top(20.0), 11.5, 600, ui.c.dim);
+            a.cut_top(6.0);
+        }
+        if st.net.networks.is_empty() {
+            if st.net.blocked {
+                ui.empty(a, g::PLACE, tr("Windows hides the network list"), tr("Allow location access for desktop apps"));
+            } else {
+                ui.empty(a, g::WIFI[4], tr("Looking for networks…"), "");
+            }
+        } else {
+            let ask = st.wifi_ask.as_deref().is_some_and(|ssid| st.net.networks.iter().any(|w| w.ssid == ssid));
+            let more = ask as usize + st.net.networks.iter().filter(|w| opened(st, w)).count();
+            ui.out.body = Some((a, st.net.networks.len() as f32 * 48.0 + more as f32 * 46.0));
+        }
     }
 }
 
@@ -759,7 +793,7 @@ fn device(st: &State, d: &Bluetooth) -> Option<Act> {
 /// Its password may have changed, and Windows asks for the new one only after the old one is forgotten.
 fn opened(st: &State, w: &Wifi) -> bool {
     let is = |n: &Option<String>| n.as_deref() == Some(&w.ssid);
-    !is(&st.net.joining) && if w.connected { is(&st.wifi_open) } else { w.known && is(&st.net.failed) }
+    !is(&st.net.joining) && ((w.connected || w.known) && is(&st.wifi_open) || w.known && is(&st.net.failed))
 }
 
 /// What a click on a network does. The one in use is not given up before somebody has seen what the button says,
@@ -784,6 +818,11 @@ fn dial(st: &State) -> Act {
     }
 }
 
+/// Whether the question to forget this device is under it.
+fn unpairing(st: &State, d: &Bluetooth) -> bool {
+    st.unpair_ask.as_ref() == Some(&d.ids)
+}
+
 fn bluetooth(ui: &mut Ui, mut a: Rect) {
     let st = ui.st;
     let on = st.net.bluetooth.unwrap_or(false);
@@ -797,7 +836,8 @@ fn bluetooth(ui: &mut Ui, mut a: Rect) {
     } else if mice == 0 && st.net.devices.is_empty() {
         ui.empty(a, g::BLUETOOTH, tr("No paired devices"), "");
     } else {
-        ui.out.body = Some((a, (mice + st.net.devices.len()) as f32 * 48.0));
+        let asking = st.net.devices.iter().filter(|d| unpairing(st, d)).count();
+        ui.out.body = Some((a, (mice + st.net.devices.len()) as f32 * 48.0 + asking as f32 * 46.0));
     }
 }
 
@@ -850,7 +890,7 @@ pub fn body(ui: &mut Ui, q: Quick) {
         Quick::Tray => {
             for i in every_tray(st) {
                 let r = a.cut_top(46.0).inset(0.0, 2.0);
-                let key = st.tray[i].pin_key.clone();
+                let key = st.tray_cfg_key(i);
                 let label = tray_label(st, i);
                 let on = st.cfg.bar.tray_pins.contains(&key);
                 let hidden = st.cfg.bar.tray_hidden.contains(&key);
@@ -883,12 +923,22 @@ pub fn body(ui: &mut Ui, q: Quick) {
                 let r = a.cut_top(48.0).inset(0.0, 2.0);
                 let act = click(st, w);
                 let joining = act.is_none();
+                // With a cable in, that is what leads to the internet or not.
+                let why = cut_off(st).filter(|_| w.connected && st.net.wireless);
                 if let Some(act) = act {
-                    ui.spot(r, &w.ssid, 12.0, act).role = Role::Radio(w.connected);
+                    let s = ui.spot(r, &w.ssid, 12.0, act);
+                    (s.role, s.detail) = (Role::Radio(w.connected), why.unwrap_or_default().into());
+                    s.alt = if w.connected || w.known { Act::Network(w.ssid.clone()) } else { Act::Url("ms-settings:network-wifi".into()) };
                 }
                 let mut r = r.inset(12.0, 0.0);
                 ui.p.icon(g::WIFI[(w.signal as usize / 25).clamp(1, 4)], r.cut_left(20.0), 16.0, if w.connected { c.accent } else { c.text });
                 r.cut_left(12.0);
+                if w.connected || w.known {
+                    let info = r.cut_right(28.0).center(26.0, 26.0);
+                    ui.plate(info, 8.0, c.well);
+                    ui.icon_button(info, g::SETTINGS, tr("Network settings"), Act::Url("ms-settings:network-wifi".into()));
+                    r.cut_right(8.0);
+                }
                 if w.secure {
                     ui.p.icon(g::LOCK, r.cut_right(18.0), 11.0, c.faint);
                 }
@@ -896,8 +946,13 @@ pub fn body(ui: &mut Ui, q: Quick) {
                     ui.text(&w.ssid, rect(r.x, r.y + 4.0, r.w, 20.0), 13.0, 600, c.text);
                     ui.text(tr("Connecting…"), rect(r.x, r.y + 22.0, r.w, 16.0), 11.5, 400, c.dim);
                 } else if w.connected {
+                    if why.is_some() && st.net.portal {
+                        let b = r.cut_right(ui.p.measure(tr("Sign in"), 13.0, 600) + 28.0);
+                        ui.button(b.center(b.w, 30.0), None, tr("Sign in"), Kind::Primary, Act::Url(PORTAL.into()));
+                        r.cut_right(8.0);
+                    }
                     ui.text(&w.ssid, rect(r.x, r.y + 4.0, r.w, 20.0), 13.0, 600, c.text);
-                    ui.text(tr("Connected"), rect(r.x, r.y + 22.0, r.w, 16.0), 11.5, 400, c.dim);
+                    ui.text(why.unwrap_or(tr("Connected")), rect(r.x, r.y + 22.0, r.w, 16.0), 11.5, 400, if why.is_some() && st.net.portal { c.warn } else { c.dim });
                 } else if st.net.failed.as_deref() == Some(&w.ssid) {
                     ui.text(&w.ssid, rect(r.x, r.y + 4.0, r.w, 20.0), 13.0, 400, c.text);
                     ui.text(tr("Could not connect"), rect(r.x, r.y + 22.0, r.w, 16.0), 11.5, 400, c.warn);
@@ -941,13 +996,27 @@ pub fn body(ui: &mut Ui, q: Quick) {
                 line(ui, r, (Tile::Bluetooth, device_glyph(d.kind)), &d.name, ("USB · 2.4 GHz", c.dim), true, d.battery, None);
             }
             for d in &st.net.devices {
-                let r = a.cut_top(48.0).inset(0.0, 2.0);
+                let mut r = a.cut_top(48.0).inset(0.0, 2.0);
+                let mut bin = r.cut_right(34.0);
+                bin.cut_right(4.0);
                 let (sub, col) = match st.net.asked(d) {
                     Some(a) if !a.failed => (under_way(a.connect), c.dim),
                     Some(a) => (if a.connect { tr("Could not connect") } else { tr("That did not work") }, c.warn),
                     None => (if d.connected { tr("Connected") } else { tr("Paired") }, c.dim),
                 };
                 line(ui, r, (Tile::Bluetooth, device_glyph(d.kind)), &d.name, (sub, col), d.connected, d.battery, device(st, d));
+                let asking = unpairing(st, d);
+                let toggle = Act::AskUnpair((!asking).then(|| d.ids.clone()));
+                ui.icon_button(bin.center(30.0, 30.0), g::DELETE, tr("Forget"), toggle).detail = d.name.clone();
+                if asking {
+                    let mut f = a.cut_top(46.0).inset(0.0, 4.0);
+                    ui.button(f.cut_right(84.0), None, tr("Forget"), Kind::Primary, Act::Unpair(d.ids.clone()));
+                    f.cut_right(8.0);
+                    ui.button(f.cut_right(84.0), None, tr("Cancel"), Kind::Normal, Act::AskUnpair(None));
+                    f.cut_right(8.0);
+                    f.cut_left(12.0);
+                    ui.text(tr("Forget this device?"), f, 13.0, 400, c.text);
+                }
             }
         }
         Quick::Vpn => {
@@ -1198,6 +1267,37 @@ mod tests {
         assert!(matches!(device(&st, &phones), Some(Act::Device(_, true))));
     }
     #[test]
+    fn the_tile_speaks_of_the_wifi_and_not_of_what_goes_through_it() {
+        let mut st = crate::ui::tests::state();
+        let mut says = |portal, name: &str, wifi: Option<&str>, wireless| {
+            (st.net.portal, st.net.name, st.net.wifi_name, st.net.wireless) = (portal, name.into(), wifi.map(Into::into), wireless);
+            network(&st).to_string()
+        };
+        assert_eq!(says(false, "Home", Some("Home"), true), "Home");
+        assert_eq!(says(true, "Home", Some("Home"), true), "No internet");
+        assert_eq!(says(true, "Tunnel", Some("Home"), false), "Home");
+        assert_eq!(says(true, "Cable", None, false), "No internet");
+        assert_eq!(says(false, "Cable", None, false), "Cable");
+        assert_eq!(says(false, "", None, false), "Not connected");
+    }
+    #[test]
+    fn only_a_network_that_asks_for_it_has_a_button_to_sign_in() {
+        use crate::ui::tests::{screen, state, Easel};
+        let easel = Easel::new();
+        let mut st = state();
+        st.net.wifi = Some(true);
+        st.net.name = "Hotel".into();
+        st.net.networks = vec![Wifi { ssid: "Hotel".into(), connected: true, ..Default::default() }, Wifi { ssid: "Other".into(), ..Default::default() }];
+        let mut buttons = |online, portal, wireless| {
+            (st.net.online, st.net.portal, st.net.wireless) = (online, portal, wireless);
+            let out = easel.draw(&st, screen(1080.0), (320.0, 96.0), |ui| body(ui, Quick::Wifi));
+            (out.spots[0].detail.clone(), out.spots.iter().filter(|s| matches!(&s.act, Act::Url(u) if u == PORTAL)).count())
+        };
+        assert_eq!(buttons(false, true, true), ("Sign-in needed".into(), 1));
+        assert_eq!(buttons(false, false, true), ("No internet".into(), 0));
+        assert_eq!([buttons(true, false, true), buttons(false, true, false)], [(String::new(), 0), (String::new(), 0)]);
+    }
+    #[test]
     fn every_aid_has_a_switch_or_a_way_to_its_page() {
         use crate::ui::tests::{screen, state, Easel};
         let (easel, ctx, mut st) = (Easel::new(), screen(1080.0), state());
@@ -1297,6 +1397,21 @@ mod tests {
         assert!(matches!(&spot.alt, Act::Url(url) if url == "ms-settings:display"));
     }
     #[test]
+    fn blocked_wifi_shows_saved_networks_and_offers_windows() {
+        use crate::ui::tests::{screen, state, Easel};
+        let mut st = state();
+        st.net.wifi = Some(true);
+        st.net.blocked = true;
+        st.net.networks = vec![Wifi { ssid: "Home".into(), known: true, profile: "Home".into(), ..Default::default() }];
+        let out = Easel::new().draw(&st, screen(1080.0), (320.0, 360.0), |ui| {
+            draw(ui, Quick::Wifi);
+            body(ui, Quick::Wifi);
+        });
+        assert!(out.spots.iter().any(|s| s.label == "Home" && matches!(&s.act, Act::Connect(ssid, false) if ssid == "Home")), "{:?}", out.spots.iter().map(|s| s.label.clone()).collect::<Vec<_>>());
+        assert!(out.spots.iter().any(|s| s.label == tr("Windows networks") && matches!(&s.act, Act::Url(u) if u == "ms-availablenetworks:")));
+        assert!(out.spots.iter().any(|s| s.label == tr("Network settings") && matches!(&s.act, Act::Url(u) if u == "ms-settings:network-wifi")));
+    }
+    #[test]
     fn every_tile_that_was_chosen_is_there_and_answers() {
         use crate::ui::tests::{screen, state, Easel};
         let easel = Easel::new();
@@ -1325,6 +1440,26 @@ mod tests {
         assert!(area.h < whole && list.spots.last().unwrap().r.bottom() == whole);
     }
 
+    #[test]
+    fn background_tray_lists_program_hidden_icons_and_skips_blank_ones() {
+        let look = ardor_platform::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, language: "en", accent: None };
+        let mut st = State::new(Default::default(), look);
+        let img = ardor_platform::image::Pixels { w: 1, h: 1, bgra: vec![1, 2, 3, 255] };
+        let mut hidden = ardor_platform::tray::Icon::default();
+        hidden.hwnd = 1;
+        hidden.pin_key = "app:a:1".into();
+        hidden.image = Some(img.clone().into());
+        hidden.hidden = true;
+        let mut visible = ardor_platform::tray::Icon::default();
+        visible.hwnd = 2;
+        visible.pin_key = "app:b:2".into();
+        visible.image = Some(img.into());
+        let mut blank = ardor_platform::tray::Icon::default();
+        blank.hwnd = 3;
+        blank.pin_key = "app:c:3".into();
+        st.tray.extend([hidden, visible, blank]);
+        assert_eq!(tray(&st), vec![0, 1]);
+    }
     #[test]
     fn every_tile_can_be_wide_or_small() {
         use crate::ui::tests::{screen, state, Easel};

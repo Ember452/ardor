@@ -149,7 +149,9 @@ pub fn size(st: &State, sh: &Shared, ctx: Ctx, i: Island) -> (f32, f32) {
     let mut f = Flow::new(None, sh, st, ctx, i);
     island(&mut f, st, ctx, i);
     let (w, h) = f.size();
-    match pill_target(st, ctx).filter(|_| i == Island::Pill && !f.down) {
+    // A cover alone stays as small as it gets, whatever width was chosen for the rest.
+    let short = i == Island::Pill && st.pill(ctx.monitor) == Pill::Media && st.only_cover(ctx.monitor);
+    match pill_target(st, ctx).filter(|_| i == Island::Pill && !f.down && !short) {
         Some(to) => (w.max(to), h),
         None => (w, h),
     }
@@ -182,11 +184,23 @@ pub fn pill_slot(st: &State, sh: &Shared) -> f32 {
     brief(&mut f, st, what);
     f.x.ceil()
 }
-/// How wide the pill is when it lies, also while it does not.
+/// How wide the pill is when it lies and says all it has to say, also while it does not.
 pub fn pill_width(st: &State, sh: &Shared, ctx: Ctx) -> f32 {
     let mut f = Flow::plain(sh, st.pal, pill_h(st), false);
-    pill(&mut f, st, ctx);
-    f.x.ceil().max(pill_target(st, ctx).unwrap_or(0.0))
+    pill(&mut f, st, ctx, false);
+    let opened = match st.music() {
+        // Its title was not to be seen before, so it needs a place beside the keys. The words may still be on their way.
+        Some(t) if st.cfg.pill.cover && st.pill(ctx.monitor) == Pill::Media => {
+            let words = st.cfg.pill.lyrics && t.duration > 0.0 && st.lyrics.as_ref().is_none_or(|l| !l.is_empty());
+            match st.cfg.pill.keys {
+                true => COVER + title_width(sh, t).max(TITLE).max(if words { lyric_width(ctx).min(BESIDE) } else { 0.0 }) + keys_room(t),
+                false if words => COVER + lyric_width(ctx) + WAVE,
+                false => 0.0,
+            }
+        }
+        _ => 0.0,
+    };
+    f.x.max(opened).ceil().max(pill_target(st, ctx).unwrap_or(0.0))
 }
 /// How high the pill is, or how wide on an upright bar, while it tells nothing that needs more.
 pub fn pill_h(st: &State) -> f32 {
@@ -265,9 +279,9 @@ pub fn draw(ui: &mut Ui, i: Island) {
 }
 
 /// The meters, which need no new picture while what they say stays the same.
-pub fn meters(st: &State) -> [(u32, String); 5] {
+pub fn meters(st: &State) -> [(u32, String); 6] {
     use super::topic::*;
-    [(MEMORY, Island::Memory), (CPU, Island::Cpu), (GPU, Island::Gpu), (DISKS, Island::Disk), (TRAFFIC, Island::Network)].map(|(t, i)| {
+    [(MEMORY, Island::Memory), (CPU, Island::Cpu), (GPU, Island::Gpu), (DISKS, Island::Disk), (TRAFFIC, Island::Network), (CPU | MEMORY | DISKS, Island::System)].map(|(t, i)| {
         // Each screen may have a card of its own, so all of them count.
         let says = match i {
             Island::Gpu => cards_on_bars(st).map(|g| card_says(st, shows(st, Some(g)))).collect::<Vec<_>>().join(" "),
@@ -289,7 +303,7 @@ pub fn curves(st: &State) -> u32 {
 /// The letter of all drives together.
 const ALL: char = '*';
 /// What the disk island is about. Several drives are as busy as the busiest.
-fn disk(st: &State) -> Option<Disk> {
+pub fn disk(st: &State) -> Option<Disk> {
     let mut all = st.cfg.bar.drives(&st.stats.disks, |d| d.letter).iter().cloned();
     let one = all.next()?;
     Some(all.fold(one, |a, d| Disk { letter: ALL, free: a.free + d.free, total: a.total + d.total, busy: a.busy.max(d.busy), ..a }))
@@ -324,6 +338,11 @@ fn cards_on_bars(st: &State) -> impl Iterator<Item = &Gpu> {
 fn detail(st: &State, i: Island, monitor: isize) -> String {
     let s = &st.stats;
     match i {
+        Island::System => {
+            let mem = if s.mem_total > 0 { percent(part(s.mem_used, s.mem_total)) } else { String::new() };
+            let disk_s = disk(st).map(|d| bytes(d.free)).unwrap_or_default();
+            [percent(s.cpu), mem, disk_s].into_iter().filter(|x| !x.is_empty()).collect::<Vec<_>>().join(" · ")
+        }
         Island::Memory if s.mem_total > 0 => percent(part(s.mem_used, s.mem_total)) + comma() + &bytes(s.mem_used),
         Island::Cpu => percent(s.cpu),
         Island::Gpu => card_says(st, gpu(st, monitor)),
@@ -358,6 +377,20 @@ fn detail(st: &State, i: Island, monitor: isize) -> String {
             _ => resting(st),
         },
         _ => String::new(),
+    }
+}
+
+/// The disk part of the system capsule: how full its ring is, the number, and what the number stands for.
+pub fn system_disk(st: &State) -> (f32, String, &'static str) {
+    let d = disk(st).unwrap_or_default();
+    let used = if d.total > 0 { 1.0 - part(d.free, d.total) } else { 0.0 };
+    match st.cfg.bar.disk {
+        DiskShows::Free => (used, bytes(d.free), tr("free")),
+        DiskShows::Activity => (d.busy, percent(d.busy), tr("Disk")),
+        DiskShows::Speed => {
+            let read: f64 = st.stats.disks.iter().map(|d| d.read).sum();
+            (d.busy, format!("↓ {}", speed(&st.cfg.bar, read)), tr("Speeds"))
+        }
     }
 }
 
@@ -406,7 +439,7 @@ fn whole(st: &State, i: Island, monitor: isize) -> Option<(String, Act)> {
         Island::TaskView => Some((super::settings::island_name(i).into(), Act::TaskView)),
         Island::StickyNotes => Some((super::settings::island_name(i).into(), Act::Open(What::Menu(Menu::Stickies)))),
         Island::ShowDesktop => Some((super::settings::island_name(i).into(), Act::ShowDesktop)),
-        Island::Status | Island::Apps | Island::Tray | Island::Desktops => None,
+        Island::Status | Island::System | Island::Apps | Island::Tray | Island::Desktops => None,
     }
 }
 
@@ -624,6 +657,11 @@ pub fn net_glyph(st: &State) -> char {
         g::ETHERNET
     }
 }
+/// What keeps a connection from the internet.
+pub fn cut_off(st: &State) -> Option<&'static str> {
+    let n = &st.net;
+    (!n.online && !n.name.is_empty()).then(|| if n.portal { tr("Sign-in needed") } else { tr("No internet") })
+}
 pub fn volume_glyph(st: &State) -> char {
     if st.sound.muted {
         g::MUTE
@@ -709,20 +747,35 @@ fn symbols(st: &State) -> Vec<Symbol> {
 pub fn opens_quick(st: &State) -> bool {
     symbols(st).iter().any(|s| !matches!(s, Symbol::Microphone | Symbol::Camera))
 }
-/// What they say, in words.
-pub fn status(st: &State) -> Vec<String> {
-    let words = |s: &Symbol| match s {
+/// What one symbol says on its own.
+fn symbol_text(st: &State, s: Symbol) -> Option<String> {
+    let net = || st.net.name.clone() + &cut_off(st).map_or(String::new(), |why| comma().to_string() + why);
+    match s {
         Symbol::Microphone => Some(tr("{} is listening").replace("{}", &st.app_name(st.in_use.microphone.first()?))),
         Symbol::Camera => Some(pair(tr("Camera in use"), st.app_name(st.in_use.camera.first()?))),
-        Symbol::Network if st.net.flight => Some([tr("Airplane mode"), &st.net.name].join(" ").trim_end().to_string()),
+        Symbol::Network if st.net.flight => Some([tr("Airplane mode"), &net()].join(" ").trim_end().to_string()),
+        Symbol::Network if cut_off(st).is_some() => Some(net()),
         Symbol::Network if st.net.name.is_empty() => Some(tr("Not connected").to_string()),
-        Symbol::Network => Some(st.net.name.clone()),
+        Symbol::Network => {
+            let mut out = st.net.name.clone();
+            // The Wi-Fi network it goes through, when something else is the connection in front.
+            if let Some(w) = st.net.wifi_name.as_deref().filter(|w| !w.is_empty() && !w.eq_ignore_ascii_case(&out)) {
+                if !out.is_empty() {
+                    out.push('\n');
+                }
+                out.push_str(w);
+            }
+            Some(out)
+        }
         Symbol::Sound => Some(volume_words(st)),
         Symbol::Battery => st.battery.as_ref().map(|b| ardor_core::i18n::percent(b.percent) + comma() + &super::quick::battery(b)),
         _ => None,
-    };
+    }
+}
+/// What they say, in words.
+pub fn status(st: &State) -> Vec<String> {
     let mut out: Vec<String> = if st.cfg.alerts.do_not_disturb { vec![tr("Quiet").to_string()] } else { vec![] };
-    out.extend(symbols(st).iter().filter_map(words));
+    out.extend(symbols(st).into_iter().filter_map(|s| symbol_text(st, s)));
     out
 }
 
@@ -920,12 +973,143 @@ fn busy(f: &mut Flow, form: Meters, glyph: char, load: Option<f32>, lately: &std
     f.add(52.0, |ui, r| curve(ui, rect(r.x, 11.0, r.w, r.h - 22.0), lately, 30, 1.6));
 }
 
+fn system_seg<'a, 'p>(f: &mut Flow<'_, 'a, 'p>, tab: u8, label: &str, det: String, form: Meters, draw: impl FnOnce(&mut Flow<'_, 'a, 'p>)) {
+    let from = f.x;
+    let pad = if f.down {
+        5.0
+    } else if form == Meters::Number {
+        6.0
+    } else {
+        7.0
+    };
+    f.gap(pad);
+    draw(f);
+    f.gap(pad);
+    let r = f.since(from, if f.down { 3.5 } else { 3.0 });
+    if let Some(ui) = &mut f.ui {
+        let sp = ui.spot(r, label, 15.0, Act::SystemTab(tab));
+        sp.alt = Act::Open(What::Menu(Menu::Bar));
+        sp.tip = Some(if det.is_empty() { label.into() } else { format!("{label} · {det}") });
+        sp.detail = det;
+    }
+}
+
+fn system_capsule(f: &mut Flow, st: &State, form: Meters) {
+    let c = f.c;
+    let s = &st.stats;
+    let cpu_v = s.cpu.clamp(0.0, 1.0);
+    let mem_v = part(s.mem_used, s.mem_total);
+    let (disk_v, disk_top, disk_sub) = system_disk(st);
+    let cpu_text = percent(cpu_v);
+    let mem_text = percent(mem_v);
+    const GB: u64 = 1 << 30;
+    let mem_used_text = bytes(s.mem_used);
+    let mem_like = bytes(s.mem_total / GB * GB + GB * 4 / 5);
+
+    let cpu_detail = percent(cpu_v);
+    let mem_detail = detail(st, Island::Memory, 0);
+    let disk_detail = detail(st, Island::Disk, 0);
+
+    if f.down {
+        let ring_row = |f: &mut Flow, v: f32, glyph: char, text: &str| {
+            f.add(22.0, |ui, r| {
+                ui.p.ring(r.cx(), r.cy(), 10.0, 2.2, v, load_color(&c, v), c.track);
+                sign(ui, glyph, r, 9.5, c.dim);
+            });
+            f.step(2.0);
+            f.text(text, 10.5, 600, if v > 0.8 { load_color(&c, v) } else { c.text });
+        };
+        system_seg(f, 0, tr("Processor"), cpu_detail, form, |f| ring_row(f, cpu_v, g::CPU, &cpu_text));
+        f.add(1.0, |ui, r| ui.p.fill(rect(r.x + 10.0, r.y, r.w - 20.0, 1.0), 0.5, c.line));
+        system_seg(f, 1, tr("Memory"), mem_detail, form, |f| ring_row(f, mem_v, g::MEMORY, &mem_text));
+        f.add(1.0, |ui, r| ui.p.fill(rect(r.x + 10.0, r.y, r.w - 20.0, 1.0), 0.5, c.line));
+        system_seg(f, 2, tr("Disks"), disk_detail, form, |f| ring_row(f, disk_v, g::DISK, &disk_top));
+        return;
+    }
+
+    let hairline = |f: &mut Flow| {
+        f.add(1.0, |ui, r| ui.p.fill(rect(r.x, r.cy() - 8.0, 1.0, 16.0), 0.5, c.line));
+    };
+
+    if form == Meters::Number {
+        let val = |f: &mut Flow, v: f32, text: &str, like: &str| {
+            let w = f.wide(text, 12.5, 650).max(f.wide(like, 12.5, 650)).ceil() + 1.0;
+            f.add(w, |ui, r| ui.center(text, r, 12.5, 650, if v > 0.8 { load_color(&c, v) } else { c.text }));
+        };
+        system_seg(f, 0, tr("Processor"), cpu_detail, form, |f| val(f, cpu_v, &cpu_text, &percent(1.0)));
+        f.add(4.0, |ui, r| ui.p.circle(r.cx(), r.cy(), 1.5, c.faint));
+        system_seg(f, 1, tr("Memory"), mem_detail, form, |f| val(f, mem_v, &mem_text, &percent(1.0)));
+        f.add(4.0, |ui, r| ui.p.circle(r.cx(), r.cy(), 1.5, c.faint));
+        system_seg(f, 2, tr("Disks"), disk_detail, form, |f| val(f, disk_v, &disk_top, &disk_top));
+        return;
+    }
+
+    let mini_ring = |f: &mut Flow, v: f32, glyph: char| {
+        f.add(22.0, |ui, r| {
+            let col = load_color(&c, v);
+            ui.p.ring(r.cx(), r.cy(), 10.0, 2.2, v, col, load_track(&c, v));
+            sign(ui, glyph, r, 9.5, if v > 0.8 { col } else { c.dim });
+        });
+    };
+
+    if form == Meters::Compact {
+        let compact_seg = |f: &mut Flow, v: f32, glyph: char, text: &str, like: &str| {
+            mini_ring(f, v, glyph);
+            f.step(4.5);
+            f.sized(text, like, 12.5, 600, if v > 0.8 { load_color(&c, v) } else { c.text });
+        };
+        system_seg(f, 0, tr("Processor"), cpu_detail, form, |f| compact_seg(f, cpu_v, g::CPU, &cpu_text, &percent(1.0)));
+        hairline(f);
+        system_seg(f, 1, tr("Memory"), mem_detail, form, |f| compact_seg(f, mem_v, g::MEMORY, &mem_text, &percent(1.0)));
+        hairline(f);
+        system_seg(f, 2, tr("Disks"), disk_detail, form, |f| compact_seg(f, disk_v, g::DISK, &disk_top, &disk_top));
+        return;
+    }
+
+    system_seg(f, 0, tr("Processor"), cpu_detail, form, |f| {
+        mini_ring(f, cpu_v, g::CPU);
+        f.step(5.0);
+        let w = f.wide(tr("CPU"), 9.5, 550).max(f.wide(&percent(1.0), 12.5, 650)).ceil() + 1.0;
+        let col = if cpu_v > 0.8 { load_color(&c, cpu_v) } else { c.text };
+        f.add(w, |ui, r| {
+            ui.text(tr("CPU"), rect(r.x, r.cy() - 12.5, r.w, 11.0), 9.5, 550, c.dim);
+            ui.text(&cpu_text, rect(r.x, r.cy() - 1.5, r.w, 15.0), 12.5, 650, col);
+        });
+        if st.cfg.bar.system_curve {
+            f.step(5.0);
+            f.add(26.0, |ui, r| curve(ui, rect(r.x, r.cy() - 7.5, r.w, 15.0), &st.cpu, 24, 1.45));
+        }
+    });
+    hairline(f);
+    system_seg(f, 1, tr("Memory"), mem_detail, form, |f| {
+        mini_ring(f, mem_v, g::MEMORY);
+        f.step(5.0);
+        let w = f.wide(&percent(1.0), 12.5, 650).max(f.wide(&mem_used_text, 10.0, 500)).max(f.wide(&mem_like, 10.0, 500)).ceil() + 1.0;
+        let col = if mem_v > 0.8 { load_color(&c, mem_v) } else { c.text };
+        f.add(w, |ui, r| {
+            ui.text(&mem_text, rect(r.x, r.cy() - 12.5, r.w, 15.0), 12.5, 650, col);
+            ui.text(&mem_used_text, rect(r.x, r.cy() + 1.5, r.w, 11.5), 10.0, 500, c.dim);
+        });
+    });
+    hairline(f);
+    system_seg(f, 2, tr("Disks"), disk_detail, form, |f| {
+        mini_ring(f, disk_v, g::DISK);
+        f.step(5.0);
+        let w = f.wide(&disk_top, 12.5, 650).max(f.wide(disk_sub, 10.0, 500)).ceil() + 1.0;
+        let col = if disk_v > 0.88 { load_color(&c, disk_v) } else { c.text };
+        f.add(w, |ui, r| {
+            ui.text(&disk_top, rect(r.x, r.cy() - 12.5, r.w, 15.0), 12.5, 650, col);
+            ui.text(disk_sub, rect(r.x, r.cy() + 1.5, r.w, 11.5), 10.0, 500, c.dim);
+        });
+    });
+}
+
 fn island(f: &mut Flow, st: &State, ctx: Ctx, i: Island) {
     let c = f.c;
     let day = Date::of(st.now);
     match i {
         Island::Pill if f.down => return brief(f, st, st.pill(ctx.monitor)),
-        Island::Pill => return pill(f, st, ctx),
+        Island::Pill => return pill(f, st, ctx, st.pill(ctx.monitor) == Pill::Media && st.only_cover(ctx.monitor)),
         Island::Apps => return apps(f, st, ctx),
         Island::Tray => return tray(f, st, ctx),
         Island::Desktops => return desks(f, st, ctx),
@@ -987,42 +1171,59 @@ fn island(f: &mut Flow, st: &State, ctx: Ctx, i: Island) {
             let has_sound = shown.contains(&Symbol::Sound);
             let others: Vec<Symbol> = shown.iter().copied().filter(|s| *s != Symbol::Sound).collect();
             if !others.is_empty() || st.cfg.alerts.do_not_disturb {
-                let words = status(st);
-                chunk(f, tr("Quick settings"), words.join(comma()), Some(words.join(" · ")), Act::Toggle(What::Quick(Quick::Main)), &mut |f| {
-                    if st.cfg.alerts.do_not_disturb {
-                        // New notices wait quietly; the bell is the only sign of it on the bar.
-                        f.icon(g::BELL, 13.0, c.dim);
-                        if !others.is_empty() {
-                            f.gap(8.0);
-                        }
+                // Every symbol says what it is about on its own; a click on any of them still opens the quick settings.
+                // Each spot takes a share of the gap that used to sit between the icons, so the island keeps its size.
+                let side = 4.0;
+                let spot = |f: &mut Flow, label: &str, text: Option<String>, draw: &mut dyn FnMut(&mut Flow)| {
+                    let from = f.x;
+                    f.gap(side);
+                    draw(f);
+                    f.gap(side);
+                    let r = f.since(from, 4.0);
+                    if let Some(ui) = &mut f.ui {
+                        let s = ui.spot(r, label, 14.0, Act::Toggle(What::Quick(Quick::Main)));
+                        s.alt = Act::Open(What::Menu(Menu::Bar));
+                        s.detail = text.clone().unwrap_or_default();
+                        s.tip = text.filter(|t| !t.is_empty());
                     }
-                    for (n, s) in others.iter().enumerate() {
-                        if n > 0 {
-                            f.gap(if matches!(others[n - 1], Symbol::Microphone | Symbol::Camera) { 7.0 } else { 8.0 });
-                        }
-                        match (s, &st.battery) {
-                            (Symbol::Microphone, _) => f.icon(g::MIC, 13.0, c.warn),
-                            (Symbol::Camera, _) => f.icon(g::CAMERA, 13.0, c.good),
-                            // Wi-Fi can stay on in airplane mode, and then nothing else would tell.
-                            (Symbol::Network, _) if st.net.flight => f.icon(g::AIRPLANE, 15.0, c.text),
-                            (Symbol::Network, _) => f.icon(net_glyph(st), 15.0, if st.net.online { c.text } else { c.dim }),
-                            (Symbol::Battery, Some(b)) => {
-                                f.icon(battery_glyph(b), 17.0, battery_color(b, &c, c.text));
-                                let low = b.percent <= Status::LOW && !b.plugged;
-                                let number = match st.cfg.status.battery_percent {
-                                    Percentage::Always => true,
-                                    Percentage::Low => low,
-                                    Percentage::Never => false,
-                                };
-                                if number {
-                                    f.step(3.0);
-                                    f.sized(&ardor_core::i18n::percent(b.percent), &percent(1.0), if f.down { 11.0 } else { 12.5 }, 400, c.dim);
-                                }
+                };
+                f.gap(if f.down { 3.0 } else { 5.0 });
+                if st.cfg.alerts.do_not_disturb {
+                    // New notices wait quietly; the bell is the only sign of it on the bar.
+                    spot(f, tr("Do not disturb"), Some(tr("Quiet").to_string()), &mut |f| f.icon(g::BELL, 13.0, c.dim));
+                }
+                for s in others.iter() {
+                    let label = match s {
+                        Symbol::Microphone => tr("Microphone"),
+                        Symbol::Camera => tr("Camera in use"),
+                        Symbol::Network => tr("Network"),
+                        Symbol::Battery => tr("Battery"),
+                        _ => tr("Quick settings"),
+                    };
+                    let text = symbol_text(st, *s);
+                    spot(f, label, text, &mut |f| match (s, &st.battery) {
+                        (Symbol::Microphone, _) => f.icon(g::MIC, 13.0, c.warn),
+                        (Symbol::Camera, _) => f.icon(g::CAMERA, 13.0, c.good),
+                        // Wi-Fi can stay on in airplane mode, and then nothing else would tell.
+                        (Symbol::Network, _) if st.net.flight => f.icon(g::AIRPLANE, 15.0, c.text),
+                        (Symbol::Network, _) => f.icon(net_glyph(st), 15.0, if st.net.online { c.text } else { c.dim }),
+                        (Symbol::Battery, Some(b)) => {
+                            f.icon(battery_glyph(b), 17.0, battery_color(b, &c, c.text));
+                            let low = b.percent <= Status::LOW && !b.plugged;
+                            let number = match st.cfg.status.battery_percent {
+                                Percentage::Always => true,
+                                Percentage::Low => low,
+                                Percentage::Never => false,
+                            };
+                            if number {
+                                f.step(3.0);
+                                f.sized(&ardor_core::i18n::percent(b.percent), &percent(1.0), if f.down { 11.0 } else { 12.5 }, 400, c.dim);
                             }
-                            _ => {}
                         }
-                    }
-                });
+                        _ => {}
+                    });
+                }
+                f.gap(if f.down { 3.0 } else { 5.0 });
             }
             if has_sound {
                 let words = volume_words(st);
@@ -1043,7 +1244,10 @@ fn island(f: &mut Flow, st: &State, ctx: Ctx, i: Island) {
             }
             let long = st.long_date(day) + &st.second(day).map_or(String::new(), |d| format!(" · {}", d.full));
             let (name, opens) = if st.cfg.status.calendar { ("Calendar", What::Calendar) } else { ("Home", What::Home) };
-            chunk(f, tr(name), format!("{long}{}{}", comma(), st.clock(minutes(st.now))), Some(ardor_core::i18n::capital(&long)), Act::Toggle(opens), &mut |f| {
+            let others = st.other_clocks();
+            let detail = [vec![long.clone(), st.clock(minutes(st.now))], others.clone()].concat().join(comma());
+            let tip = [vec![ardor_core::i18n::capital(&long)], others].concat().join("\n");
+            chunk(f, tr(name), detail, Some(tip), Act::Toggle(opens), &mut |f| {
                 let (time, like) = (st.bar_clock(st.now), st.bar_clock(20 * 3600));
                 if f.down {
                     return lines(f, if clock { &time } else { "" }, &date);
@@ -1083,6 +1287,7 @@ fn island(f: &mut Flow, st: &State, ctx: Ctx, i: Island) {
     };
     f.gap(before);
     match i {
+        Island::System => system_capsule(f, st, form),
         Island::Memory => filled(f, form, g::MEMORY, st.stats.mem_used, st.stats.mem_total),
         Island::Cpu => busy(f, form, g::CPU, Some(st.stats.cpu), &st.cpu),
         Island::Gpu => match gpu(st, ctx.monitor) {
@@ -1426,6 +1631,16 @@ fn titled(t: &ardor_core::tasks::Task) -> bool {
     !t.windows.is_empty() && folders::of_key(&t.id).is_none()
 }
 
+/// Cut off the parts of a button at either end that are not in sight, so they take no clicks meant for Start or "More apps".
+fn app_hit(mut hit: Rect, clip: Option<(Rect, usize)>) -> Option<Rect> {
+    if let Some((r, _)) = clip {
+        let (right, bottom) = (hit.right().min(r.right()), hit.bottom().min(r.bottom()));
+        (hit.x, hit.y) = (hit.x.max(r.x), hit.y.max(r.y));
+        (hit.w, hit.h) = (right - hit.x, bottom - hit.y);
+    }
+    (hit.w > 0.0 && hit.h > 0.0).then_some(hit)
+}
+
 fn apps(f: &mut Flow, st: &State, ctx: Ctx) {
     let (c, edge) = (f.c, edge(st, ctx.monitor));
     let (icon, slot) = (st.cfg.bar.icon(), slot(st));
@@ -1433,7 +1648,6 @@ fn apps(f: &mut Flow, st: &State, ctx: Ctx) {
     let lit = |h: f32| h.max(icon + 4.0).min(f.h - 2.0);
     // Start rises a little when it is pressed, and its highlight with it, so its highlight keeps that room inside the bar.
     let (lit, low) = (lit(34.0), lit(32.0).min(f.h - 8.0));
-    let title = titles(st, ctx).0;
     f.gap(5.0);
     let tasks = st.tasks_on(ctx.monitor);
     // Without the button there has to be another way to Start, and something else on the island.
@@ -1453,8 +1667,25 @@ fn apps(f: &mut Flow, st: &State, ctx: Ctx) {
         });
     }
     let n = tasks.len().min(ctx.apps);
+    let overflow = n < tasks.len();
+    // With overflow each app has a slot of the same width, so neither the island nor the buttons at its ends move while scrolling.
+    let title = if overflow { 0.0 } else { titles(st, ctx).0 };
+    let start = st.app_start(ctx, tasks.len());
+    let (left, right) = (f.x, f.x + n as f32 * slot);
+    // Keep a screen of icons ready at either side, for the compositor to move into the clip while scrolling fast.
+    let first = (start.floor() as usize).saturating_sub(n);
+    let end = tasks.len().min(start.ceil() as usize + 2 * n);
+    if overflow {
+        f.x = right;
+        let clip = f.since(left, 0.0);
+        if let Some(ui) = &mut f.ui {
+            ui.out.app_strip = Some((clip, tasks.len()));
+            ui.p.clip(clip);
+        }
+        f.x = left + (first as f32 - start) * slot;
+    }
     let fh = f.h;
-    for (i, t) in tasks[..n].iter().enumerate() {
+    for (i, t) in tasks.iter().enumerate().take(end).skip(first) {
         let title = if titled(t) { title } else { 0.0 };
         f.add(slot + title, |ui, all| {
             let r = rect(all.x, all.y, all.w - title, all.h);
@@ -1475,22 +1706,24 @@ fn apps(f: &mut Flow, st: &State, ctx: Ctx) {
                 });
             }
             let alert = st.alert(t);
-            let open = if t.windows.is_empty() || key != t.id { String::new() } else { comma().to_string() + &plural(t.windows.len() as u64, "window", "windows") };
-            let s = ui.spot(cell(all, edge, slot + title - 4.0, lit), &format!("{name}{open}"), 11.0, act);
-            s.alt = menu;
             let progress = st.progress(t);
-            let far = progress.map(|p| ardor_core::i18n::percent(p.percent));
-            s.tip = st.cfg.bar.labels.then(|| far.as_ref().map_or(name.clone(), |p| format!("{name} · {p}")));
-            s.drag = Some(key.clone());
-            s.pic = s.drag.clone();
             let badge = st.badge(t);
-            s.detail = match (far, &badge) {
-                (Some(p), _) => p,
-                (_, Some(Badge::Number(n))) => n.clone(),
-                _ if alert => tr("Wants your attention").into(),
-                _ if folders::of_key(&t.id).is_some() => tr("Folder").into(),
-                _ => String::new(),
-            };
+            if let Some(hit) = app_hit(cell(all, edge, slot + title - 4.0, lit), ui.out.app_strip) {
+                let open = if t.windows.is_empty() || key != t.id { String::new() } else { comma().to_string() + &plural(t.windows.len() as u64, "window", "windows") };
+                let s = ui.spot(hit, &format!("{name}{open}"), 11.0, act);
+                s.alt = menu;
+                let far = progress.map(|p| ardor_core::i18n::percent(p.percent));
+                s.tip = st.cfg.bar.labels.then(|| far.as_ref().map_or(name.clone(), |p| format!("{name} · {p}")));
+                s.drag = Some(key.clone());
+                s.pic = s.drag.clone();
+                s.detail = match (far, &badge) {
+                    (Some(p), _) => p,
+                    (_, Some(Badge::Number(n))) => n.clone(),
+                    _ if alert => tr("Wants your attention").into(),
+                    _ if folders::of_key(&t.id).is_some() => tr("Folder").into(),
+                    _ => String::new(),
+                };
+            }
             let icon = place(r, icon, edge);
             let mut draw = picture(st, t, &name);
             // Letting go now would make the two a folder, or put the held one into this.
@@ -1535,9 +1768,14 @@ fn apps(f: &mut Flow, st: &State, ctx: Ctx) {
             }
         });
     }
-    if n < tasks.len() {
+    if overflow {
+        f.x = right;
+        if let Some(ui) = &mut f.ui {
+            ui.p.unclip();
+        }
         f.add(slot, |ui, r| {
-            let alert = tasks[n..].iter().any(|t| st.alert(t));
+            let first = start.round() as usize;
+            let alert = tasks[..first].iter().chain(&tasks[first + n..]).any(|t| st.alert(t));
             ui.p.icon(g::MORE, r, 16.0, if alert { c.warn } else { c.dim });
             ui.spot(cell(r, edge, slot - 6.0, low), tr("More apps"), 11.0, Act::Toggle(What::Widget(Island::Apps)));
         });
@@ -1622,6 +1860,30 @@ pub fn shot_place(st: &State) -> Option<Rect> {
 const KEY: f32 = 30.0;
 const COVER: f32 = 48.0;
 const TITLE: f32 = 40.0;
+/// The keys with what is around them, and the wave with what is around it.
+const KEYS: f32 = 3.0 * KEY + 14.0;
+const WAVE: f32 = 56.0;
+
+fn keys_room(t: &ardor_platform::media::Track) -> f32 {
+    if t.can_prev || t.can_next {
+        KEYS
+    } else {
+        KEY + 14.0
+    }
+}
+fn title_width(sh: &Shared, t: &ardor_platform::media::Track) -> f32 {
+    let w = sh.measure(&t.title, 13.0, 600, None).0.max(sh.measure(&t.artist, 11.5, 400, None).0).ceil() + 2.0;
+    w.clamp(60.0, 210.0)
+}
+/// The cover of what plays, or the player that has none.
+fn cover(ui: &mut Ui, r: Rect) {
+    let r = r.center(30.0, 30.0);
+    match (&ui.st.cover, &ui.st.track) {
+        (Some(k), _) => ui.p.image(&k.1, r, 9.0, 1.0),
+        (None, Some(t)) => ui.picture(&IconRef::App(t.app.clone()), r),
+        _ => {}
+    }
+}
 
 /// A title and a smaller line below it, together in the middle of the pill.
 fn two_lines(r: Rect) -> (Rect, Rect) {
@@ -1651,15 +1913,31 @@ fn song(ui: &mut Ui, st: &State, t: &ardor_platform::media::Track, r: Rect) {
 
 /// How wide the words of a song may be. One width for all of them, or the neighbours would move with every line.
 const LYRIC: f32 = 300.0;
-/// Whether the pill shows the words of the song.
-pub fn singing(st: &State) -> bool {
-    st.lyrics.as_ref().is_some_and(|l| !l.is_empty()) && st.music().is_some_and(|t| t.playing)
+/// The most room for them beside the keys, or a cover alone would become wider than the pill that always shows them, and the least.
+const BESIDE: f32 = 230.0;
+const LINE: f32 = 160.0;
+fn lyric_width(ctx: Ctx) -> f32 {
+    LYRIC.min(ctx.w * 0.16)
+}
+/// Whether the pill of that screen shows the words of the song. Where there is only the cover they come with the pointer, and a pause
+/// does not take them away from it.
+pub fn singing(st: &State, monitor: isize) -> bool {
+    let Some(t) = st.music() else { return false };
+    if !st.lyrics.as_ref().is_some_and(|l| !l.is_empty()) {
+        return false;
+    }
+    if !st.cfg.pill.cover {
+        return t.playing;
+    }
+    let there = |k: &Keys| k.monitor == monitor && (!st.cfg.pill.keys || k.width - COVER - keys_room(t) >= LINE);
+    st.keys.as_ref().is_some_and(there)
 }
 /// Whether the pill keeps room for the words: while they play, and while they are still being fetched. A song without
-/// lyrics goes back to its title.
-pub fn lyric_room(st: &State) -> bool {
-    let waiting = st.cfg.pill.lyrics && st.music().is_some_and(|t| t.playing && t.duration > 0.0) && st.lyrics.is_none();
-    singing(st) || waiting
+/// lyrics goes back to its title. With only the cover they come only while it is open.
+pub fn lyric_room(st: &State, monitor: isize) -> bool {
+    let waiting =
+        st.cfg.pill.lyrics && st.music().is_some_and(|t| t.duration > 0.0 && if st.cfg.pill.cover { st.keys.as_ref().is_some_and(|k| k.monitor == monitor) } else { t.playing }) && st.lyrics.is_none();
+    singing(st, monitor) || waiting
 }
 fn sung(ui: &mut Ui, st: &State, t: &ardor_platform::media::Track, r: Rect) {
     let line = st.line().and_then(|i| Some(st.lyrics.as_ref()?.get(i)?.text.as_str())).filter(|l| !l.is_empty());
@@ -1679,16 +1957,23 @@ fn sung(ui: &mut Ui, st: &State, t: &ardor_platform::media::Track, r: Rect) {
         ui.center(&below, rect(r.x, r.cy() + 1.0, r.w, 15.0), 11.0, 400, below_col);
     }
 }
-fn pill(f: &mut Flow, st: &State, ctx: Ctx) {
+/// `short`: of the music only its cover.
+fn pill(f: &mut Flow, st: &State, ctx: Ctx, short: bool) {
     let now = st.pill(ctx.monitor);
     let wide = if matches!(now, Pill::Volume | Pill::Light | Pill::Hint) {
         let mut below = Flow::plain(f.sh, f.c, f.h, false);
-        says(&mut below, st, ctx, st.pill_below(ctx.monitor), 0.0);
+        pill_says(&mut below, st, ctx, st.pill_below(ctx.monitor), 0.0, short);
         below.x.ceil()
     } else {
         0.0
     };
-    says(f, st, ctx, now, wide);
+    pill_says(f, st, ctx, now, wide, short);
+}
+fn pill_says(f: &mut Flow, st: &State, ctx: Ctx, what: Pill, wide: f32, short: bool) {
+    match what {
+        Pill::Media if short => f.add(f.h, cover),
+        _ => says(f, st, ctx, what, wide),
+    }
 }
 /// What comes up only for a moment stays as `wide` as what was there, as far as it can, so that the neighbours keep their places.
 /// Only the language of the keyboard is as wide as its name.
@@ -1765,21 +2050,14 @@ fn says(f: &mut Flow, st: &State, ctx: Ctx, what: Pill, wide: f32) {
                 });
             }
             f.gap(8.0);
-            f.add(30.0, |ui, r| {
-                let r = r.center(30.0, 30.0);
-                match &st.cover {
-                    Some(k) => ui.p.image(&k.1, r, 9.0, 1.0),
-                    None => ui.picture(&IconRef::App(t.app.clone()), r),
-                }
-            });
+            f.add(30.0, cover);
             f.gap(10.0);
-            let w = f.sh.measure(&t.title, 13.0, 600, None).0.max(f.sh.measure(&t.artist, 11.5, 400, None).0).ceil() + 2.0;
             let target = pill_target(st, ctx).unwrap_or(0.0);
             // What is left of a chosen width goes to the title, so that the wave stays at the end.
-            let shown = w.clamp(60.0, 210.0).max(target - (COVER + 14.0 + 26.0 + 16.0));
+            let shown = title_width(f.sh, t).max(target - (COVER + WAVE));
             let Some(keys) = st.keys.filter(|k| k.monitor == ctx.monitor && st.cfg.pill.keys) else {
-                if lyric_room(st) {
-                    f.add(LYRIC.min(ctx.w * 0.16).max(target - (COVER + 14.0 + 26.0 + 16.0)), |ui, r| sung(ui, st, t, r));
+                if lyric_room(st, ctx.monitor) {
+                    f.add(lyric_width(ctx).max(target - (COVER + WAVE)), |ui, r| sung(ui, st, t, r));
                 } else {
                     f.add(shown, |ui, r| song(ui, st, t, r));
                 }
@@ -1793,9 +2071,14 @@ fn says(f: &mut Flow, st: &State, ctx: Ctx, what: Pill, wide: f32) {
             // A video on its own leads nowhere, so there is only one key.
             let count = if t.can_prev || t.can_next { 3.0 } else { 1.0 };
             let left = (keys.width - COVER - count * KEY - 14.0).max(0.0);
+            let words = st.cfg.pill.cover && singing(st, ctx.monitor);
             f.add(left, |ui, r| {
                 if left >= TITLE {
-                    song(ui, st, t, r);
+                    if words {
+                        sung(ui, st, t, r);
+                    } else {
+                        song(ui, st, t, r);
+                    }
                 }
             });
             f.gap(6.0);
@@ -1819,7 +2102,7 @@ fn says(f: &mut Flow, st: &State, ctx: Ctx, what: Pill, wide: f32) {
             f.x = keys.width;
         }
         Pill::Timer => {
-            let Some(t) = &st.timer else { return };
+            let Some(t) = st.timers.first() else { return };
             let (time, full) = t.shown();
             f.gap(10.0);
             f.add(28.0, |ui, r| {
@@ -1830,25 +2113,14 @@ fn says(f: &mut Flow, st: &State, ctx: Ctx, what: Pill, wide: f32) {
             let like = if t.counts_up() { time.replace(|c: char| c.is_ascii_digit(), "0") } else { countdown(t.total) };
             f.sized(&time, &like, 15.0, 600, c.text);
             f.gap(8.0);
-            f.text(
-                if t.paused.is_some() {
-                    tr("Paused")
-                } else if t.focus {
-                    tr("Focus")
-                } else if t.counts_up() {
-                    tr("Stopwatch")
-                } else {
-                    tr("Timer")
-                },
-                12.5,
-                400,
-                c.dim,
-            );
+            let name = if t.paused.is_some() { tr("Paused") } else { t.name() };
+            let others = st.timers.len() - 1;
+            f.text(&if others > 0 { format!("{name} +{others}") } else { name.into() }, 12.5, 400, c.dim);
             f.gap(10.0);
             f.add(30.0, |ui, r| {
                 let r = r.center(30.0, 30.0);
                 let (gl, l) = if t.paused.is_some() { (g::PLAY, tr("Resume")) } else { (g::PAUSE, tr("Pause")) };
-                ui.icon_button(r, gl, l, Act::TimerPause);
+                ui.icon_button(r, gl, l, Act::TimerPause(t.id));
             });
             f.gap(8.0);
         }
@@ -2031,6 +2303,7 @@ fn brief(f: &mut Flow, st: &State, what: Pill) {
             f.text(&list.len().to_string(), 13.0, 600, if waits { c.warn } else { c.text });
             f.gap(8.0);
         }
+        Pill::Media if st.cfg.pill.cover => f.add(f.h, cover),
         Pill::Media => {
             let Some(t) = &st.track else { return };
             let background = st.cfg.pill.fills_progress(c.edge.is_some());
@@ -2038,13 +2311,7 @@ fn brief(f: &mut Flow, st: &State, what: Pill) {
                 f.add(0.0, |ui, _| music_background(ui, st, t, true));
             }
             f.gap(8.0);
-            f.add(30.0, |ui, r| {
-                let r = r.center(30.0, 30.0);
-                match &st.cover {
-                    Some(k) => ui.p.image(&k.1, r, 9.0, 1.0),
-                    None => ui.picture(&IconRef::App(t.app.clone()), r),
-                }
-            });
+            f.add(30.0, cover);
             if !background && st.cfg.pill.progress && t.duration > 0.0 {
                 f.gap(5.0);
                 f.add(2.0, |ui, r| {
@@ -2058,7 +2325,7 @@ fn brief(f: &mut Flow, st: &State, what: Pill) {
             f.gap(9.0);
         }
         Pill::Timer => {
-            let Some(t) = &st.timer else { return };
+            let Some(t) = st.timers.first() else { return };
             let (time, full) = t.shown();
             f.gap(9.0);
             f.add(28.0, |ui, r| {
@@ -2320,17 +2587,21 @@ mod tests {
             can_next: true,
             can_prev: true,
             can_seek: true,
+            repeat: ardor_platform::media::Repeat::Off,
+            can_repeat: false,
+            shuffle: false,
+            can_shuffle: false,
             source: None,
             sources: 1,
         });
-        assert!(!singing(&st) && lyric_room(&st), "waiting for the lyrics keeps the lyric width");
+        assert!(!singing(&st, 0) && lyric_room(&st, 0), "waiting for the lyrics keeps the lyric width");
         st.lyrics = Some(vec![Line { at: 1.0, text: "la".into() }].into());
-        assert!(singing(&st) && lyric_room(&st));
+        assert!(singing(&st, 0) && lyric_room(&st, 0));
         st.lyrics = Some(Vec::new().into());
-        assert!(!singing(&st) && !lyric_room(&st), "a song without lyrics goes back to its title");
+        assert!(!singing(&st, 0) && !lyric_room(&st, 0), "a song without lyrics goes back to its title");
         st.lyrics = None;
         st.track.as_mut().unwrap().playing = false;
-        assert!(!singing(&st) && !lyric_room(&st), "a paused song goes back to its title");
+        assert!(!singing(&st, 0) && !lyric_room(&st, 0), "a paused song goes back to its title");
     }
     #[test]
     fn the_pill_keeps_its_width_while_the_volume_is_turned() {
@@ -2417,7 +2688,8 @@ mod tests {
         st.stats.mem_used += 1 << 30;
         let now = meters(&st);
         assert_ne!(now[0], was[0]);
-        assert_eq!(now[1..], was[1..]);
+        assert_ne!(now[5], was[5]);
+        assert_eq!(now[1..5], was[1..5]);
     }
 
     #[test]
@@ -2445,6 +2717,60 @@ mod tests {
         assert_eq!(says(false), ["0 KB/s", "88 KB/s", "1.3 MB/s", "14.9 MB/s", "298 MB/s"]);
         assert_eq!(says(true), ["0 Kbps", "720 Kbps", "11.2 Mbps", "125 Mbps", "2.5 Gbps"]);
         assert_eq!([false, true].map(|bits| super::wide_speed(&Bar { bits, ..Default::default() })), ["88.8 MB/s", "88.8 Mbps"]);
+    }
+
+    #[test]
+    fn scrolling_moves_the_buttons_and_keeps_both_ends_in_more_apps() {
+        use super::*;
+        let easel = crate::ui::tests::Easel::new();
+        let mut st = crate::ui::tests::state();
+        st.cfg.bar.recycle_bin = true;
+        st.tasks = (0..8).map(|index| ardor_core::tasks::Task { id: index.to_string(), pinned: true, ..Default::default() }).collect();
+        let ctx = Ctx { apps: 3, monitor: 1, w: 900.0, h: 600.0 };
+        let names = |out: &Out| out.spots.iter().filter_map(|spot| spot.act.app().cloned()).collect::<Vec<_>>();
+        let fixed = |out: &Out| out.spots.iter().filter(|spot| spot.act.app().is_none()).map(|spot| spot.r).collect::<Vec<_>>();
+        for (edge, rtl) in [(Edge::Bottom, false), (Edge::Bottom, true), (Edge::Right, false)] {
+            (st.cfg.bar.edge, st.rtl) = (edge, rtl);
+            st.app_views.clear();
+            let (width, height) = (10.0 + 6.0 * slot(&st), high(&st));
+            let draw_bar = |state: &State| easel.draw(state, ctx, edge.turn((width, height)), |ui| draw(ui, Island::Apps));
+            let before = draw_bar(&st);
+            assert_eq!(names(&before), ["0", "1", "2"]);
+            let view = st.app_views.entry(ctx.monitor).or_default();
+            view.resize(8, 3);
+            view.wheel(-120, false, std::time::Instant::now(), true);
+            let after = draw_bar(&st);
+            assert_eq!(names(&after), ["1", "2", "3"]);
+            assert_eq!(fixed(&before), fixed(&after));
+            let more = easel.draw(&st, ctx, (420.0, 86.0), |ui| crate::views::widgets::body(ui, &What::Widget(Island::Apps)));
+            assert_eq!(names(&more), ["0", "4", "5", "6", "7"]);
+            st.app_views.get_mut(&ctx.monitor).unwrap().wheel(-60, true, std::time::Instant::now(), false);
+            let half = draw_bar(&st);
+            assert_eq!(names(&half), ["1", "2", "3", "4"]);
+            let (clip, _) = half.app_strip.unwrap();
+            for spot in half.spots.iter().filter(|spot| spot.act.app().is_some()) {
+                assert!(spot.r.x >= clip.x && spot.r.y >= clip.y && spot.r.right() <= clip.right() && spot.r.bottom() <= clip.bottom());
+            }
+            assert!(st.reveal_app(ctx, &st.apps_on(ctx.monitor)[7]));
+            assert_eq!(names(&draw_bar(&st)), ["5", "6", "7"]);
+            assert_eq!(st.app_start(Ctx { monitor: 2, ..ctx }, 8), 0.0);
+        }
+    }
+
+    #[test]
+    fn a_number_key_counts_apps_even_when_each_window_has_its_own_button() {
+        use super::*;
+        let mut st = crate::ui::tests::state();
+        st.cfg.bar.several = Several::Apart;
+        st.tasks = vec![ardor_core::tasks::Task { id: "Mail".into(), windows: vec![1, 2, 3], pinned: true }, ardor_core::tasks::Task { id: "Notes".into(), windows: vec![4], pinned: false }];
+        let ctx = Ctx { apps: 2, monitor: 1, w: 900.0, h: 600.0 };
+        let apps = st.apps_on(ctx.monitor);
+        assert!(st.reveal_app(ctx, &apps[1]));
+        assert_eq!(st.app_start(ctx, 4), 2.0);
+        assert_eq!(st.app_start(ctx, 2), 0.0);
+        st.opened = vec![2, 1, 3, 4];
+        assert!(st.reveal_app(ctx, &apps[0]));
+        assert_eq!(st.app_start(ctx, 4), 1.0);
     }
 
     #[test]
@@ -2530,6 +2856,86 @@ mod tests {
     }
 
     #[test]
+    fn a_cover_alone_tells_the_rest_when_it_is_pointed_at() {
+        use super::*;
+        use ardor_core::config::Edge;
+        let sh = ardor_compose::Gfx::fonts().unwrap();
+        let ctx = Ctx { apps: 4, monitor: 0, w: 1920.0, h: 1080.0 };
+        let mut st = State::new(Default::default(), plain());
+        st.track = Some(crate::state::tests::track("player", true));
+        st.cfg.pill.progress = true;
+        st.lyrics = Some([ardor_core::lyrics::Line { at: 0.0, text: "La".into() }].into());
+        assert!(singing(&st, 0));
+        st.lyrics = None;
+        let whole = size(&st, &sh, ctx, Island::Pill);
+        st.cfg.pill.cover = true;
+        for edge in Edge::ALL.iter().copied() {
+            (st.cfg.bar.edge, st.keys) = (edge, None);
+            assert_eq!(size(&st, &sh, ctx, Island::Pill), (pill_h(&st), pill_h(&st)), "{edge:?}");
+            // The keys do not take the place of a title that nobody has seen yet, however short it is.
+            for (keys, title) in [(false, "Northern Lights"), (true, "Northern Lights"), (true, "Up"), (true, "Northern Lights over the Old Harbour")] {
+                st.cfg.pill.keys = keys;
+                st.track.as_mut().unwrap().title = title.into();
+                let width = pill_width(&st, &sh, ctx);
+                st.keys = Some(Keys { monitor: 0, width, hold: false });
+                assert_eq!(size(&st, &sh, ctx, Island::Pill), (width, pill_h(&st)), "{edge:?} {title}");
+                if keys {
+                    assert!(width - COVER - KEYS >= title_width(&sh, st.track.as_ref().unwrap()).max(TITLE), "{edge:?} {title}");
+                } else {
+                    assert_eq!(width, whole.0, "{edge:?}");
+                }
+            }
+        }
+        // What else there is to say is as wide as ever.
+        st.keys = None;
+        st.cfg.bar.edge = Edge::Bottom;
+        st.volume_until = Some(std::time::Instant::now() + std::time::Duration::from_secs(60));
+        assert!(size(&st, &sh, ctx, Island::Pill).0 > pill_h(&st));
+        st.lyrics = Some([ardor_core::lyrics::Line { at: 0.0, text: "La".into() }].into());
+        assert!(!singing(&st, 0), "nobody would see the words");
+    }
+
+    #[test]
+    fn a_cover_alone_has_the_words_for_the_pointer() {
+        use super::*;
+        use ardor_core::config::Edge;
+        let sh = ardor_compose::Gfx::fonts().unwrap();
+        let ctx = Ctx { apps: 4, monitor: 0, w: 1920.0, h: 1080.0 };
+        let mut st = State::new(Default::default(), plain());
+        st.track = Some(crate::state::tests::track("player", true));
+        st.track.as_mut().unwrap().duration = 200.0;
+        (st.cfg.pill.cover, st.cfg.pill.lyrics) = (true, true);
+        let line = ardor_core::lyrics::Line { at: 0.0, text: "La".into() };
+        for edge in Edge::ALL.iter().copied() {
+            for keys in [true, false] {
+                (st.cfg.bar.edge, st.cfg.pill.keys, st.keys) = (edge, keys, None);
+                st.lyrics = Some(Vec::new().into());
+                let without = pill_width(&st, &sh, ctx);
+                st.lyrics = None;
+                let asked = pill_width(&st, &sh, ctx);
+                st.lyrics = Some(vec![line.clone()].into());
+                let width = pill_width(&st, &sh, ctx);
+                assert!(asked == width && without < width, "{edge:?}: they come into a place that is there already");
+                assert!(!singing(&st, 0));
+                assert_eq!(size(&st, &sh, ctx, Island::Pill), (pill_h(&st), pill_h(&st)), "{edge:?}");
+                st.keys = Some(Keys { monitor: 0, width, hold: false });
+                assert_eq!((singing(&st, 0), singing(&st, 1)), (true, false), "where it is pointed at");
+                assert_eq!(size(&st, &sh, ctx, Island::Pill), (width, pill_h(&st)), "{edge:?} {keys}");
+                st.track.as_mut().unwrap().playing = false;
+                assert!(singing(&st, 0), "a pause leaves them there");
+                st.track.as_mut().unwrap().playing = true;
+                // The song before had none, and the pill keeps its width.
+                st.keys = Some(Keys { monitor: 0, width: COVER + TITLE + KEYS, hold: false });
+                assert_eq!(singing(&st, 0), !keys);
+            }
+        }
+        // A new song only says its name.
+        st.keys = None;
+        st.song_until = Some(std::time::Instant::now() + std::time::Duration::from_secs(60));
+        assert!(!singing(&st, 0));
+    }
+
+    #[test]
     fn a_magnified_icon_leaves_its_dot_free() {
         use super::*;
         use ardor_core::config::Bar;
@@ -2557,7 +2963,7 @@ mod tests {
         assert_eq!(says(&st), "Not connected · Volume 40% · 78%, 2h 5m left");
         (st.battery, st.sound.muted) = (None, true);
         assert_eq!(says(&st), "Not connected · Muted");
-        st.net.name = "Lighthouse".into();
+        (st.net.name, st.net.online) = ("Lighthouse".into(), true);
         st.cfg.status.show(Symbol::Sound, false);
         assert_eq!((says(&st), opens_quick(&st)), ("Lighthouse".into(), true));
         st.net.flight = true;
@@ -2578,6 +2984,21 @@ mod tests {
         st.cfg.status.hidden = Symbol::ALL.to_vec();
         let time = size(&st, &sh, ctx, Island::Status).0;
         assert!(time > 40.0 && time < whole, "{time} {whole}");
+    }
+    #[test]
+    fn a_network_says_when_it_does_not_lead_to_the_internet() {
+        use super::*;
+        let mut st = State::new(Default::default(), plain());
+        let mut says = |online, portal| {
+            (st.net.name, st.net.online, st.net.portal) = ("Lighthouse".into(), online, portal);
+            status(&st).into_iter().find(|s| s.starts_with("Lighthouse")).unwrap()
+        };
+        assert_eq!([says(true, false), says(false, false), says(false, true)], ["Lighthouse", "Lighthouse, No internet", "Lighthouse, Sign-in needed"]);
+        // As on a plane.
+        st.net.flight = true;
+        assert!(status(&st).contains(&"Airplane mode Lighthouse, Sign-in needed".into()));
+        st.net.name.clear();
+        assert_eq!(cut_off(&st), None, "without a connection nothing keeps it from the internet");
     }
     #[test]
     fn a_battery_stands_out_when_something_is_up() {

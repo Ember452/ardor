@@ -533,6 +533,7 @@ pub fn island_name(i: Island) -> &'static str {
         Island::StickyNotes => tr("Sticky notes"),
         Island::Pill => tr("Pill"),
         Island::Apps => tr("Apps"),
+        Island::System => tr("System monitor"),
         Island::Memory => tr("Memory"),
         Island::Cpu => tr("Processor"),
         Island::Gpu => tr("Graphics card"),
@@ -551,7 +552,7 @@ pub fn island_name(i: Island) -> &'static str {
 /// The keys whose settings are on a page.
 fn keys_of(p: Page) -> &'static [&'static str] {
     match p {
-        Page::General => &["general.language", "general.size", "general.replace_taskbar", "games.step_aside", "tools.task_manager", "tools.file_manager", "tools.settings"],
+        Page::General => &["general.language", "general.size", "general.replace_taskbar", "games.step_aside", "tools.task_manager", "tools.file_manager", "tools.settings", "tools.disk_cleaner"],
         Page::Look => &[
             "look.theme",
             "look.preset",
@@ -576,6 +577,7 @@ fn keys_of(p: Page) -> &'static [&'static str] {
             "bar.floating_panels",
             "bar.hover_lift",
             "bar.hide",
+            "bar.hide_delay_seconds",
             "bar.edge_glow",
             "bar.edge_glow_apps",
             "bar.edge_glow_seconds",
@@ -596,6 +598,7 @@ fn keys_of(p: Page) -> &'static [&'static str] {
             "bar.left",
             "bar.right",
             "bar.meters",
+            "bar.system_curve",
             "bar.memory_alert",
             "bar.disk",
             "bar.drive",
@@ -610,6 +613,7 @@ fn keys_of(p: Page) -> &'static [&'static str] {
             "status.date",
             "status.two_lines",
             "status.calendar",
+            "status.zones",
             "status.hidden",
             "status.battery_percent",
             "status.devices",
@@ -626,6 +630,7 @@ fn keys_of(p: Page) -> &'static [&'static str] {
             "pill.level",
             "pill.width",
             "pill.music",
+            "pill.cover",
             "pill.keys",
             "pill.progress",
             "pill.progress_background",
@@ -638,10 +643,13 @@ fn keys_of(p: Page) -> &'static [&'static str] {
             "bar.icon_size",
             "bar.magnify",
             "bar.growth",
+            "bar.neighbours",
             "bar.hop",
             "bar.round_icons",
             "bar.recycle_bin",
+            "bar.running_only",
             "bar.middle_click_closes",
+            "bar.open_on_screen",
             "bar.several",
             "bar.wheel",
             "bar.marks",
@@ -674,12 +682,13 @@ fn keys_of(p: Page) -> &'static [&'static str] {
             "home.timers",
             "home.ring",
         ],
-        Page::Quick => &["quick.tiles", "quick.wide", "quick.percent", "quick.all_screens", "quick.chime", "quick.drives"],
+        Page::Quick => &["quick.tiles", "quick.wide", "quick.percent", "quick.all_screens", "quick.chime", "quick.drives", "quick.at_pill"],
         Page::Search => &[
             "search.engine",
             "search.files",
             "search.everything",
             "search.windows_start",
+            "search.start_on_hover",
             "search.start_at",
             "search.start_size",
             "search.pinned",
@@ -781,8 +790,11 @@ fn general(l: &mut List) {
     l.toggle(tr("Step aside for games"), tr("Hides the bar in full-screen games. Win and Alt+Tab follow your shortcut settings"), cfg.games.step_aside, |c| c.games.step_aside ^= true);
     // What stands in for a program of Windows is named while this is closed, so that it is found again.
     let stand = |t: Tool, name| (cfg.tools.chosen(t).is_some(), name);
-    let summary = chosen([stand(Tool::TaskManager, tr("Task Manager")), stand(Tool::Files, tr("File manager")), stand(Tool::Settings, tr("Windows settings"))], tr("As in Windows"));
-    if l.section_fold("general.programs", tr("Programs"), &summary, &["tools.task_manager", "tools.file_manager", "tools.settings"]) {
+    let summary = chosen(
+        [stand(Tool::TaskManager, tr("Task Manager")), stand(Tool::Files, tr("File manager")), stand(Tool::Settings, tr("Windows settings")), stand(Tool::Cleaner, tr("Disk cleanup"))],
+        tr("As in Windows"),
+    );
+    if l.section_fold("general.programs", tr("Programs"), &summary, &["tools.task_manager", "tools.file_manager", "tools.settings", "tools.disk_cleaner"]) {
         stand_ins(l);
     }
     l.section(tr("Privacy"));
@@ -799,7 +811,7 @@ fn general(l: &mut List) {
 
 /// The three programs of Windows another one can take the place of.
 fn stand_ins(l: &mut List) {
-    for (t, title) in [(Tool::TaskManager, tr("Task Manager")), (Tool::Files, tr("File manager")), (Tool::Settings, tr("Windows settings"))] {
+    for (t, title) in [(Tool::TaskManager, tr("Task Manager")), (Tool::Files, tr("File manager")), (Tool::Settings, tr("Windows settings")), (Tool::Cleaner, tr("Disk cleanup"))] {
         match l.ui.st.cfg.tools.chosen(t) {
             Some(p) => l.button(title, p, tr("Reset"), Act::Set(Rc::new(move |c| c.tools.slot(t).clear()))),
             None => l.button(title, tr("The one that comes with Windows"), tr("Choose"), Act::ChooseTool(t)),
@@ -965,6 +977,11 @@ fn bar(l: &mut List) {
     hiding_note(l, cfg.bar.hide);
     // What happens while the bar is away is in sight; how it glows is a detail, folded away until one of it is changed.
     let hidden = cfg.bar.hide != Hide::Never || st.choice().iter().any(|d| cfg.bar.hide_on(&d.key) != Hide::Never);
+    if hidden {
+        let delay = cfg.bar.hide_delay_seconds;
+        let label = if delay == 0 { tr("Off").to_string() } else { ardor_core::i18n::exact(delay as i64) };
+        l.amount(tr("Delay before hiding"), &label, delay as f32 / Bar::HIDE_DELAY_MAX as f32, Slide::HideDelay);
+    }
     let (glow, apps, seconds) = (cfg.bar.edge_glow, cfg.bar.edge_glow_apps, cfg.bar.edge_glow_seconds);
     let summary = chosen([(glow, tr("Glow at the screen edge").to_string()), (apps, format!("{} · {seconds} s", tr("Glow when an app opens or flashes")))], tr("Off"));
     l.under_not(hidden, tr("Hide by itself"), tr("Never"), |l| {
@@ -1067,6 +1084,15 @@ fn islands(l: &mut List) {
                 l.pick(island_name(i), sub, &places)
             }
         }
+        if i == Island::System && now.is_some() {
+            l.toggle(tr("Show CPU curve"), "", cfg.bar.system_curve, |c| c.bar.system_curve ^= true);
+            if cfg.bar.zone(Island::Disk).is_none() {
+                l.pick(tr("Disk readout"), "", picks!(cfg.bar.disk, bar.disk; tr("Free space") => DiskShows::Free, tr("Activity") => DiskShows::Activity, tr("Speeds") => DiskShows::Speed));
+            }
+        }
+        if i == Island::System && now.is_none() && [Island::Memory, Island::Cpu, Island::Disk].into_iter().any(|x| cfg.bar.zone(x).is_some()) {
+            l.button(tr("Combine CPU, memory and disk"), tr("Merge into one system monitor capsule"), tr("Merge"), Act::Set(Rc::new(|c: &mut Config| c.bar.merge_system())));
+        }
         // Whose contributions the island shows is set beside it.
         if i == Island::Github {
             l.field("GitHub", tr("Shows public contributions of this user"), Field::Github, tr("User name"));
@@ -1127,7 +1153,25 @@ fn islands(l: &mut List) {
     if !super::bar::opens_quick(st) {
         l.note(tr("Right-click the bar to open the quick settings."));
     }
+    zones(l);
     weather(l);
+}
+
+/// Each says how late it is there, so that one sees at once what it is for.
+fn zones(l: &mut List) {
+    let st = l.ui.st;
+    l.section(tr("Clocks for other time zones"));
+    for id in &st.cfg.status.zones {
+        let clock = st.clocks.iter().find(|k| k.id == *id);
+        let sub = clock.map_or(String::new(), |k| {
+            let (time, day) = st.elsewhere(k);
+            [day, &time].join(" ").trim_start().into()
+        });
+        let gone = id.clone();
+        // One that Windows does not know goes by what stands in the settings.
+        l.button(clock.map_or(id, |k| &k.name), &sub, tr("Remove"), Act::Set(Rc::new(move |c| c.status.zones.retain(|z| *z != gone))));
+    }
+    l.button(tr("Add a time zone"), tr("Shown in Home, in the calendar, and when you point at the clock"), tr("Choose"), Act::Open(What::Menu(Menu::Zones)));
 }
 
 /// What the meters on the bar measure, and of what: folded away, as it is only for those who have the island.
@@ -1296,6 +1340,7 @@ fn music(l: &mut List) {
             l.switch(&title, "", on, Act::Set(Rc::new(move |c| if on { c.pill.quiet.push(app.clone()) } else { c.pill.quiet.retain(|q| *q != app) })));
         }
         l.toggle(tr("Show new songs in the pill"), tr("For a moment, also while it shows something else"), cfg.home.new_songs, |c| c.home.new_songs ^= true);
+        l.toggle(tr("Only the cover"), tr("The title comes out while you point at the pill"), cfg.pill.cover, |c| c.pill.cover ^= true);
         l.toggle(tr("Keys for the music"), tr("Previous, pause and next while you point at the pill"), cfg.pill.keys, |c| c.pill.keys ^= true);
         let about = if cfg.pill.fills_progress(st.pal.edge.is_some()) { "" } else { tr("A thin line at the bottom of the pill") };
         l.toggle(tr("How far the song is"), about, cfg.pill.progress, |c| c.pill.progress ^= true);
@@ -1313,7 +1358,13 @@ fn apps(l: &mut List) {
     let st = l.ui.st;
     let cfg = &st.cfg;
     l.section(tr("On the bar"));
+    l.toggle(tr("Show only running apps on the taskbar"), "", cfg.bar.running_only, |c| c.bar.running_only ^= true);
     l.toggle(tr("Middle-click to close an app"), tr("Closes all its windows instead of opening a new one"), cfg.bar.middle_click_closes, |c| c.bar.middle_click_closes ^= true);
+    l.pick(
+        tr("Open on the clicked screen"),
+        tr("Open or move to that screen"),
+        picks!(cfg.bar.open_on_screen, bar.open_on_screen; tr("Off") => OpenOnScreen::Off, tr("New windows") => OpenOnScreen::New, tr("All windows") => OpenOnScreen::All),
+    );
     l.pick(tr("Several windows of an app"), "", picks!(cfg.bar.several, bar.several; tr("Next one") => Several::Next, tr("Show all") => Several::Show, tr("An icon each") => Several::Apart));
     let apart = cfg.bar.several == Several::Apart;
     let titles = cfg.bar.titles;
@@ -1349,6 +1400,7 @@ fn apps(l: &mut List) {
     l.under(cfg.bar.magnify, tr("Magnify icons"), |l| {
         let v = (cfg.bar.growth - Bar::GROWTH_MIN) / (Bar::GROWTH_MAX - Bar::GROWTH_MIN);
         l.amount(tr("How much they grow"), &ardor_core::i18n::percent((cfg.bar.growth * 100.0).round() as u8), v, Slide::Growth);
+        l.toggle(tr("Neighbours grow too"), "", cfg.bar.neighbours, |c| c.bar.neighbours ^= true);
     });
     l.under_value(cfg.look.style == MotionStyle::Springy, tr("Character"), tr("Springy"), |l| {
         l.toggle(tr("Let icons hop"), tr("On a click, while an app starts and when it wants attention"), cfg.bar.hop, |c| c.bar.hop ^= true)
@@ -1505,6 +1557,7 @@ fn focus_rows(l: &mut List) {
 fn quick(l: &mut List) {
     let st = l.ui.st;
     let there = |t: &Tile, wide| st.cfg.quick.is_wide(*t) == wide && super::quick::useful(st, *t);
+    l.pick(tr("Quick settings"), "", picks!(st.cfg.quick.at_pill, quick.at_pill; tr("At its button") => false, tr("At the pill") => true));
     for (wide, title) in [(true, tr("Wide tiles")), (false, tr("Small tiles"))] {
         l.section(title);
         let shown: Vec<Tile> = st.cfg.quick.tiles.iter().copied().filter(|t| there(t, wide)).collect();
@@ -1575,6 +1628,9 @@ fn search(l: &mut List) {
     }
     l.choose(tr("Start button"), if now == StartButton::Hidden && cfg.general.win_key { tr("The Windows key still opens Start") } else { "" }, &buttons);
     l.toggle(tr("Use the Start menu of Windows"), if cfg.general.search_key { tr("Win+S still opens this one") } else { "" }, cfg.search.windows_start, |c| c.search.windows_start ^= true);
+    if !cfg.search.windows_start {
+        l.toggle(tr("Type to search while pointing at Start"), "", cfg.search.start_on_hover, |c| c.search.start_on_hover ^= true);
+    }
     // Floating panels are at their buttons, and so is Start then.
     let places = [(tr("At the pill"), StartAt::Pill), (tr("In the middle"), StartAt::Middle), (tr("At the bar"), StartAt::Bar), (tr("At its button"), StartAt::Button)];
     let places = &places[(cfg.bar.floating_panels || !l.ui.st.has_horizontal_bar()) as usize..];
@@ -1625,7 +1681,15 @@ fn alerts(l: &mut List) {
     l.section(tr("Notifications"));
     l.toggle(tr("Do not disturb"), tr("New ones wait quietly in the home panel"), cfg.alerts.do_not_disturb, |c| c.alerts.do_not_disturb ^= true);
     l.toggle(tr("Quiet while the screen is shared"), tr("Or recorded, or shown the same by a projector"), cfg.alerts.quiet_shared, |c| c.alerts.quiet_shared ^= true);
-    let places = [(tr("Off"), None), (tr("Pill"), Some(Corner::Off)), ("↖", Some(Corner::TopLeft)), ("↗", Some(Corner::TopRight)), ("↙", Some(Corner::BottomLeft)), ("↘", Some(Corner::BottomRight))];
+    let places = [
+        (tr("Off"), None),
+        (tr("Pill"), Some(Corner::Off)),
+        ("↖", Some(Corner::TopLeft)),
+        ("↑", Some(Corner::Top)),
+        ("↗", Some(Corner::TopRight)),
+        ("↙", Some(Corner::BottomLeft)),
+        ("↘", Some(Corner::BottomRight)),
+    ];
     let place = cfg.alerts.in_pill.then_some(cfg.alerts.card);
     let set = |p: Option<Corner>| Rc::new(move |c: &mut Config| (c.alerts.in_pill, c.alerts.card) = (p.is_some(), p.unwrap_or(Corner::Off))) as Change;
     l.pick(tr("Show new ones"), tr("In the pill or in a corner of the screen"), &places.map(|(name, p)| (name, p == place, set(p))));
@@ -1728,6 +1792,7 @@ fn keys(l: &mut List) {
         ("Win", tr("Start and search")),
         ("Win + 1…9", tr("Open or switch to an app on the bar")),
         ("Win + Shift + 1…9", tr("New window of that app")),
+        ("Win + Ctrl + Shift + 1…9", tr("Run as administrator")),
         ("Win + A", tr("Quick settings")),
         ("Win + X", tr("System tools")),
         ("Win + N", tr("Notifications")),
@@ -1738,8 +1803,8 @@ fn keys(l: &mut List) {
         ("Ctrl + ↵", tr("Open a result as administrator")),
         ("Esc", tr("Close")),
     ] {
-        if let Some(q) = l.row(t, "", 190.0) {
-            let w = l.ui.p.measure(k, 12.5, 600) + 20.0;
+        let w = l.ui.p.measure(k, 12.5, 600) + 20.0;
+        if let Some(q) = l.row(t, "", w.max(190.0)) {
             let r = rect(q.right() - w, q.cy() - 13.0, w, 26.0);
             l.ui.plate(r, 8.0, l.ui.c.track);
             l.ui.center(k, r, 12.5, 600, l.ui.c.dim);
@@ -2008,6 +2073,19 @@ mod tests {
     }
 
     #[test]
+    fn running_only_can_be_found_toggled_and_reset_from_apps() {
+        let mut st = state();
+        let easel = Easel::new();
+        st.drafts.insert(Field::Find, TextBox::new("running apps"));
+        let out = easel.draw(&st, screen(1080.0), (W - NAV, H), |ui| body(ui, Page::General));
+        let toggle = out.spots.iter().find(|s| s.label == tr("Show only running apps on the taskbar")).unwrap();
+        assert_eq!(toggle.role, Role::Toggle(false));
+        let Act::Set(change) = &toggle.act else { panic!("expected a setting") };
+        change(&mut st.cfg);
+        assert!(st.cfg.bar.running_only);
+        assert!(!st.cfg.reset(&reset(Page::Apps).1).bar.running_only);
+    }
+    #[test]
     fn every_setting_is_on_one_page_or_stays_when_all_start_over() {
         // What people have put together themselves, or what is not on a page at all.
         let stays = [
@@ -2018,6 +2096,7 @@ mod tests {
             "bar.screen_pins",
             "bar.folders",
             "bar.start_pins",
+            "bar.quick_launch",
             "bar.hidden_apps",
             "bar.always_show",
             "bar.icons",

@@ -2,7 +2,10 @@
 //! a column, and what is a width here is a height there.
 
 use crate::config::Edge;
+use crate::finger::Glide;
+use crate::wheel::{Steps, NOTCH};
 use crate::{rect, Rect};
+use std::time::Instant;
 
 /// A place as the bar sees it: where along the bar it begins and how long it is, how far from the edge of the screen it
 /// begins and how deep it reaches into it. For a bar that lies those are a width and a height, for an upright one the
@@ -66,6 +69,17 @@ impl Edge {
         let ((x, y), (w, h)) = (self.turn((s.at, y)), self.turn((s.len, s.deep)));
         rect(x, y, w, h)
     }
+}
+
+/// A point inside an island can land on the padding between a button and the screen edge.
+/// Keep a hit on the page itself ahead of one projected from the edge. Empty chrome still owns the point.
+/// `projected_hit` is used for a point in the island's own padding: buttons that can be moved by themselves
+/// leave that padding to the island, as beside them the bar itself is taken.
+pub fn bar_hit<T>(local: Option<(f32, f32)>, projected: impl FnOnce() -> Option<(f32, f32)>, hit: impl Fn(f32, f32) -> Option<T>, projected_hit: impl Fn(f32, f32) -> Option<T>) -> Option<Option<T>> {
+    if let Some((x, y)) = local {
+        return Some(hit(x, y).or_else(|| projected().and_then(|(x, y)| projected_hit(x, y))));
+    }
+    projected().map(|(x, y)| hit(x, y))
 }
 
 /// The played part of a music pill: left to right when lying down and top to bottom when upright.
@@ -185,6 +199,70 @@ pub fn fit_apps(count: usize, slot: f32, pad: f32, room: f32) -> usize {
         count
     } else {
         slots.saturating_sub(1)
+    }
+}
+
+/// The beginning of the app strip on one screen, kept apart from the others. It counts in slots, and the apps at
+/// either end may be shown in part.
+#[derive(Default)]
+pub struct AppViewport {
+    count: usize,
+    capacity: usize,
+    start: f32,
+    glide: Glide,
+}
+
+impl AppViewport {
+    pub fn start(&self) -> f32 {
+        self.start
+    }
+
+    /// `capacity` already leaves out the slot of the "more apps" button.
+    pub fn resize(&mut self, count: usize, capacity: usize) {
+        if (count, capacity) != (self.count, self.capacity) {
+            (self.count, self.capacity) = (count, capacity);
+            self.start = self.start.min(self.last());
+            self.glide = Glide::default();
+        }
+    }
+
+    fn last(&self) -> f32 {
+        if self.capacity == 0 {
+            return 0.0;
+        }
+        self.count.saturating_sub(self.capacity) as f32
+    }
+
+    /// Scroll towards the apps after the ones in sight. Says whether the target moved.
+    pub fn wheel(&mut self, delta: i32, fine: bool, now: Instant, animate: bool) -> bool {
+        let last = self.last();
+        if delta == 0 || last == 0.0 {
+            return false;
+        }
+        let slots = if fine { -(delta as f32) / NOTCH as f32 } else { -Steps::notches(delta) as f32 };
+        let by = if fine && animate {
+            self.glide.advance(slots, now)
+        } else {
+            self.glide = Glide::default();
+            slots
+        };
+        let before = self.start;
+        self.start = (before + by).clamp(0.0, last);
+        if self.start == 0.0 || self.start == last {
+            self.glide = Glide::default();
+        }
+        self.start != before
+    }
+
+    /// When an app is chosen with the keyboard, move only as far as it takes to show it whole.
+    pub fn reveal(&mut self, index: usize) -> bool {
+        if self.capacity == 0 || index >= self.count {
+            return false;
+        }
+        let before = self.start;
+        self.start = before.clamp((index + 1).saturating_sub(self.capacity) as f32, index as f32);
+        self.glide = Glide::default();
+        self.start != before
     }
 }
 
@@ -375,6 +453,32 @@ mod tests {
         }
     }
     #[test]
+    fn padding_does_not_interrupt_a_button_on_the_way_to_the_edge() {
+        for edge in [Edge::Top, Edge::Bottom, Edge::Left, Edge::Right] {
+            let size = edge.turn((84.0, 48.0));
+            let button = edge.place(size, Seat { at: 2.0, len: 38.0, off: 7.0, deep: 34.0 });
+            for offset in -8..=24 {
+                let p = edge.place(size, Seat { at: 20.0, off: offset as f32, ..Seat::default() });
+                let local = rect(0.0, 0.0, size.0, size.1).contains(p.x, p.y).then_some((p.x, p.y));
+                let hit = |x, y| button.contains(x, y).then_some(1);
+                let target = bar_hit(local, || Some(edge.turn((20.0, 24.0))), hit, hit);
+                assert_eq!(target, Some(Some(1)), "{edge:?} at {offset}");
+            }
+        }
+    }
+    #[test]
+    fn direct_hits_win_and_blank_chrome_still_blocks_the_surface_behind_it() {
+        assert_eq!(bar_hit(Some((1.0, 2.0)), || panic!(), |_, y| Some(y), |_, _| None), Some(Some(2.0)));
+        assert_eq!(bar_hit(Some((1.0, 2.0)), || None, |_, _| None::<u8>, |_, _| None), Some(None));
+        assert_eq!(bar_hit(None, || None, |_, _| None::<u8>, |_, _| None), None);
+        // A point in the island's own padding does not fall to a button that moves by itself.
+        let blocked = |_, _| None::<u8>;
+        let allowed = |_, _| Some(1u8);
+        assert_eq!(bar_hit(Some((1.0, 2.0)), || Some((3.0, 4.0)), blocked, allowed), Some(Some(1)));
+        assert_eq!(bar_hit(Some((1.0, 2.0)), || Some((3.0, 4.0)), blocked, blocked), Some(None));
+        assert_eq!(bar_hit(None, || Some((3.0, 4.0)), allowed, blocked), Some(Some(1)));
+    }
+    #[test]
     fn a_place_is_the_same_seen_from_every_edge() {
         let screen = (1920.0, 1080.0);
         let seat = Seat { at: 100.0, len: 42.0, off: 8.0, deep: 46.0 };
@@ -536,6 +640,86 @@ mod tests {
         assert_eq!(fit_apps(5, 40.0, 10.0, 210.0), 5);
         assert_eq!(fit_apps(6, 40.0, 10.0, 210.0), 4);
         assert_eq!(fit_apps(3, 40.0, 10.0, 0.0), 0);
+    }
+    #[test]
+    fn notches_move_one_app_and_never_scroll_past_the_ends() {
+        let (mut apps, now) = (AppViewport::default(), Instant::now());
+        apps.resize(7, 4);
+        for (delta, start) in [(120, 0.0), (-120, 1.0), (-240, 3.0), (-120, 3.0), (120, 2.0), (360, 0.0)] {
+            let moved = start != apps.start();
+            assert_eq!(apps.wheel(delta, false, now, true), moved);
+            assert_eq!(apps.start(), start);
+        }
+    }
+    #[test]
+    fn changes_to_the_list_or_screen_leave_no_empty_slots() {
+        let mut apps = AppViewport::default();
+        apps.resize(9, 3);
+        assert!(apps.reveal(8));
+        assert_eq!(apps.start(), 6.0);
+        apps.resize(9, 5);
+        assert_eq!(apps.start(), 4.0);
+        apps.resize(6, 5);
+        assert_eq!(apps.start(), 1.0);
+        for (count, capacity) in [(6, 0), (6, 6), (0, 6)] {
+            apps.resize(count, capacity);
+            assert!(!apps.wheel(-120, false, Instant::now(), true));
+            assert!(!apps.reveal(5));
+            assert_eq!(apps.start(), 0.0);
+        }
+    }
+    #[test]
+    fn keyboard_reveals_partial_slots_and_leaves_visible_apps_in_place() {
+        let (mut apps, now) = (AppViewport::default(), Instant::now());
+        apps.resize(8, 3);
+        assert!(apps.wheel(-30, true, now, true));
+        assert_eq!(apps.start(), 0.25);
+        assert!(!apps.reveal(2));
+        assert!(!apps.reveal(8));
+        assert_eq!(apps.start(), 0.25);
+        assert!(apps.reveal(3));
+        assert_eq!(apps.start(), 1.0);
+        apps.wheel(-30, true, now, true);
+        assert!(apps.reveal(1));
+        assert_eq!(apps.start(), 1.0);
+    }
+    #[test]
+    fn fine_reports_follow_the_swipe_with_one_bounded_glide() {
+        let (mut apps, now) = (AppViewport::default(), Instant::now());
+        apps.resize(20, 3);
+        let at = |i: u64| now + std::time::Duration::from_millis(i * 10);
+        for i in 0..32 {
+            apps.resize(20, 3);
+            let before = apps.start();
+            assert!(apps.wheel(-15, true, at(i), true));
+            assert!((0.0..0.5).contains(&(apps.start() - before)));
+        }
+        assert!(apps.start() > 4.0 && apps.start() <= 4.25);
+        // Windows also sends smaller and smaller inertia reports; the list must not go backwards.
+        for (i, delta) in [(32, -8), (33, -4), (34, -1)] {
+            let before = apps.start();
+            apps.wheel(delta, true, at(i), true);
+            assert!(apps.start() > before);
+        }
+        let before = apps.start();
+        apps.wheel(15, true, at(35), true);
+        assert_eq!(apps.start(), before - 0.125);
+        let before = apps.start();
+        apps.wheel(15, true, at(60), true);
+        assert_eq!(apps.start(), before - 0.125);
+    }
+    #[test]
+    fn reduced_motion_and_coalesced_reports_keep_the_exact_distance() {
+        let (mut apps, now) = (AppViewport::default(), Instant::now());
+        apps.resize(8, 3);
+        for i in 0..4 {
+            apps.wheel(-30, true, now + std::time::Duration::from_millis(i * 10), false);
+        }
+        assert_eq!(apps.start(), 1.0);
+        let later = now + std::time::Duration::from_secs(1);
+        apps.wheel(-30, true, later, true);
+        apps.wheel(-30, true, later, true);
+        assert_eq!(apps.start(), 1.5);
     }
     #[test]
     fn neighbours_wait_for_the_pointer() {

@@ -70,14 +70,21 @@ pub fn now() -> i64 {
 const EPOCH: i64 = 11_644_473_600;
 /// Seconds of local time for a moment in UTC, daylight saving included.
 pub fn to_local(utc: i64) -> i64 {
+    local_of(None, utc).unwrap_or(utc)
+}
+/// The same in another time zone. `None` for the zone: the one of the computer.
+pub fn local_of(zone: Option<&DYNAMIC_TIME_ZONE_INFORMATION>, utc: i64) -> Option<i64> {
     unsafe {
         let t = ((utc + EPOCH) * 10_000_000) as u64;
         let ft = FILETIME { dwLowDateTime: t as u32, dwHighDateTime: (t >> 32) as u32 };
         let (mut s, mut l, mut out) = (SYSTEMTIME::default(), SYSTEMTIME::default(), FILETIME::default());
-        if FileTimeToSystemTime(&ft, &mut s).is_err() || SystemTimeToTzSpecificLocalTime(None, &s, &mut l).is_err() || SystemTimeToFileTime(&l, &mut out).is_err() {
-            return utc;
+        FileTimeToSystemTime(&ft, &mut s).ok()?;
+        match zone {
+            Some(z) => SystemTimeToTzSpecificLocalTimeEx(Some(z), &s, &mut l).ok()?,
+            None => SystemTimeToTzSpecificLocalTime(None, &s, &mut l).ok()?,
         }
-        ((out.dwHighDateTime as u64) << 32 | out.dwLowDateTime as u64) as i64 / 10_000_000 - EPOCH
+        SystemTimeToFileTime(&l, &mut out).ok()?;
+        Some(((out.dwHighDateTime as u64) << 32 | out.dwLowDateTime as u64) as i64 / 10_000_000 - EPOCH)
     }
 }
 pub fn local_now() -> i64 {
@@ -216,6 +223,33 @@ fn region(what: u32) -> String {
     unsafe { GetLocaleInfoEx(PCWSTR::null(), what, Some(&mut b)) };
     text(&b)
 }
+/// Chinese text in the script of `language` (`zh-cn` or `zh-tw`), mapped by Windows. Text it cannot map stays as it is.
+pub fn chinese(s: &str, language: &str) -> String {
+    let flags = match language {
+        "zh-cn" => LCMAP_SIMPLIFIED_CHINESE,
+        "zh-tw" => LCMAP_TRADITIONAL_CHINESE,
+        _ => return s.to_owned(),
+    };
+    // Far longer than any line of a song. Mapping that much is not worth its memory.
+    if s.len() > 1 << 20 || !s.chars().any(|c| matches!(c, '\u{3400}'..='\u{4dbf}' | '\u{4e00}'..='\u{9fff}')) {
+        return s.to_owned();
+    }
+    let src: Vec<u16> = s.encode_utf16().collect();
+    // A mapped character can take more room than its source.
+    let mut dst = vec![0u16; src.len().saturating_mul(2).max(4)];
+    let n = unsafe { LCMapStringEx(w!("zh-CN"), flags, &src, Some(&mut dst), None, None, LPARAM(0)) };
+    if n <= 0 || n as usize > dst.len() {
+        return s.to_owned();
+    }
+    let mapped = String::from_utf16_lossy(&dst[..n as usize]);
+    // Windows maps 墙 to 墻, while Taiwanese releases commonly use 牆.
+    if language == "zh-tw" {
+        mapped.replace('墻', "牆")
+    } else {
+        mapped
+    }
+}
+
 /// The first of the ten digits Windows writes the numbers of a language with, if that is the one of the region. Arabic has
 /// others in Egypt than in Morocco.
 pub fn zero_digit(language: &str) -> Option<char> {
@@ -458,6 +492,46 @@ pub fn open(target: &str) -> bool {
     run(target, "", false)
 }
 pub fn run(target: &str, args: &str, admin: bool) -> bool {
+    start(target, args, admin, SW_SHOWNORMAL)
+}
+/// Run a program of the console with more rights, without its window.
+pub fn run_unseen(target: &str, args: &str) -> bool {
+    start(target, args, true, SW_HIDE)
+}
+/// Run a program with more rights, unseen, and wait until it has finished. `false` when Windows refused the
+/// rights, the program failed, or it did not end within `wait_ms`.
+pub fn run_unseen_wait(target: &str, args: &str, wait_ms: u32) -> bool {
+    use windows::Win32::UI::Shell::{ShellExecuteExW, SEE_MASK_NOASYNC, SEE_MASK_NOCLOSEPROCESS, SHELLEXECUTEINFOW};
+    let dir = std::path::Path::new(target).parent().filter(|p| p.is_dir()).map(|p| p.to_string_lossy().into_owned()).unwrap_or_default();
+    let (target_w, args_w, dir_w) = (HSTRING::from(target), HSTRING::from(args), HSTRING::from(dir));
+    unsafe {
+        // Like `start`, tie the question of Windows to our own window when it is in front.
+        let owner = GetForegroundWindow();
+        let owner = if crate::wins::pid(owner) == GetCurrentProcessId() { owner } else { HWND::default() };
+        let mut info = SHELLEXECUTEINFOW {
+            cbSize: size_of::<SHELLEXECUTEINFOW>() as u32,
+            fMask: SEE_MASK_NOCLOSEPROCESS | SEE_MASK_NOASYNC,
+            hwnd: owner,
+            lpVerb: w!("runas"),
+            lpFile: PCWSTR(target_w.as_ptr()),
+            lpParameters: PCWSTR(args_w.as_ptr()),
+            lpDirectory: PCWSTR(dir_w.as_ptr()),
+            nShow: SW_HIDE.0,
+            ..Default::default()
+        };
+        if ShellExecuteExW(&mut info).is_err() || info.hProcess.is_invalid() {
+            return false;
+        }
+        let done = WaitForSingleObject(info.hProcess, wait_ms) == WAIT_OBJECT_0;
+        let mut code = 1u32;
+        if done {
+            let _ = GetExitCodeProcess(info.hProcess, &mut code);
+        }
+        let _ = CloseHandle(info.hProcess);
+        done && code == 0
+    }
+}
+fn start(target: &str, args: &str, admin: bool, show: SHOW_WINDOW_CMD) -> bool {
     let dir = std::path::Path::new(target).parent().filter(|p| p.is_dir()).map(|p| p.to_string_lossy().into_owned()).unwrap_or_default();
     // An elevated Ardor hands its rights to anything it opens; a plain program keeps the
     // desktop's. Anything that is not a program file keeps the shell's own way of opening it.
@@ -469,7 +543,7 @@ pub fn run(target: &str, args: &str, admin: bool) -> bool {
         // Asked without a window of ours in front, Windows takes it for something in the background, and its question
         // waits minimized on the taskbar that is out of sight.
         let owner = admin.then(|| GetForegroundWindow()).filter(|w| crate::wins::pid(*w) == GetCurrentProcessId());
-        let r = ShellExecuteW(owner, if admin { w!("runas") } else { w!("open") }, &HSTRING::from(target), &HSTRING::from(args), &HSTRING::from(dir), SW_SHOWNORMAL);
+        let r = ShellExecuteW(owner, if admin { w!("runas") } else { w!("open") }, &HSTRING::from(target), &HSTRING::from(args), &HSTRING::from(dir), show);
         r.0 as isize > 32
     }
 }
@@ -938,11 +1012,27 @@ pub fn account_picture() -> Option<String> {
     ["Image192", "Image208", "Image240", "Image448", "Image96"].into_iter().filter_map(|n| reg_text(HKEY_LOCAL_MACHINE, &key, n)).find(|p| Path::new(p).is_file())
 }
 /// The number of the account, the way the registry writes it.
-fn own_sid() -> Option<String> {
+pub fn own_sid() -> Option<String> {
     use windows::Win32::Security::*;
     unsafe {
         let mut t = HANDLE::default();
         OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut t).ok()?;
+        let sid = token_sid(t);
+        let _ = CloseHandle(t);
+        sid
+    }
+}
+/// The account a process runs as, in the same form as [`own_sid`].
+pub fn process_sid(pid: u32) -> Option<String> {
+    use windows::Win32::Security::TOKEN_QUERY;
+    unsafe {
+        let p = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid).ok()?;
+        let mut t = HANDLE::default();
+        let opened = OpenProcessToken(p, TOKEN_QUERY, &mut t).is_ok();
+        let _ = CloseHandle(p);
+        if !opened {
+            return None;
+        }
         let sid = token_sid(t);
         let _ = CloseHandle(t);
         sid
@@ -1078,6 +1168,15 @@ pub fn give_back() {
 #[cfg(test)]
 mod tests {
     #[test]
+    fn maps_both_chinese_scripts() {
+        let simplified = "墙外的风景 — 苏打绿 🎵";
+        let traditional = "牆外的風景 — 蘇打綠 🎵";
+        assert_eq!(super::chinese(simplified, "zh-tw"), traditional);
+        assert_eq!(super::chinese(traditional, "zh-cn"), simplified);
+        assert_eq!(super::chinese(traditional, "en"), traditional);
+        assert_eq!(super::chinese("かな", "zh-cn"), "かな");
+    }
+    #[test]
     fn a_slow_answer_keeps_nobody_waiting() {
         use std::time::Duration;
         let (moment, long) = (Duration::from_millis(10), Duration::from_secs(60));
@@ -1116,6 +1215,11 @@ mod tests {
     fn the_number_of_the_account_is_the_one_in_the_registry() {
         let sid = super::own_sid().unwrap();
         assert!(!super::reg_keys(super::HKEY_USERS, &sid).is_empty());
+    }
+    #[test]
+    fn a_process_runs_as_the_account_it_belongs_to() {
+        assert_eq!(super::process_sid(std::process::id()), super::own_sid());
+        assert_eq!(super::process_sid(0), None);
     }
     #[test]
     fn knows_the_language_of_windows() {

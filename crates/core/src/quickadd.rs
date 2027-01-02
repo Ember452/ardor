@@ -240,6 +240,10 @@ fn means_day(say: Say, low: &[String], at: usize, n: usize, today: Date) -> bool
     if joined(say, low, at) {
         return true;
     }
+    // A language that writes its words together has no ordinary word that a short form of a day could be taken for.
+    if say.iter().any(|w| w.no_spaces && w.short.contains(&low[at].as_str())) {
+        return true;
+    }
     let rest = at + n;
     let time = || {
         let at = rest + phrase(say, |w| &w.at, low, rest).unwrap_or(0);

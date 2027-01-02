@@ -9,7 +9,7 @@ use ardor_core::tasks::Aside;
 use ardor_core::{rect, Rect};
 use std::cell::{Cell, OnceCell, RefCell};
 use std::collections::{HashMap, HashSet};
-use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering::Relaxed};
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 use windows::core::*;
@@ -557,6 +557,30 @@ pub struct Landing {
 fn from(r: RECT) -> Rect {
     rect(r.left as f32, r.top as f32, (r.right - r.left) as f32, (r.bottom - r.top) as f32)
 }
+/// Primary monitor work-area offset: `WINDOWPLACEMENT.rcNormalPosition` is relative to this.
+fn workspace_offset() -> (i32, i32) {
+    unsafe {
+        let primary = MonitorFromPoint(POINT { x: 0, y: 0 }, MONITOR_DEFAULTTOPRIMARY);
+        let mut i = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
+        if GetMonitorInfoW(primary, &mut i).as_bool() {
+            (i.rcWork.left - i.rcMonitor.left, i.rcWork.top - i.rcMonitor.top)
+        } else {
+            (0, 0)
+        }
+    }
+}
+/// The monitor window `w` is on, or will restore onto when minimised.
+fn home_monitor(w: HWND, p: &WINDOWPLACEMENT) -> HMONITOR {
+    unsafe {
+        if IsIconic(w).as_bool() {
+            let (ox, oy) = workspace_offset();
+            let r = RECT { left: p.rcNormalPosition.left + ox, top: p.rcNormalPosition.top + oy, right: p.rcNormalPosition.right + ox, bottom: p.rcNormalPosition.bottom + oy };
+            MonitorFromRect(&r, MONITOR_DEFAULTTONEAREST)
+        } else {
+            MonitorFromWindow(w, MONITOR_DEFAULTTONEAREST)
+        }
+    }
+}
 /// Where window `h` goes when it is dropped at that point of the desktop. A maximised one stays
 /// maximised and a full-screen one full-screen, so on the screen they are on they go nowhere.
 /// Others keep their size.
@@ -574,7 +598,7 @@ pub fn landing(h: isize, x: i32, y: i32) -> Option<Landing> {
             let _ = GetDpiForMonitor(m, MDT_EFFECTIVE_DPI, &mut x, &mut y);
             x as f32
         };
-        let (was, to) = (MonitorFromWindow(w, MONITOR_DEFAULTTONEAREST), MonitorFromPoint(POINT { x, y }, MONITOR_DEFAULTTONEAREST));
+        let (was, to) = (home_monitor(w, &p), MonitorFromPoint(POINT { x, y }, MONITOR_DEFAULTTONEAREST));
         let (old, new) = (info(was)?, info(to)?);
         let hidden = IsIconic(w).as_bool();
         let maximized = IsZoomed(w).as_bool() || hidden && p.flags.contains(WPF_RESTORETOMAXIMIZED);
@@ -609,11 +633,12 @@ pub fn move_to(h: isize, l: &Landing) -> bool {
     unsafe {
         let (w, r) = (hwnd(h), l.place);
         if IsIconic(w).as_bool() || IsZoomed(w).as_bool() {
+            let (ox, oy) = workspace_offset();
             let p = WINDOWPLACEMENT {
                 length: size_of::<WINDOWPLACEMENT>() as u32,
                 flags: WPF_ASYNCWINDOWPLACEMENT,
                 showCmd: SW_SHOWNOACTIVATE.0 as u32,
-                rcNormalPosition: RECT { left: r.x as i32, top: r.y as i32, right: r.right() as i32, bottom: r.bottom() as i32 },
+                rcNormalPosition: RECT { left: r.x as i32 - ox, top: r.y as i32 - oy, right: r.right() as i32 - ox, bottom: r.bottom() as i32 - oy },
                 ..Default::default()
             };
             if SetWindowPlacement(w, &p).is_err() {
@@ -631,6 +656,35 @@ pub fn move_to(h: isize, l: &Landing) -> bool {
         }
         true
     }
+}
+/// Move window `h` onto `monitor`, keeping its size or maximised state. Returns `false` if it
+/// is already there, is full screen, or Windows does not allow moving it.
+pub fn move_to_monitor(h: isize, monitor: isize) -> bool {
+    if h == 0 || monitor == 0 || fullscreen(h).is_some() {
+        return false;
+    }
+    let w = hwnd(h);
+    let current = unsafe {
+        if IsIconic(w).as_bool() {
+            let mut p = WINDOWPLACEMENT { length: size_of::<WINDOWPLACEMENT>() as u32, ..Default::default() };
+            if GetWindowPlacement(w, &mut p).is_ok() {
+                id_of(home_monitor(w, &p))
+            } else {
+                monitor_of(h)
+            }
+        } else {
+            monitor_of(h)
+        }
+    };
+    if current == monitor {
+        return false;
+    }
+    let mut i = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
+    if !unsafe { GetMonitorInfoW(HMONITOR(monitor as _), &mut i) }.as_bool() {
+        return false;
+    }
+    let (cx, cy) = ((i.rcWork.left + i.rcWork.right) / 2, (i.rcWork.top + i.rcWork.bottom) / 2);
+    landing(h, cx, cy).is_some_and(|l| move_to(h, &l))
 }
 fn id_of(m: HMONITOR) -> isize {
     m.0 as isize
@@ -863,6 +917,11 @@ pub fn fullscreen(h: isize) -> Option<isize> {
         if overlay_style(ex) {
             return None;
         }
+        let cls = class(w);
+        // WeChat and QQ cover the screen with a borderless Qt window for their screenshot area; it is no full-screen app.
+        if cls.starts_with("Qt") && process_path(pid).is_some_and(|exe| is_chat_screenshot(&cls, &exe)) {
+            return None;
+        }
         let mut r = RECT::default();
         GetWindowRect(w, &mut r).ok()?;
         let m = MonitorFromWindow(w, MONITOR_DEFAULTTONULL);
@@ -874,9 +933,15 @@ pub fn fullscreen(h: isize) -> Option<isize> {
             return None;
         }
         let style = WINDOW_STYLE(GetWindowLongW(w, GWL_STYLE) as u32);
-        let full = is_fullscreen_window(&class(w), style, IsZoomed(w).as_bool(), r, i.rcMonitor, || GetForegroundWindow() == w && game_running());
+        let full = is_fullscreen_window(&cls, style, IsZoomed(w).as_bool(), r, i.rcMonitor, || GetForegroundWindow() == w && game_running());
         (full && !unseen(crate::taskbar::alpha(w), cut(w), r, i.rcMonitor)).then_some(m.0 as isize)
     }
+}
+/// Is this the full-screen Qt window with which WeChat or QQ lays its screenshot area over the screen? It hides the bar without
+/// any help; one that stepped aside for it would come back afterwards, as if something had happened.
+fn is_chat_screenshot(class: &str, exe: &str) -> bool {
+    let stem = file_stem(exe).to_lowercase();
+    matches!(stem.as_str(), "weixin" | "qq" | "qqkit") && class.starts_with("Qt") && class.ends_with("QWindowIcon")
 }
 /// Is this a window for a moment, right over `ours`? A screenshot tool puts one over everything, and the taskbar would not show
 /// it. It hides the bar without any help. One that left for it would come back afterwards, as if something had happened.
@@ -1136,6 +1201,24 @@ pub enum Change {
 
 /// Keep the banners of Windows off the screen, because we show what they say.
 pub static NO_BANNERS: AtomicBool = AtomicBool::new(false);
+static WATCHER: AtomicU32 = AtomicU32::new(0);
+const CHECK_BANNER: u32 = WM_APP + 1;
+
+/// The accessibility setting for how long Windows displays each notification.
+pub fn banner_duration() -> Duration {
+    let mut seconds = 0u32;
+    let _ = unsafe { SystemParametersInfoW(SPI_GETMESSAGEDURATION, 0, Some(&mut seconds as *mut _ as _), Default::default()) };
+    Duration::from_secs(seconds.into())
+}
+
+/// The desktop may already contain a visible banner when the session unlocks.
+/// Have the hook thread look once, so it can follow further moves as usual.
+pub fn check_banner() {
+    let thread = WATCHER.load(Relaxed);
+    if thread != 0 && NO_BANNERS.load(Relaxed) {
+        let _ = unsafe { PostThreadMessageW(thread, CHECK_BANNER, WPARAM(0), LPARAM(0)) };
+    }
+}
 /// A window, and where it stood.
 type Stood = (isize, i32, i32);
 /// The banner that was put away with the place it had, and the one that was needed and stays until it goes.
@@ -1175,7 +1258,7 @@ fn put_away(h: HWND) -> bool {
 /// Bring back the banner that was just put away. `false` if there is none.
 pub fn let_banner() -> bool {
     let mut b = BANNER.lock().unwrap();
-    let Some((h, x, y)) = b.0.take().filter(|b| !cloaked(hwnd(b.0))) else { return false };
+    let Some((h, x, y)) = b.0.take().filter(|b| !cloaked(hwnd(b.0)) && is_banner(hwnd(b.0))) else { return false };
     b.1 = h;
     put(hwnd(h), x, y);
     true
@@ -1190,7 +1273,7 @@ thread_local! {
     static POST: RefCell<Option<Post<Change>>> = const { RefCell::new(None) };
     static FOLLOWED: Cell<Option<HWINEVENTHOOK>> = const { Cell::new(None) };
     /// Listens to the thread of the banner that is there.
-    static BANNERS: Cell<Option<HWINEVENTHOOK>> = const { Cell::new(None) };
+    static BANNERS: Cell<Option<(HWND, HWINEVENTHOOK)>> = const { Cell::new(None) };
     static MOVED: Cell<Option<Instant>> = const { Cell::new(None) };
     static SHOWN: Cell<Option<Instant>> = const { Cell::new(None) };
 }
@@ -1202,7 +1285,8 @@ pub fn watch(post: Post<Change>) {
             return;
         }
         let what = match ev {
-            EVENT_OBJECT_CLOAKED | EVENT_OBJECT_UNCLOAKED if (NO_BANNERS.load(Relaxed) || BANNERS.get().is_some()) && is_banner(h) => return banner(h, ev == EVENT_OBJECT_UNCLOAKED),
+            EVENT_OBJECT_CLOAKED if BANNERS.get().is_some_and(|(window, _)| window == h) => return banner(h, false),
+            EVENT_OBJECT_UNCLOAKED if NO_BANNERS.load(Relaxed) && is_banner(h) => return banner(h, true),
             EVENT_SYSTEM_FOREGROUND => {
                 follow(h);
                 Change::Foreground
@@ -1223,6 +1307,7 @@ pub fn watch(post: Post<Change>) {
                 }
                 match class(h).as_str() {
                     "Shell_TrayWnd" | "Shell_SecondaryTrayWnd" => {}
+                    "Windows.UI.Core.CoreWindow" if NO_BANNERS.load(Relaxed) && is_banner(h) && !cloaked(h) => return banner(h, true),
                     ISLAND if is_bubble(h) => return tell(Change::Bubble(id(h))),
                     _ => return,
                 }
@@ -1248,21 +1333,33 @@ pub fn watch(post: Post<Change>) {
         });
     }
     /// It gets its place, and another for each that joins it, after it is there.
-    unsafe extern "system" fn moved(_: HWINEVENTHOOK, _: u32, h: HWND, obj: i32, child: i32, _: u32, _: u32) {
-        if obj == OBJID_WINDOW.0 && child == 0 && NO_BANNERS.load(Relaxed) && is_banner(h) && put_away(h) {
-            tell(Change::Banner);
+    unsafe extern "system" fn moved(_: HWINEVENTHOOK, ev: u32, h: HWND, obj: i32, child: i32, _: u32, _: u32) {
+        if obj != OBJID_WINDOW.0 || child != 0 || !BANNERS.get().is_some_and(|(window, _)| window == h) {
+            return;
+        }
+        match ev {
+            EVENT_OBJECT_HIDE | EVENT_OBJECT_DESTROY => banner(h, false),
+            EVENT_OBJECT_LOCATIONCHANGE if NO_BANNERS.load(Relaxed) && is_banner(h) && put_away(h) => tell(Change::Banner),
+            _ => {}
         }
     }
     fn banner(h: HWND, there: bool) {
-        if let Some(old) = BANNERS.take() {
+        if let Some((previous, old)) = BANNERS.take() {
             let _ = unsafe { UnhookWinEvent(old) };
+            if previous != h {
+                *BANNER.lock().unwrap() = (None, 0);
+            }
         }
         if !there || !NO_BANNERS.load(Relaxed) {
             *BANNER.lock().unwrap() = (None, 0);
             return;
         }
-        let e = EVENT_OBJECT_LOCATIONCHANGE;
-        BANNERS.set(Some(unsafe { SetWinEventHook(e, e, None, Some(moved), 0, GetWindowThreadProcessId(h, None), WINEVENT_OUTOFCONTEXT) }));
+        let thread = unsafe { GetWindowThreadProcessId(h, None) };
+        if thread == 0 {
+            return;
+        }
+        let hook = unsafe { SetWinEventHook(EVENT_OBJECT_DESTROY, EVENT_OBJECT_LOCATIONCHANGE, None, Some(moved), 0, thread, WINEVENT_OUTOFCONTEXT) };
+        BANNERS.set(Some((h, hook)));
         if put_away(h) {
             tell(Change::Banner);
         }
@@ -1295,9 +1392,21 @@ pub fn watch(post: Post<Change>) {
         }
         follow(GetForegroundWindow());
         let mut m = MSG::default();
+        WATCHER.store(GetCurrentThreadId(), Relaxed);
         while GetMessageW(&mut m, None, 0, 0).as_bool() {
+            if m.message == CHECK_BANNER && m.hwnd.is_invalid() && NO_BANNERS.load(Relaxed) {
+                let mut previous = None;
+                while let Ok(h) = FindWindowExW(None, previous, w!("Windows.UI.Core.CoreWindow"), None) {
+                    if IsWindowVisible(h).as_bool() && !cloaked(h) && is_banner(h) {
+                        banner(h, true);
+                        break;
+                    }
+                    previous = Some(h);
+                }
+            }
             DispatchMessageW(&m);
         }
+        WATCHER.store(0, Relaxed);
     });
 }
 
@@ -1571,6 +1680,20 @@ mod tests {
         }
     }
     #[test]
+    fn chat_screenshot_overlays_are_not_full_screen_apps() {
+        assert!(is_chat_screenshot("Qt51514QWindowIcon", r"C:\Program Files\Tencent\Weixin\Weixin.exe"));
+        assert!(is_chat_screenshot("Qt51519QWindowIcon", r"C:\Program Files\Tencent\QQNT\QQ.exe"));
+        assert!(is_chat_screenshot("Qt51519QWindowIcon", r"C:\Program Files\Tencent\QQNT\versions\9.9.39-56063\resources\app\qqkit\QQKit-portable\QQKit.exe"));
+        for (class, exe) in [
+            ("Qt51514QWindowIcon", r"C:\Apps\Other.exe"),
+            ("Chrome_WidgetWin_1", r"C:\Program Files\Tencent\Weixin\Weixin.exe"),
+            ("QtQmlWindowIcon", r"C:\Program Files\Tencent\QQNT\QQ.exe"),
+            ("", r"C:\Program Files\Tencent\Weixin\Weixin.exe"),
+        ] {
+            assert!(!is_chat_screenshot(class, exe), "{class} {exe}");
+        }
+    }
+    #[test]
     fn click_through_and_overlay_styles() {
         assert!(click_through(WS_EX_TRANSPARENT | WS_EX_LAYERED));
         assert!(click_through(WS_EX_TRANSPARENT | WS_EX_LAYERED | WS_EX_TOPMOST));
@@ -1599,5 +1722,15 @@ mod tests {
         assert!(!is_shell_overlay("CabinetWClass", r"C:\Windows\explorer.exe"));
         assert!(!is_shell_overlay("Chrome_WidgetWin_1", r"C:\Program Files\Google\Chrome\Application\chrome.exe"));
         assert!(!is_shell_overlay("GLFW30", r"C:\Program Files\Java\bin\javaw.exe"));
+    }
+    #[test]
+    fn move_to_monitor_skips_invalid_or_same_screen() {
+        assert!(!move_to_monitor(0, 1));
+        let w = unsafe { CreateWindowExW(WINDOW_EX_STYLE(0), w!("STATIC"), w!("screen"), WS_POPUP, 0, 0, 100, 100, None, None, None, None) }.unwrap();
+        let h = id(w);
+        let mon = monitor_of(h);
+        assert!(!move_to_monitor(h, 0));
+        assert!(!move_to_monitor(h, mon));
+        let _ = unsafe { DestroyWindow(w) };
     }
 }

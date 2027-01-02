@@ -7,14 +7,14 @@ use crate::surface::{Poke, STEP};
 use crate::views::topic;
 use crate::win;
 use ardor_core::agents::Maker;
-use ardor_core::config::{AppsAs, Edge, Island, Several, Tool, Tools};
+use ardor_core::config::{AppsAs, Edge, Island, OpenOnScreen, Several, Tool, Tools};
 use ardor_core::edit::TextBox;
 use ardor_core::folders;
 use ardor_core::i18n::tr;
 use ardor_core::layout::Seat;
 use ardor_core::removal::Remove;
 use ardor_core::route::Ask;
-use ardor_core::start::{Folder, StartPins, Tile};
+use ardor_core::start::{Folder, QuickLaunch, StartPins, Tile};
 use ardor_core::stash::StashKind;
 use ardor_core::store::{OwnEvent, Todo};
 use ardor_core::tasks::{show_desktop, Desktop};
@@ -59,6 +59,7 @@ fn brings_nothing(a: &Act) -> bool {
             | Act::Unpin(..)
             | Act::MovePin(..)
             | Act::StartPin(..)
+            | Act::QuickLaunch(..)
             | Act::ResetIcon(_)
             | Act::HideApp(_)
             | Act::CloseApp(_)
@@ -169,7 +170,9 @@ impl App {
                 if self.is_open(&w, at.monitor) && !self.soft {
                     self.close(true)
                 } else {
-                    let from = (floats(&self.st, at.monitor, &w) || matches!(w, What::Widget(ardor_core::config::Island::Apps))).then_some(at.from);
+                    // The pill is somewhere else than the button that was clicked.
+                    let moved = matches!(w, What::Quick(_)) && self.st.cfg.quick.at_pill;
+                    let from = (floats(&self.st, at.monitor, &w) && !moved || matches!(w, What::Widget(ardor_core::config::Island::Apps))).then_some(at.from);
                     self.open(w, Some(at.monitor), from)
                 }
             }
@@ -205,19 +208,20 @@ impl App {
                 let song = self.st.track.as_ref().map_or("", |t| &t.title);
                 self.bring(&id, ardor_core::tasks::playing(song, &own, self.st.active));
             }
-            Act::One(id, w) => self.turn_to(&self.st.icon_of(&id, w), &[w]),
+            Act::One(id, w) => self.turn_to(&self.st.icon_of(&id, w), &[w], at.monitor),
             Act::Windows(id) => self.open(What::Windows(id), Some(at.monitor), Some(at.from)),
-            Act::Launch(id) => self.launch(id, false),
-            Act::Admin(id) => self.launch(id, true),
-            Act::Jump(exe, args) => {
+            Act::Launch(id) => self.launch(id, false, Some(at.monitor)),
+            Act::Admin(id) => self.launch(id, true, Some(at.monitor)),
+            Act::Jump(exe, args, admin) => {
+                self.plan_open(&exe, at.monitor);
                 self.expect();
                 self.close_popover(false);
                 util::thread("launch", move || {
-                    util::run(&exe, &args, false);
+                    util::run(&exe, &args, admin);
                 });
             }
-            Act::Document(id, file) => self.open_files(id, vec![file]),
-            Act::NewWindow(id) => self.launch(id, false),
+            Act::Document(id, file) => self.open_files(id, vec![file], Some(at.monitor)),
+            Act::NewWindow(id) => self.launch(id, false, Some(at.monitor)),
             Act::Pin(id, monitor) => {
                 let (mut v, on) = (self.st.pins_on(monitor).to_vec(), self.st.pins_of(monitor).map(str::to_owned));
                 if !v.contains(&id) {
@@ -239,7 +243,9 @@ impl App {
             Act::StartPin(id, on) => {
                 self.arrange(|p| p.set_pin(&id, on));
             }
-            Act::StartTile(Tile::App(id)) => self.launch(id, false),
+            Act::QuickLaunch(id, true) => self.add_quick_launch(id, self.st.cfg.bar.quick_launch.ids().len()),
+            Act::QuickLaunch(id, false) => self.set(|c| c.bar.quick_launch.remove(&id)),
+            Act::StartTile(Tile::App(id)) => self.launch(id, false, Some(at.monitor)),
             Act::StartTile(Tile::Folder(id)) => {
                 // A folder of the Windows menu opens where its apps are now, like in All apps.
                 match self.st.cfg.bar.start_pins.as_ref().and_then(|p| p.folder(id)).filter(|f| f.windows).map(|f| f.name.clone()) {
@@ -345,7 +351,10 @@ impl App {
                 }
                 self.later(Tick::Stats, 200);
             }
-            Act::Window(h) => self.go_to(h),
+            Act::Window(h) => {
+                let move_to = (matches!(self.panel(), Some(What::Windows(_))) && self.st.cfg.bar.open_on_screen == OpenOnScreen::All && at.monitor != 0).then_some(at.monitor);
+                self.go_to_on(h, move_to);
+            }
             Act::ShowDesktop => self.show_desktop(),
             Act::Desktop(n) if n == self.st.desks.shown => self.at_desks(desks::task_view),
             Act::Desktop(n) => self.next_desk(n as isize - self.st.desks.shown as isize),
@@ -422,25 +431,50 @@ impl App {
                 self.dirty |= crate::views::topic::VIEW;
             }
             Act::Stopwatch => self.timer(Timer::up(Duration::ZERO)),
-            Act::TimerPause => {
-                if let Some(t) = &mut self.st.timer {
-                    if t.paused.is_some() {
-                        t.go_on();
-                    } else {
-                        t.paused = Some(t.left());
+            Act::SystemTab(tab) => {
+                let w = What::Widget(Island::System);
+                if at.slot != Slot::Pop && self.is_open(&w, at.monitor) && !self.soft && self.st.system_tab == tab {
+                    self.close(true);
+                } else {
+                    self.st.system_tab = tab.min(2);
+                    self.dirty |= topic::STATS | topic::VIEW;
+                    self.later(Tick::Stats, 0);
+                    if at.slot != Slot::Pop || !self.is_open(&w, at.monitor) {
+                        let from = (floats(&self.st, at.monitor, &w) && at.from.w > 1.0 && at.from.h > 1.0).then_some(at.from);
+                        self.open(w, Some(at.monitor), from);
                     }
                 }
+            }
+            Act::FreeSpace => {
+                self.expect();
+                self.close(false);
+                let tools = self.st.cfg.tools.clone();
+                util::thread("open", move || {
+                    if let Some(p) = tools.chosen(Tool::Cleaner).filter(|p| std::path::Path::new(p).is_file()) {
+                        util::open(p);
+                    } else {
+                        launch(&tools, "ms-settings:storagesense");
+                    }
+                });
+            }
+            Act::TimerPause(id) => {
+                self.st.timers.pause(id);
                 self.timer_changed();
             }
-            Act::TimerStop => {
+            Act::TimerStop(id) => {
                 self.st.reset_timer_focus_choice();
-                self.st.timer = None;
+                self.st.timers.stop(id);
                 self.timer_changed();
+            }
+            Act::TimerMore => {
+                self.set_field(None);
+                self.st.timer_more ^= true;
+                self.dirty |= topic::TIMER;
             }
 
             Act::Join(link) => {
-                if self.st.toast.as_ref().is_some_and(|t| matches!(t.to, To::Event(_))) {
-                    self.dismiss(0);
+                if let Some(id) = self.st.toast.as_ref().filter(|t| matches!(t.to, To::Event(_))).map(|t| t.note.id) {
+                    self.dismiss(id);
                 }
                 self.act(Act::Url(link), at);
             }
@@ -471,6 +505,10 @@ impl App {
             Act::Words(path) => {
                 self.close(true);
                 jobs::words(&self.link, path);
+            }
+            Act::ReadCode(path) => {
+                self.close(true);
+                jobs::read_code(&self.link, path);
             }
             Act::Peek => self.peek(),
             Act::Sort(s) => self.sort_clips(s),
@@ -551,7 +589,7 @@ impl App {
             }
             Act::NotesClear => {
                 self.to.notes(notify::Cmd::Clear);
-                self.st.notes.clear();
+                self.st.clear_notes();
                 self.st.toast = None;
                 self.dirty |= topic::NOTES;
             }
@@ -635,6 +673,8 @@ impl App {
                 self.switch(net::Cmd::Hotspot(on));
                 self.dirty |= topic::NET;
             }
+            // Shown as it is until it has changed: Windows asks first, and the answer may be no.
+            Act::Ethernet(on) => self.switch(net::Cmd::Ethernet(on)),
             Act::Vpn(name, on) => {
                 let _ = self.to.net.send(net::Cmd::Vpn(name, on));
             }
@@ -699,6 +739,15 @@ impl App {
                 (self.st.wifi_open, self.st.wifi_forget) = (None, None);
                 self.dirty |= topic::VIEW;
                 let _ = self.to.net.send(net::Cmd::Forget(ssid));
+            }
+            Act::AskUnpair(ids) => {
+                self.st.unpair_ask = ids;
+                self.dirty |= topic::VIEW;
+            }
+            Act::Unpair(ids) => {
+                self.st.unpair_ask = None;
+                self.dirty |= topic::VIEW;
+                let _ = self.to.net.send(net::Cmd::Unpair(ids));
             }
             Act::Output(id) => {
                 self.st.sound.device.clone_from(&id);
@@ -944,29 +993,26 @@ impl App {
             let own = self.st.cfg.bar.by_tray.iter().any(|x| x == id);
             let icon = self.st.blinking.get(id).cloned().or_else(|| own.then(|| self.icon_behind(id)).flatten());
             return match icon {
-                Some(i) if self.windows_behind(id).is_empty() => self.call_back(id, &i),
-                _ => self.launch(id.to_string(), false),
+                Some(i) if self.windows_behind(id).is_empty() => self.call_back(id, &i, Some(monitor)),
+                _ => self.launch(id.to_string(), false, Some(monitor)),
             };
         }
-        self.turn_to(id, &w);
+        self.turn_to(id, &w, monitor);
     }
     /// The same for some windows, front to back, and the picture they share.
-    fn turn_to(&mut self, id: &str, w: &[isize]) {
+    fn turn_to(&mut self, id: &str, w: &[isize], monitor: isize) {
         let front = w.iter().position(|h| *h == self.st.active);
         let away = front.is_some_and(|i| wins::minimized(w[i]));
-        match front.filter(|_| !away) {
-            Some(i) if w.len() == 1 => {
+        let window_monitor = front.map_or(0, |i| wins::monitor_of(w[i]));
+        match click_window(w, self.st.active, away, window_monitor, monitor, self.st.cfg.bar.open_on_screen) {
+            ClickWindow::Minimize(h) => {
                 self.close_popover(false);
                 self.poke(id, Poke::Dip);
-                wins::minimize(w[i]);
+                wins::minimize(h);
             }
-            Some(_) => {
+            ClickWindow::Focus { hwnd, move_to } => {
                 // The one at the very back comes next, so clicking again goes through all of them.
-                self.go_to(*w.last().unwrap());
-                self.poke(id, Poke::Hop(STEP));
-            }
-            None => {
-                self.go_to(w[0]);
+                self.go_to_on(hwnd, move_to);
                 self.poke(id, Poke::Hop(STEP));
             }
         }
@@ -992,7 +1038,7 @@ impl App {
     /// A click on something an app said: bring it forward. Unlike a click on its icon, this never puts it away.
     pub fn show(&mut self, id: &str) {
         match self.st.blinking.get(id).cloned() {
-            Some(i) if self.windows_behind(id).is_empty() => self.call_back(id, &i),
+            Some(i) if self.windows_behind(id).is_empty() => self.call_back(id, &i, None),
             _ => self.bring_any(id),
         }
     }
@@ -1002,7 +1048,10 @@ impl App {
     }
     /// Bring back a program that runs without a window: a click on its icon in the notification area. If nothing comes of
     /// it, it is started like any other.
-    fn call_back(&mut self, id: &str, i: &tray::Icon) {
+    fn call_back(&mut self, id: &str, i: &tray::Icon, monitor: Option<isize>) {
+        if let Some(m) = monitor {
+            self.plan_open(id, m);
+        }
         let front = wins::foreground();
         self.expect();
         self.close_popover(false);
@@ -1025,12 +1074,15 @@ impl App {
     }
     fn bring(&mut self, id: &str, window: Option<isize>) {
         let Some(w) = window else {
-            return self.launch(id.to_string(), false);
+            return self.launch(id.to_string(), false, None);
         };
         self.go_to(w);
         self.poke(&self.st.icon_of(id, w), Poke::Hop(STEP));
     }
-    fn launch(&mut self, id: String, admin: bool) {
+    fn launch(&mut self, id: String, admin: bool, monitor: Option<isize>) {
+        if let Some(m) = monitor {
+            self.plan_open(&id, m);
+        }
         self.expect();
         self.close_popover(false);
         self.starts(&id);
@@ -1048,7 +1100,10 @@ impl App {
         });
     }
     /// Files were dropped on an app: it opens them.
-    pub fn open_files(&mut self, id: String, files: Vec<String>) {
+    pub fn open_files(&mut self, id: String, files: Vec<String>, monitor: Option<isize>) {
+        if let Some(m) = monitor {
+            self.plan_open(&id, m);
+        }
         self.expect();
         self.close_popover(false);
         self.starts(&id);
@@ -1064,7 +1119,8 @@ impl App {
     }
     fn timer(&mut self, t: Timer) {
         self.st.reset_timer_focus_choice();
-        self.st.timer = Some(t);
+        self.st.timers.start(t);
+        self.st.timer_more = false;
         self.timer_changed();
         if self.panel() == Some(&What::Start) {
             self.close(true);
@@ -1074,12 +1130,16 @@ impl App {
         // Windows may have filed the message of a tray icon under a number of its own.
         let shown = self.st.toast.as_ref().map(|t| &t.note).filter(|n| n.id == 0 && id == 0);
         if let Some(filed) = shown.and_then(|c| self.st.notes.iter().find(|n| self.st.same_message(c, n))).map(|n| n.id) {
-            self.to.notes(notify::Cmd::Remove(filed));
-            self.st.notes.retain(|n| n.id != filed);
+            if !State::is_own_note(filed) {
+                self.to.notes(notify::Cmd::Remove(filed));
+            }
+            self.st.remove_note(filed);
         }
         if id != 0 {
-            self.to.notes(notify::Cmd::Remove(id));
-            self.st.notes.retain(|n| n.id != id);
+            if !State::is_own_note(id) {
+                self.to.notes(notify::Cmd::Remove(id));
+            }
+            self.st.remove_note(id);
         }
         if let Some(Toast { to: To::Timer(_), .. }) = self.st.toast.take_if(|t| t.note.id == id) {
             audio::ring(false);
@@ -1107,13 +1167,13 @@ impl App {
         }
         clipboard::write(self.link_host(), &clipboard::Clip::Text(t.into()))
     }
-    fn copy_code(&self, t: &str) -> bool {
+    pub fn copy_code(&self, t: &str) -> bool {
         self.run.hands_off || clipboard::write_secret(self.link_host(), t)
     }
     /// Remember what was picked for what was typed.
     pub fn chose(&mut self, h: &Hit) {
         if let Some(what) = crate::search::habit(h) {
-            let typed = self.st.draft(Field::Search).to_string();
+            let typed = self.st.query(Field::Search).into_owned();
             self.st.habits.learn(&typed, what, util::now());
             self.unsaved.habits = true;
             self.after(Tick::Save, 500);
@@ -1128,6 +1188,21 @@ impl App {
         self.unsaved.own = true;
         self.after(Tick::Save, 500);
         self.dirty |= topic::AGENDA;
+    }
+
+    pub fn add_quick_launch(&mut self, id: String, at: usize) {
+        let mut row = self.st.cfg.bar.quick_launch.clone();
+        match row.insert(&id, at) {
+            Ok(true) => {
+                let profile = self.st.profile(&id).cloned();
+                self.set(|c| {
+                    c.bar.quick_launch = row;
+                    c.bar.profiles.extend(profile.map(|p| (id, p)));
+                });
+            }
+            Ok(false) => {}
+            Err(_) => self.say(tr("Quick Launch"), &tr("You can add up to {} apps.").replace("{}", &QuickLaunch::LIMIT.to_string())),
+        }
     }
 
     /// Change what is pinned in Start. From the first change on it has pins of its own.
@@ -1354,9 +1429,49 @@ fn tray_anchor(edge: Edge, screen: (f32, f32), strip: f32, at: (f32, f32), on_ba
     (r.x, r.y)
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ClickWindow {
+    Minimize(isize),
+    Focus { hwnd: isize, move_to: Option<isize> },
+}
+
+/// Decide what clicking an app's icon on `clicked_monitor` does to its windows `w` (front to back).
+fn click_window(w: &[isize], active: isize, active_minimized: bool, window_monitor: isize, clicked_monitor: isize, mode: OpenOnScreen) -> ClickWindow {
+    let front = w.iter().position(|h| *h == active);
+    let move_on_all = (mode == OpenOnScreen::All && clicked_monitor != 0).then_some(clicked_monitor);
+    match front.filter(|_| !active_minimized) {
+        Some(i) if w.len() == 1 => {
+            if move_on_all.is_some_and(|m| window_monitor != m) {
+                ClickWindow::Focus { hwnd: w[i], move_to: move_on_all }
+            } else {
+                ClickWindow::Minimize(w[i])
+            }
+        }
+        Some(_) => ClickWindow::Focus { hwnd: *w.last().unwrap(), move_to: move_on_all },
+        None => ClickWindow::Focus { hwnd: w[0], move_to: move_on_all },
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn active_single_window_on_another_screen_moves_instead_of_minimizing() {
+        assert_eq!(click_window(&[10], 10, false, 1, 2, OpenOnScreen::All), ClickWindow::Focus { hwnd: 10, move_to: Some(2) });
+        assert_eq!(click_window(&[10], 10, false, 2, 2, OpenOnScreen::All), ClickWindow::Minimize(10));
+        assert_eq!(click_window(&[10], 10, false, 1, 2, OpenOnScreen::New), ClickWindow::Minimize(10));
+        assert_eq!(click_window(&[10], 10, false, 1, 2, OpenOnScreen::Off), ClickWindow::Minimize(10));
+    }
+
+    #[test]
+    fn inactive_minimized_and_multi_window_clicks_move_only_in_all_mode() {
+        assert_eq!(click_window(&[10], 10, true, 1, 2, OpenOnScreen::All), ClickWindow::Focus { hwnd: 10, move_to: Some(2) });
+        assert_eq!(click_window(&[10], 99, false, 1, 2, OpenOnScreen::All), ClickWindow::Focus { hwnd: 10, move_to: Some(2) });
+        assert_eq!(click_window(&[10, 20], 10, false, 1, 2, OpenOnScreen::All), ClickWindow::Focus { hwnd: 20, move_to: Some(2) });
+        assert_eq!(click_window(&[10, 20], 10, false, 1, 2, OpenOnScreen::New), ClickWindow::Focus { hwnd: 20, move_to: None });
+        assert_eq!(click_window(&[10], 99, false, 1, 0, OpenOnScreen::All), ClickWindow::Focus { hwnd: 10, move_to: None });
+    }
 
     #[test]
     fn bar_tray_clicks_anchor_on_inner_edge() {

@@ -1,9 +1,10 @@
 //! The pill's main panel: music, timer, things kept, the day.
-use super::bar::{greeting, music_color};
+use super::bar::{greeting, music_color, sky_glyph};
 use crate::state::*;
 use crate::ui::*;
 use ardor_compose::Align;
-use ardor_core::date::{countdown, minutes, part, Part};
+use ardor_core::date::{ahead, countdown, minutes, part, Part};
+use ardor_core::feeds::Sky;
 use ardor_core::i18n::{capital, pair, tr, weekday_short};
 use ardor_core::stash::StashKind;
 use ardor_core::{rect, Rect};
@@ -18,6 +19,9 @@ const SHORT: f32 = 120.0;
 /// A row in the list of the day, and how many of them show at once.
 const EVENT: f32 = 40.0;
 const EVENTS: usize = 4;
+/// A clock for another time zone, and the gap below all of them.
+const CLOCK: f32 = 26.0;
+const BELOW: f32 = 10.0;
 
 fn tabs(st: &State) -> Vec<Tab> {
     let h = &st.cfg.home;
@@ -46,22 +50,24 @@ fn weeks(st: &State) -> usize {
 
 /// What there is room for.
 struct Parts {
+    clocks: usize,
     media: bool,
     /// How many of the other players are listed under the music.
     others: usize,
-    timer: bool,
+    /// How many rows there are for timers: those that are going, and the one to set another.
+    timers: usize,
     /// How tall the list under the tabs is.
     list: Option<f32>,
     events: usize,
 }
 impl Parts {
     fn height(&self, st: &State, weeks: usize) -> f32 {
-        let mut y = PAD + 50.0 + 12.0;
+        let mut y = PAD + 50.0 + 12.0 + clocks_height(self.clocks);
         if self.media {
             y += 116.0 + others_height(self.others) + 10.0;
         }
-        if self.timer {
-            y += 52.0 + 10.0;
+        if self.timers > 0 {
+            y += timers_height(self.timers) + 10.0;
         }
         if let Some(list) = self.list {
             // A single list needs no switch above it.
@@ -72,6 +78,15 @@ impl Parts {
         }
         y
     }
+}
+/// So many timers are shown at once: the next ones to end.
+const TIMERS: usize = 5;
+fn timers_height(rows: usize) -> f32 {
+    52.0 + (rows.max(1) - 1) as f32 * 40.0
+}
+/// Is there a row to set a timer?
+fn sets_timer(st: &State) -> bool {
+    st.timers.is_empty() || st.timer_more
 }
 /// The other players, under the music.
 fn others_height(n: usize) -> f32 {
@@ -89,14 +104,18 @@ fn parts(st: &State, ctx: Ctx) -> Parts {
     let (h, room) = (&st.cfg.home, crate::layout::room(st, ctx));
     let media = h.media && st.track.is_some();
     let others = if media { super::players::others(st).len() } else { 0 };
-    let mut p = Parts { media, others, timer: h.timer, list: tab(st).map(|_| SHORT), events: 1 };
+    let mut p = Parts { clocks: st.clocks.len(), media, others, timers: if h.timer { st.timers.len().min(TIMERS) + sets_timer(st) as usize } else { 0 }, list: tab(st).map(|_| SHORT), events: 1 };
     let tallest = if h.calendar && st.month { 6 } else { weeks(st) };
+    // They are the first to leave. The tip of the clock has all of them.
+    while p.clocks > 0 && p.height(st, tallest) > room {
+        p.clocks -= 1;
+    }
     while p.others > 0 && p.height(st, tallest) > room {
         p.others -= 1;
     }
     if h.calendar && st.month {
         // As for the longest month, so that nothing comes and goes from one to the next.
-        let leaving: [fn(&mut Parts); 3] = [|p| p.list = None, |p| p.timer = false, |p| p.media = false];
+        let leaving: [fn(&mut Parts); 3] = [|p| p.list = None, |p| p.timers = 0, |p| p.media = false];
         for leave in leaving {
             if p.height(st, 6) > room {
                 leave(&mut p);
@@ -104,6 +123,9 @@ fn parts(st: &State, ctx: Ctx) -> Parts {
         }
     }
     let weeks = weeks(st);
+    while p.timers > 1 + sets_timer(st) as usize && p.height(st, weeks) > room {
+        p.timers -= 1;
+    }
     let more = ((room - p.height(st, weeks)) / EVENT).max(0.0) as usize;
     p.events = st.agenda(st.day).len().min(EVENTS).min(1 + more).max(1);
     let most = SHORT + room - p.height(st, weeks);
@@ -181,13 +203,14 @@ pub fn draw(ui: &mut Ui) {
     }
     ui.text(&date, rect(head.x, head.y + 28.0, head.w, 18.0), 12.5, 400, c.dim);
 
+    clocks(ui, &mut a, parts.clocks);
     if parts.media {
         media(ui, a.cut_top(116.0));
         others(ui, &mut a, parts.others);
         a.cut_top(10.0);
     }
-    if parts.timer {
-        timer(ui, a.cut_top(52.0));
+    if parts.timers > 0 {
+        timers(ui, a.cut_top(timers_height(parts.timers)), parts.timers);
         a.cut_top(10.0);
     }
     if let (Some(on), Some(height)) = (tab(st), parts.list) {
@@ -249,19 +272,57 @@ pub fn draw(ui: &mut Ui) {
 /// How many weeks the calendar of the clock shows: always as many as the longest month has, so that it stays as it is while
 /// one turns its leaves.
 const WEEKS: usize = 6;
-fn month_events(st: &State, ctx: Ctx) -> (usize, f32) {
-    let rest = PAD + 34.0 + 22.0 + WEEKS as f32 * 40.0 + 8.0 + 8.0 + 40.0 + PAD - 4.0;
-    let most = ((crate::layout::room(st, ctx) - rest) / EVENT).max(1.0) as usize;
+/// How many clocks there are above it and events below it, and how high all of it is.
+fn month_parts(st: &State, ctx: Ctx) -> (usize, usize, f32) {
+    let mut rest = PAD + 34.0 + 22.0 + WEEKS as f32 * 40.0 + 8.0 + 8.0 + 40.0 + PAD - 4.0;
+    let room = crate::layout::room(st, ctx);
+    let clocks = (0..=st.clocks.len()).rev().find(|n| rest + clocks_height(*n) + EVENT <= room).unwrap_or(0);
+    rest += clocks_height(clocks);
+    let most = ((room - rest) / EVENT).max(1.0) as usize;
     let n = st.agenda(st.day).len().clamp(1, EVENTS).min(most);
-    (n, rest + n as f32 * EVENT)
+    (clocks, n, rest + n as f32 * EVENT)
 }
 pub fn month_size(st: &State, ctx: Ctx) -> (f32, f32) {
-    (384.0, month_events(st, ctx).1)
+    (384.0, month_parts(st, ctx).2)
 }
 /// The month on its own, for the clock.
 pub fn month(ui: &mut Ui) {
-    let a = ui.p.area().inset(PAD, PAD);
-    calendar(ui, a, month_events(ui.st, ui.ctx).0, Some(WEEKS));
+    let mut a = ui.p.area().inset(PAD, PAD);
+    let (n, events, _) = month_parts(ui.st, ui.ctx);
+    clocks(ui, &mut a, n);
+    calendar(ui, a, events, Some(WEEKS));
+}
+
+fn clocks_height(n: usize) -> f32 {
+    if n > 0 {
+        n as f32 * CLOCK + BELOW
+    } else {
+        0.0
+    }
+}
+/// How late it is in other time zones, and whether it is day there.
+fn clocks(ui: &mut Ui, a: &mut Rect, n: usize) {
+    let (st, c) = (ui.st, ui.c);
+    // As wide as the widest, so that what is next to them stands in a column.
+    let time = st.clocks.iter().map(|k| ui.p.measure(&st.elsewhere(k).0, 14.0, 600)).fold(0.0, f32::max).ceil() + 1.0;
+    for k in &st.clocks[..n] {
+        let mut r = a.cut_top(CLOCK);
+        let day = (6 * 60..18 * 60).contains(&minutes(st.now + k.ahead));
+        ui.center(sky_glyph(Sky::Clear, day), r.cut_left(20.0), 13.0, 400, c.text);
+        r.cut_left(8.0);
+        ui.right(&st.elsewhere(k).0, r.cut_right(time), 14.0, 600, c.text);
+        r.cut_right(12.0);
+        // Each on its own, or a day in Arabic would turn the number around.
+        for (text, gap) in [(ahead(k.ahead), 6.0), (st.elsewhere(k).1.to_string(), 12.0)] {
+            if !text.is_empty() {
+                let w = ui.p.measure(&text, 12.0, 400).ceil() + 1.0;
+                ui.right(&text, r.cut_right(w), 12.0, 400, c.faint);
+                r.cut_right(gap);
+            }
+        }
+        ui.text(&k.name, r, 13.0, 400, c.dim);
+    }
+    a.cut_top(if n > 0 { BELOW } else { 0.0 });
 }
 
 fn player_target(st: &State, source: &str) -> Option<Act> {
@@ -286,6 +347,7 @@ pub fn player_name(st: &State, source: &str) -> String {
 }
 
 fn media(ui: &mut Ui, r: Rect) {
+    use ardor_platform::media::{Cmd, Repeat};
     let (st, c) = (ui.st, ui.c);
     let Some(t) = &st.track else { return };
     let tint = music_color(st);
@@ -310,7 +372,6 @@ fn media(ui: &mut Ui, r: Rect) {
     a.cut_left(14.0);
     let mut top = a.cut_top(40.0);
     if t.sources > 1 {
-        use ardor_platform::media::Cmd;
         // With a dot for each, one goes straight to the right one. A long row of them says nothing.
         let dots = if t.sources <= 5 { t.sources } else { 0 };
         let b = top.cut_right((dots as f32 * 13.0).max(30.0));
@@ -335,6 +396,34 @@ fn media(ui: &mut Ui, r: Rect) {
         }
         let back = tabs(st).first().copied().unwrap_or_default();
         ui.icon_button(b, g::TEXT, tr("Lyrics"), Act::Tab(if on { back } else { Tab::Lyrics })).role = Role::Toggle(on);
+    }
+    if t.can_repeat {
+        let (icon, active, label) = match t.repeat {
+            Repeat::Off => (PlayIcon::RepeatAll, false, tr("Repeat off")),
+            Repeat::All => (PlayIcon::RepeatAll, true, tr("Repeat all")),
+            Repeat::One => (PlayIcon::RepeatOne, true, tr("Repeat one")),
+        };
+        let b = top.cut_right(34.0);
+        let b = rect(b.x, b.y - 3.0, 28.0, 28.0);
+        if active {
+            ui.p.fill(b, 14.0, tint.alpha(0.3));
+        }
+        draw_play_icon(ui, b, icon, if active { c.text } else { c.dim });
+        let s = ui.spot(b, label, 14.0, Act::Media(Cmd::Repeat(t.repeat.next())));
+        s.role = Role::Toggle(active);
+        s.tip = Some(label.into());
+    }
+    if t.can_shuffle {
+        let b = top.cut_right(34.0);
+        let b = rect(b.x, b.y - 3.0, 28.0, 28.0);
+        if t.shuffle {
+            ui.p.fill(b, 14.0, tint.alpha(0.3));
+        }
+        draw_play_icon(ui, b, PlayIcon::Shuffle, if t.shuffle { c.text } else { c.dim });
+        let label = tr("Shuffle");
+        let s = ui.spot(b, label, 14.0, Act::Media(Cmd::Shuffle(!t.shuffle)));
+        s.role = Role::Toggle(t.shuffle);
+        s.tip = Some(label.into());
     }
     let artist = if t.artist.is_empty() { tr("Unknown artist") } else { &t.artist };
     ui.text(&t.title, rect(top.x, top.y, top.w, 21.0), 14.5, 600, c.text);
@@ -370,10 +459,61 @@ fn media(ui: &mut Ui, r: Rect) {
             s.value = v;
         }
     }
-    use ardor_platform::media::Cmd;
     transport_keys(ui, keys.cut_left(128.0), t.playing, t.can_prev.then_some(Cmd::Prev), Some(Cmd::Toggle), t.can_next.then_some(Cmd::Next));
     keys.cut_left(18.0);
     loudness(ui, keys, &t.app);
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum PlayIcon {
+    RepeatAll,
+    RepeatOne,
+    Shuffle,
+}
+
+/// Draw a rounded-cap polyline inside `box_r` (coordinates in 0..16 logical space).
+fn rounded_stroke(ui: &Ui, box_r: Rect, pts: &[(f32, f32)], width: f32, col: ardor_core::color::Color) {
+    let half = width / 2.0;
+    let sx = box_r.w / 16.0;
+    let sy = box_r.h / 16.0;
+    for pair in pts.windows(2) {
+        let (x0, y0) = (pair[0].0 * sx, pair[0].1 * sy);
+        let (x1, y1) = (pair[1].0 * sx, pair[1].1 * sy);
+        let (dx, dy) = (x1 - x0, y1 - y0);
+        let len = (dx * dx + dy * dy).sqrt();
+        if len < 0.01 {
+            continue;
+        }
+        let (nx, ny) = (-dy / len * half, dx / len * half);
+        let quad = vec![(x0 + nx, y0 + ny), (x1 + nx, y1 + ny), (x1 - nx, y1 - ny), (x0 - nx, y0 - ny)];
+        ui.p.contours(&[quad], box_r, col);
+    }
+    for &(px, py) in pts {
+        ui.p.circle(box_r.x + px * sx, box_r.y + py * sy, half, col);
+    }
+}
+
+/// Cohesive rounded vector repeat/shuffle icon (1.5px stroke) inside `r`.
+fn draw_play_icon(ui: &Ui, r: Rect, icon: PlayIcon, col: ardor_core::color::Color) {
+    let box_r = r.center(15.0, 15.0);
+    let w = 1.45;
+    match icon {
+        PlayIcon::RepeatAll | PlayIcon::RepeatOne => {
+            rounded_stroke(ui, box_r, &[(2.4, 6.4), (2.4, 4.9), (3.6, 3.7), (12.8, 3.7)], w, col);
+            rounded_stroke(ui, box_r, &[(10.6, 1.8), (13.0, 3.7), (10.6, 5.6)], w, col);
+            rounded_stroke(ui, box_r, &[(13.6, 9.6), (13.6, 11.1), (12.4, 12.3), (3.2, 12.3)], w, col);
+            rounded_stroke(ui, box_r, &[(5.4, 10.4), (3.0, 12.3), (5.4, 14.2)], w, col);
+            if icon == PlayIcon::RepeatOne {
+                ui.center("1", box_r.offset(0.0, 0.2), 7.6, 700, col);
+            }
+        }
+        PlayIcon::Shuffle => {
+            rounded_stroke(ui, box_r, &[(2.2, 12.2), (5.2, 12.2), (10.4, 3.8), (13.0, 3.8)], w, col);
+            rounded_stroke(ui, box_r, &[(10.8, 1.9), (13.2, 3.8), (10.8, 5.7)], w, col);
+            rounded_stroke(ui, box_r, &[(2.2, 3.8), (5.2, 3.8), (10.4, 12.2), (13.0, 12.2)], w, col);
+            rounded_stroke(ui, box_r, &[(10.8, 10.3), (13.2, 12.2), (10.8, 14.1)], w, col);
+        }
+    }
 }
 
 /// The volume of the program that plays, not of the computer.
@@ -422,28 +562,44 @@ pub(super) fn transport_keys(ui: &mut Ui, keys: Rect, playing: bool, prev: Optio
     }
 }
 
-fn timer(ui: &mut Ui, r: Rect) {
-    let (st, c) = (ui.st, ui.c);
+fn timers(ui: &mut Ui, r: Rect, rows: usize) {
+    let st = ui.st;
     ui.card(r);
-    let mut a = r.inset(10.0, 9.0);
-    if let Some(t) = &st.timer {
-        let (time, full) = t.shown();
-        let ring = a.cut_left(34.0);
-        ui.p.ring(ring.cx(), ring.cy(), 13.0, 3.2, full, c.accent, c.track);
-        a.cut_left(10.0);
-        ui.text(&time, a.cut_left(86.0), 20.0, 600, c.text);
-        ui.icon_button(a.cut_right(34.0), g::CLOSE, tr("End"), Act::TimerStop);
-        a.cut_right(4.0);
-        let (gl, l) = if t.paused.is_some() { (g::PLAY, tr("Resume")) } else { (g::PAUSE, tr("Pause")) };
-        ui.icon_button(a.cut_right(34.0), gl, l, Act::TimerPause);
-        let what = match t {
-            t if t.focus => tr("Focus: alerts are quiet"),
-            t if t.counts_up() => tr("Stopwatch"),
-            _ => tr("Timer"),
-        };
-        ui.text(what, a, 12.5, 400, c.dim);
-        return;
+    let mut all = r.inset(10.0, 9.0);
+    let sets = sets_timer(st);
+    for (i, t) in st.timers.iter().take(rows - sets as usize).enumerate() {
+        timer(ui, all.cut_top(34.0), t, i == 0);
+        all.cut_top(6.0);
     }
+    if sets {
+        set_timer(ui, all.cut_top(34.0));
+    }
+}
+fn timer(ui: &mut Ui, mut a: Rect, t: &Timer, first: bool) {
+    let (st, c) = (ui.st, ui.c);
+    let (time, full) = t.shown();
+    let ring = a.cut_left(34.0);
+    ui.p.ring(ring.cx(), ring.cy(), 13.0, 3.2, full, c.accent, c.track);
+    a.cut_left(10.0);
+    ui.text(&time, a.cut_left(86.0), 20.0, 600, c.text);
+    // With several of them the buttons say which one is meant.
+    let length = if t.counts_up() { t.name().to_string() } else { pair(t.name(), ardor_core::i18n::exact(t.total)) };
+    let of = |l: &str| if st.timers.len() > 1 { format!("{l} {length}") } else { l.into() };
+    ui.icon_button(a.cut_right(34.0), g::CLOSE, &of(tr("End")), Act::TimerStop(t.id));
+    a.cut_right(4.0);
+    let (gl, l) = if t.paused.is_some() { (g::PLAY, tr("Resume")) } else { (g::PAUSE, tr("Pause")) };
+    ui.icon_button(a.cut_right(34.0), gl, &of(l), Act::TimerPause(t.id));
+    if first {
+        a.cut_right(4.0);
+        let (gl, l) = if st.timer_more { (g::UP, tr("Close")) } else { (g::ADD, tr("Set a timer")) };
+        ui.icon_button(a.cut_right(34.0), gl, l, Act::TimerMore);
+    }
+    let what = if t.focus { tr("Focus: alerts are quiet") } else { &length };
+    ui.text(what, a, 12.5, 400, c.dim);
+}
+/// Everything that starts one.
+fn set_timer(ui: &mut Ui, mut a: Rect) {
+    let st = ui.st;
     let label = format!("{} {}", tr("Focus"), st.cfg.home.focus_minutes);
     let focus = a.cut_right((ui.p.measure(&label, 13.0, 600) + 40.0).max(118.0));
     ui.button(focus, Some(g::FOCUS), &label, Kind::Primary, Act::Focus);
@@ -760,11 +916,46 @@ mod tests {
     use crate::ui::tests::{screen, state, Easel};
     use ardor_core::config::Edge;
     use ardor_platform::notify::Note;
+    use ardor_platform::zones::Clock;
 
     fn notes(n: u32) -> Vec<Note> {
         (1..=n)
             .map(|id| Note { id, app: "Mail".into(), aumid: String::new(), title: "Hi".into(), body: String::new(), at: 0, face: None, click: None, source: None, tray: None, asks: false })
             .collect()
+    }
+
+    #[test]
+    fn the_music_card_offers_repeat_and_shuffle_only_when_the_player_does() {
+        use ardor_platform::media::{Cmd, Repeat};
+        let easel = Easel::new();
+        let mut st = state();
+        let ctx = screen(1080.0);
+        let spots = |st: &State| easel.draw(st, ctx, player_size(st), draw_player).spots;
+        let is = |s: &Spot, what: fn(&Cmd) -> bool| matches!(&s.act, Act::Media(c) if what(c));
+        st.track = Some(crate::state::tests::track("player", true));
+        assert!(!spots(&st).iter().any(|s| is(s, |c| matches!(c, Cmd::Repeat(_) | Cmd::Shuffle(_)))), "nothing the player cannot do");
+        let t = st.track.as_mut().unwrap();
+        (t.can_repeat, t.can_shuffle) = (true, true);
+        let out = spots(&st);
+        let repeat = out.iter().find(|s| is(s, |c| matches!(c, Cmd::Repeat(Repeat::All)))).unwrap();
+        assert_eq!((repeat.tip.as_deref(), repeat.role), (Some(tr("Repeat off")), Role::Toggle(false)));
+        let shuffle = out.iter().find(|s| is(s, |c| matches!(c, Cmd::Shuffle(true)))).unwrap();
+        assert_eq!((shuffle.tip.as_deref(), shuffle.role), (Some(tr("Shuffle")), Role::Toggle(false)));
+
+        let t = st.track.as_mut().unwrap();
+        (t.repeat, t.shuffle) = (Repeat::One, true);
+        let out = spots(&st);
+        let repeat = out.iter().find(|s| is(s, |c| matches!(c, Cmd::Repeat(Repeat::Off)))).unwrap();
+        assert_eq!((repeat.tip.as_deref(), repeat.role), (Some(tr("Repeat one")), Role::Toggle(true)));
+        let shuffle = out.iter().find(|s| is(s, |c| matches!(c, Cmd::Shuffle(false)))).unwrap();
+        assert_eq!(shuffle.role, Role::Toggle(true));
+
+        // A player that cannot shuffle hides only that button.
+        let t = st.track.as_mut().unwrap();
+        (t.can_shuffle, t.shuffle) = (false, false);
+        let out = spots(&st);
+        assert!(!out.iter().any(|s| is(s, |c| matches!(c, Cmd::Shuffle(_)))));
+        assert!(out.iter().any(|s| is(s, |c| matches!(c, Cmd::Repeat(_)))));
     }
 
     #[test]
@@ -784,6 +975,10 @@ mod tests {
             can_next: true,
             can_prev: true,
             can_seek: true,
+            repeat: ardor_platform::media::Repeat::Off,
+            can_repeat: false,
+            shuffle: false,
+            can_shuffle: false,
             source: None,
             sources: 1,
         });
@@ -887,6 +1082,27 @@ mod tests {
         assert!(matches!(buttons[..], [Act::Submit(Field::Timer)]), "{} buttons", buttons.len());
     }
     #[test]
+    fn several_timers_have_a_row_each() {
+        let easel = Easel::new();
+        let (ctx, mut st) = (screen(1080.0), state());
+        let none = size(&st, ctx).1;
+        st.timers.start(Timer::new(600, false));
+        assert_eq!(size(&st, ctx).1, none, "a single one takes the place of the buttons that set it");
+        st.timer_more = true;
+        st.timers.start(Timer::new(60, false));
+        assert_eq!(size(&st, ctx).1, none + 80.0);
+        let acts = |st: &State, ctx| easel.draw(st, ctx, size(st, ctx), draw).spots.into_iter().map(|s| s.act).collect::<Vec<_>>();
+        let stops = |v: &[Act]| v.iter().filter_map(|a| if let Act::TimerStop(id) = a { Some(*id) } else { None }).collect::<Vec<_>>();
+        let all = acts(&st, ctx);
+        assert_eq!(stops(&all), st.timers.iter().map(|t| t.id).collect::<Vec<_>>());
+        assert!(all.iter().any(|a| matches!(a, Act::Field(Field::Timer))));
+        (0..9).for_each(|i| st.timers.start(Timer::new(700 + i, false)));
+        assert_eq!(stops(&acts(&st, ctx)).len(), TIMERS);
+        let low = screen(680.0);
+        let all = acts(&st, low);
+        assert!((1..TIMERS).contains(&stops(&all).len()) && all.iter().any(|a| matches!(a, Act::Field(Field::Agenda))), "a low screen still has room for the day");
+    }
+    #[test]
     fn the_list_grows_with_what_waits_in_it() {
         let mut st = state();
         let list = |st: &State, h: f32| parts(st, screen(h)).list.unwrap();
@@ -913,6 +1129,29 @@ mod tests {
         assert_eq!(rows.iter().filter(|s| matches!(s.act, Act::EventDelete(_))).count(), 7);
     }
     #[test]
+    fn clocks_leave_where_there_is_no_room() {
+        let mut st = state();
+        let (home, month) = (size(&st, screen(1400.0)).1, month_size(&st, screen(1400.0)).1);
+        st.clocks = vec![Clock { id: String::new(), name: "Tokyo".into(), ahead: 0 }; 3];
+        assert_eq!(parts(&st, screen(1400.0)).clocks, 3);
+        assert_eq!((size(&st, screen(1400.0)).1 - home, month_size(&st, screen(1400.0)).1 - month), (clocks_height(3), clocks_height(3)));
+        // Of very many there are as many as fit.
+        st.clocks = vec![st.clocks[0].clone(); 40];
+        let high = [1080.0, 768.0, 480.0].map(screen);
+        let (home, month) = (high.map(|s| parts(&st, s).clocks), high.map(|s| month_parts(&st, s).0));
+        assert!(home[0] > 3 && home[0] < 40 && home[1] < home[0] && home[2] == 0, "{home:?}");
+        assert!(month[0] > 3 && month[0] < 40 && month[1] < month[0] && month[2] == 0, "{month:?}");
+        assert!(high[..2].iter().all(|s| size(&st, *s).1 <= crate::layout::room(&st, *s) && month_size(&st, *s).1 <= crate::layout::room(&st, *s)));
+    }
+    #[test]
+    fn another_day_is_named_beside_the_clock() {
+        let mut st = state();
+        st.now = ardor_core::date::Date::new(2026, 5, 14).at(20 * 60);
+        st.look.h24 = true;
+        let at = |hours: i64| st.elsewhere(&Clock { id: String::new(), name: String::new(), ahead: hours * 3600 });
+        assert_eq!((at(1), at(7), at(-21)), (("21:00".into(), ""), ("3:00".into(), "Fri"), ("23:00".into(), "Wed")));
+    }
+    #[test]
     fn the_month_of_the_clock_keeps_its_height() {
         let easel = Easel::new();
         let mut st = state();
@@ -933,8 +1172,14 @@ mod tests {
     }
     #[test]
     fn a_new_event_can_be_typed_on_a_low_screen() {
+        for clocks in [0, 3, 40] {
+            typed_on_a_low_screen(clocks);
+        }
+    }
+    fn typed_on_a_low_screen(clocks: usize) {
         let easel = Easel::new();
         let mut st = state();
+        st.clocks = vec![Clock { id: String::new(), name: "Tokyo".into(), ahead: 0 }; clocks];
         // Six weeks, and more on that day than is ever shown.
         st.day = ardor_core::date::Date::new(2026, 8, 14);
         st.own = (8..14).map(|h| ardor_core::store::OwnEvent { title: "Lunch".into(), start: st.day.at(h * 60) }).collect();
@@ -950,6 +1195,10 @@ mod tests {
             can_next: false,
             can_prev: false,
             can_seek: false,
+            repeat: ardor_platform::media::Repeat::Off,
+            can_repeat: false,
+            shuffle: false,
+            can_shuffle: false,
             source: Some(0),
             sources: 1,
         });

@@ -8,6 +8,7 @@ pub mod apps;
 pub mod ask;
 mod atk;
 pub mod audio;
+pub mod autostart;
 pub mod badges;
 pub mod calendars;
 pub mod clipboard;
@@ -16,6 +17,7 @@ mod counters;
 pub mod desks;
 pub mod downloads;
 pub mod drives;
+pub mod ethernet;
 pub mod files;
 mod gpu;
 mod headset;
@@ -47,6 +49,7 @@ pub mod wallpaper;
 pub mod web;
 pub mod wheel;
 pub mod wins;
+pub mod zones;
 
 use std::sync::Arc;
 

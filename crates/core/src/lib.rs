@@ -3,6 +3,7 @@ pub mod agents;
 pub mod aids;
 pub mod alert;
 pub mod applist;
+pub mod autohide;
 pub mod banner;
 pub mod blink;
 pub mod bluetooth;
@@ -48,6 +49,7 @@ pub mod tasks;
 pub mod toast;
 pub mod tray_menu;
 pub mod tz;
+pub mod units;
 pub mod usage;
 pub mod wheel;
 

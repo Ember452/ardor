@@ -91,6 +91,34 @@ pub fn load(key: &str, window: Option<isize>) -> Option<Pixels> {
     own.or(app).or_else(|| apps::sender_icon(key)).map(round)
 }
 
+/// Pictures to have ready before Start is opened: what is pinned there, a few of each folder, and the first apps of the list.
+pub fn warm(st: &crate::state::State) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    let mut add = |id: &str| {
+        if !id.is_empty() && !out.iter().any(|k| k == id) {
+            out.push(id.to_string());
+        }
+    };
+    for pin in &st.start_pins().0 {
+        match pin {
+            ardor_core::start::Pin::App(id) => add(id),
+            ardor_core::start::Pin::Folder(f) => f.apps.iter().take(4).for_each(|id| add(id)),
+        }
+    }
+    for a in st
+        .apps
+        .iter()
+        .filter(|a| {
+            let id = a.id.to_lowercase();
+            !id.starts_with("steam:") && !id.ends_with(".lnk") && !id.ends_with(".url")
+        })
+        .take(24)
+    {
+        add(&a.id);
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -119,5 +147,22 @@ mod tests {
         let times = |k: &str| asked.iter().filter(|a| *a == k).count();
         assert_eq!((times("late"), times("never")), (2, 4));
         assert_eq!(now - start, Duration::from_secs(160));
+    }
+
+    #[test]
+    fn warm_takes_pins_four_of_a_folder_and_the_first_apps() {
+        use crate::state::State;
+        use ardor_core::start::{Folder, Pin, StartPins};
+        let look = ardor_platform::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, language: "en", accent: None };
+        let mut st = State::new(Default::default(), look);
+        let folder = Folder { id: 1, name: "Tools".into(), apps: (0..6).map(|n| format!("f{n}")).collect(), windows: false };
+        st.cfg.bar.start_pins = Some(StartPins(vec![Pin::App("pinned".into()), Pin::Folder(folder)]));
+        st.apps = (0..30).map(|n| ardor_platform::apps::App { id: format!("a{n}"), ..Default::default() }).collect();
+        st.apps.insert(0, ardor_platform::apps::App { id: "steam:1".into(), ..Default::default() });
+        let w = warm(&st);
+        assert_eq!(&w[..6], ["pinned", "f0", "f1", "f2", "f3", "a0"]);
+        assert!(!w.contains(&"f4".into()) && !w.contains(&"steam:1".into()));
+        assert!(w.contains(&"a23".into()) && !w.contains(&"a24".into()));
+        assert_eq!(w.len(), 5 + 24);
     }
 }
