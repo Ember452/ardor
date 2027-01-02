@@ -61,10 +61,12 @@ fn session() -> R<Handle> {
     }
 }
 
-fn request(s: &Handle, verb: PCWSTR, path: &str) -> R<Handle> {
+/// The request and the connection it belongs to. The request is first so that it is closed before its parent.
+fn request(s: &Handle, verb: PCWSTR, path: &str) -> R<(Handle, Handle)> {
     unsafe {
         let c = Handle::new(WinHttpConnect(s.0, &HSTRING::from(HOST), 443, 0)).map_err(err)?;
-        Handle::new(WinHttpOpenRequest(c.0, verb, &HSTRING::from(path), None, None, std::ptr::null(), WINHTTP_FLAG_SECURE)).map_err(err)
+        let r = Handle::new(WinHttpOpenRequest(c.0, verb, &HSTRING::from(path), None, None, std::ptr::null(), WINHTTP_FLAG_SECURE)).map_err(err)?;
+        Ok((r, c))
     }
 }
 
@@ -101,7 +103,7 @@ fn ping(s: &Handle, cancel: &AtomicBool) -> R<(f32, f32)> {
     let mut times = Vec::with_capacity(PING_ROUNDS);
     for i in 0..PING_ROUNDS {
         cancelled(cancel)?;
-        let r = request(s, w!("GET"), "/__down?bytes=0")?;
+        let (r, _conn) = request(s, w!("GET"), "/__down?bytes=0")?;
         let started = Instant::now();
         unsafe {
             WinHttpSendRequest(r.0, None, None, 0, 0, 0).map_err(err)?;
@@ -125,7 +127,7 @@ fn ping(s: &Handle, cancel: &AtomicBool) -> R<(f32, f32)> {
 }
 
 fn download(s: &Handle, cancel: &AtomicBool, progress: &mut dyn FnMut(Stage, f32)) -> R<f32> {
-    let r = request(s, w!("GET"), &format!("/__down?bytes={DOWN_BYTES}"))?;
+    let (r, _conn) = request(s, w!("GET"), &format!("/__down?bytes={DOWN_BYTES}"))?;
     unsafe {
         WinHttpSendRequest(r.0, None, None, 0, 0, 0).map_err(err)?;
         WinHttpReceiveResponse(r.0, std::ptr::null_mut()).map_err(err)?;
@@ -152,12 +154,12 @@ fn download(s: &Handle, cancel: &AtomicBool, progress: &mut dyn FnMut(Stage, f32
 }
 
 fn upload(s: &Handle, cancel: &AtomicBool, progress: &mut dyn FnMut(Stage, f32)) -> R<f32> {
-    let r = request(s, w!("POST"), "/__up")?;
+    let (r, _conn) = request(s, w!("POST"), "/__up")?;
     let chunk = vec![0xA5u8; 65536];
     let headers: Vec<u16> = format!("Content-Length: {UP_BYTES}\r\n").encode_utf16().collect();
     unsafe {
-        let _ = WinHttpAddRequestHeaders(r.0, &headers, WINHTTP_ADDREQ_FLAG_ADD | WINHTTP_ADDREQ_FLAG_REPLACE);
-        WinHttpSendRequest(r.0, None, None, 0, 0, 0).map_err(err)?;
+        WinHttpAddRequestHeaders(r.0, &headers, WINHTTP_ADDREQ_FLAG_ADD | WINHTTP_ADDREQ_FLAG_REPLACE).map_err(err)?;
+        WinHttpSendRequest(r.0, None, None, 0, UP_BYTES as u32, 0).map_err(err)?;
     }
     let started = Instant::now();
     let mut sent = 0usize;
@@ -172,6 +174,7 @@ fn upload(s: &Handle, cancel: &AtomicBool, progress: &mut dyn FnMut(Stage, f32))
         }
         progress(Stage::Up, (sent as f32 / UP_BYTES as f32).min(1.0));
     }
+    cancelled(cancel)?;
     unsafe { WinHttpReceiveResponse(r.0, std::ptr::null_mut()).map_err(err)? };
     check_status(&r)?;
     let mut buf = [0u8; 1024];

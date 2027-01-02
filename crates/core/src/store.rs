@@ -371,7 +371,8 @@ impl ScreenTime {
 /// The host of an http or https address, without `www.` and in lower case. Other schemes and malformed addresses give
 /// nothing. Used to group screen time by website without keeping the whole address.
 pub fn website(url: &str) -> Option<String> {
-    let rest = url.trim().strip_prefix("https://").or_else(|| url.trim().strip_prefix("http://"))?;
+    let lower = url.trim().to_ascii_lowercase();
+    let rest = lower.strip_prefix("https://").or_else(|| lower.strip_prefix("http://"))?;
     let host = rest.split(['/', '?', '#']).next()?.trim();
     let host = host.rsplit_once('@').map_or(host, |(_, h)| h);
     let host = host.split_once(':').map_or(host, |(h, _)| h);
@@ -699,6 +700,7 @@ mod tests {
     #[test]
     fn website_hosts_are_grouped_and_kept_for_sixty_days() {
         assert_eq!(website("https://www.Example.com/watch?v=1").as_deref(), Some("example.com"));
+        assert_eq!(website("HTTPS://WWW.Example.COM/Path").as_deref(), Some("example.com"));
         assert_eq!(website("http://sub.example.org:8080/a").as_deref(), Some("sub.example.org"));
         assert_eq!(website("chrome://settings"), None);
         assert_eq!(website("https://"), None);

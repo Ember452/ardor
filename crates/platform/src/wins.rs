@@ -1135,14 +1135,33 @@ fn wants_round_window(h: HWND) -> bool {
     let (wr, work) = ((r.left, r.top, r.right, r.bottom), (info.rcWork.left, info.rcWork.top, info.rcWork.right, info.rcWork.bottom));
     snapped_or_max(wr, work)
 }
+/// The corner preference each window had before we rounded it, so that it can be put back exactly as it was.
+static ROUNDED: Mutex<Vec<(isize, i32)>> = Mutex::new(Vec::new());
 /// Set or clear the DWM corner preference of a window. Only ever called for the window we rounded, and undone when it
 /// is no longer the one in front, when the setting is switched off or when Ardor ends.
 pub fn round_corner(h: isize, on: bool) {
-    if h == 0 || !exists(h) {
+    if h == 0 {
         return;
     }
-    let pref = if on { DWMWCP_ROUND } else { DWMWCP_DEFAULT };
-    let _ = unsafe { DwmSetWindowAttribute(hwnd(h), DWMWA_WINDOW_CORNER_PREFERENCE, &pref as *const _ as _, size_of_val(&pref) as u32) };
+    let mut saved = ROUNDED.lock().unwrap();
+    if on {
+        if !exists(h) || saved.iter().any(|(k, _)| *k == h) {
+            return;
+        }
+        let mut old = DWMWCP_DEFAULT;
+        let had = unsafe { DwmGetWindowAttribute(hwnd(h), DWMWA_WINDOW_CORNER_PREFERENCE, &mut old as *mut _ as _, size_of_val(&old) as u32) }.is_ok();
+        let pref = DWMWCP_ROUND;
+        if unsafe { DwmSetWindowAttribute(hwnd(h), DWMWA_WINDOW_CORNER_PREFERENCE, &pref as *const _ as _, size_of_val(&pref) as u32) }.is_ok() {
+            saved.push((h, if had { old.0 } else { DWMWCP_DEFAULT.0 }));
+        }
+    } else {
+        let old = saved.iter().position(|(k, _)| *k == h).map(|i| saved.remove(i).1);
+        if !exists(h) {
+            return;
+        }
+        let pref = DWM_WINDOW_CORNER_PREFERENCE(old.unwrap_or(DWMWCP_DEFAULT.0));
+        let _ = unsafe { DwmSetWindowAttribute(hwnd(h), DWMWA_WINDOW_CORNER_PREFERENCE, &pref as *const _ as _, size_of_val(&pref) as u32) };
+    }
 }
 /// Whether that window is maximised or snapped and may be rounded.
 pub fn wants_round(h: isize) -> bool {

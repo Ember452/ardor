@@ -12,6 +12,7 @@ use windows::Win32::Storage::FileSystem::*;
 use windows::Win32::System::LibraryLoader::*;
 use windows::Win32::System::Power::*;
 use windows::Win32::System::SystemServices::{GUID_POWERSCHEME_PERSONALITY, NO_SUBGROUP_GUID};
+use windows::Win32::System::Threading::WaitForSingleObject;
 use windows::Win32::System::IO::DeviceIoControl;
 
 /// What Windows' own battery report says about the battery, read on a worker only when somebody opens its details.
@@ -71,19 +72,12 @@ pub fn battery_info() -> Option<BatteryInfo> {
     let path = std::env::temp_dir().join(format!("ardor-battery-{}-{}.xml", std::process::id(), std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos())));
     let mut child =
         Command::new(crate::util::system("powercfg.exe")).args(["/batteryreport", "/xml", "/output"]).arg(&path).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn().ok()?;
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(8);
-    let mut done = false;
-    while std::time::Instant::now() < deadline {
-        match child.try_wait() {
-            Ok(Some(_)) => {
-                done = true;
-                break;
-            }
-            Ok(None) => std::thread::sleep(std::time::Duration::from_millis(50)),
-            Err(_) => break,
-        }
-    }
-    if !done {
+    use std::os::windows::io::AsRawHandle;
+    let handle = windows::Win32::Foundation::HANDLE(child.as_raw_handle() as _);
+    let done = unsafe { WaitForSingleObject(handle, 8000) } == windows::Win32::Foundation::WAIT_OBJECT_0;
+    if done {
+        let _ = child.wait();
+    } else {
         let _ = child.kill();
         let _ = child.wait();
     }
