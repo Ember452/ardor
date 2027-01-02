@@ -1132,6 +1132,10 @@ mod tests {
             can_next: true,
             can_prev: true,
             can_seek: false,
+            repeat: ardor_platform::media::Repeat::Off,
+            can_repeat: false,
+            shuffle: false,
+            can_shuffle: false,
             sources: 1,
             source: None,
         });

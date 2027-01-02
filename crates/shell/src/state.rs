@@ -2672,6 +2672,10 @@ pub mod tests {
             can_next: true,
             can_prev: true,
             can_seek: true,
+            repeat: os::media::Repeat::Off,
+            can_repeat: false,
+            shuffle: false,
+            can_shuffle: false,
             source: Some(0),
             sources: 1,
         }

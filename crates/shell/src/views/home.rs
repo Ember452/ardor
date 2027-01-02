@@ -299,6 +299,7 @@ pub fn player_name(st: &State, source: &str) -> String {
 }
 
 fn media(ui: &mut Ui, r: Rect) {
+    use ardor_platform::media::{Cmd, Repeat};
     let (st, c) = (ui.st, ui.c);
     let Some(t) = &st.track else { return };
     let tint = music_color(st);
@@ -323,7 +324,6 @@ fn media(ui: &mut Ui, r: Rect) {
     a.cut_left(14.0);
     let mut top = a.cut_top(40.0);
     if t.sources > 1 {
-        use ardor_platform::media::Cmd;
         // With a dot for each, one goes straight to the right one. A long row of them says nothing.
         let dots = if t.sources <= 5 { t.sources } else { 0 };
         let b = top.cut_right((dots as f32 * 13.0).max(30.0));
@@ -348,6 +348,34 @@ fn media(ui: &mut Ui, r: Rect) {
         }
         let back = tabs(st).first().copied().unwrap_or_default();
         ui.icon_button(b, g::TEXT, tr("Lyrics"), Act::Tab(if on { back } else { Tab::Lyrics })).role = Role::Toggle(on);
+    }
+    if t.can_repeat {
+        let (icon, active, label) = match t.repeat {
+            Repeat::Off => (PlayIcon::RepeatAll, false, tr("Repeat off")),
+            Repeat::All => (PlayIcon::RepeatAll, true, tr("Repeat all")),
+            Repeat::One => (PlayIcon::RepeatOne, true, tr("Repeat one")),
+        };
+        let b = top.cut_right(34.0);
+        let b = rect(b.x, b.y - 3.0, 28.0, 28.0);
+        if active {
+            ui.p.fill(b, 14.0, tint.alpha(0.3));
+        }
+        draw_play_icon(ui, b, icon, if active { c.text } else { c.dim });
+        let s = ui.spot(b, label, 14.0, Act::Media(Cmd::Repeat(t.repeat.next())));
+        s.role = Role::Toggle(active);
+        s.tip = Some(label.into());
+    }
+    if t.can_shuffle {
+        let b = top.cut_right(34.0);
+        let b = rect(b.x, b.y - 3.0, 28.0, 28.0);
+        if t.shuffle {
+            ui.p.fill(b, 14.0, tint.alpha(0.3));
+        }
+        draw_play_icon(ui, b, PlayIcon::Shuffle, if t.shuffle { c.text } else { c.dim });
+        let label = tr("Shuffle");
+        let s = ui.spot(b, label, 14.0, Act::Media(Cmd::Shuffle(!t.shuffle)));
+        s.role = Role::Toggle(t.shuffle);
+        s.tip = Some(label.into());
     }
     let artist = if t.artist.is_empty() { tr("Unknown artist") } else { &t.artist };
     ui.text(&t.title, rect(top.x, top.y, top.w, 21.0), 14.5, 600, c.text);
@@ -383,10 +411,61 @@ fn media(ui: &mut Ui, r: Rect) {
             s.value = v;
         }
     }
-    use ardor_platform::media::Cmd;
     transport_keys(ui, keys.cut_left(128.0), t.playing, t.can_prev.then_some(Cmd::Prev), Some(Cmd::Toggle), t.can_next.then_some(Cmd::Next));
     keys.cut_left(18.0);
     loudness(ui, keys, &t.app);
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum PlayIcon {
+    RepeatAll,
+    RepeatOne,
+    Shuffle,
+}
+
+/// Draw a rounded-cap polyline inside `box_r` (coordinates in 0..16 logical space).
+fn rounded_stroke(ui: &Ui, box_r: Rect, pts: &[(f32, f32)], width: f32, col: ardor_core::color::Color) {
+    let half = width / 2.0;
+    let sx = box_r.w / 16.0;
+    let sy = box_r.h / 16.0;
+    for pair in pts.windows(2) {
+        let (x0, y0) = (pair[0].0 * sx, pair[0].1 * sy);
+        let (x1, y1) = (pair[1].0 * sx, pair[1].1 * sy);
+        let (dx, dy) = (x1 - x0, y1 - y0);
+        let len = (dx * dx + dy * dy).sqrt();
+        if len < 0.01 {
+            continue;
+        }
+        let (nx, ny) = (-dy / len * half, dx / len * half);
+        let quad = vec![(x0 + nx, y0 + ny), (x1 + nx, y1 + ny), (x1 - nx, y1 - ny), (x0 - nx, y0 - ny)];
+        ui.p.contours(&[quad], box_r, col);
+    }
+    for &(px, py) in pts {
+        ui.p.circle(box_r.x + px * sx, box_r.y + py * sy, half, col);
+    }
+}
+
+/// Cohesive rounded vector repeat/shuffle icon (1.5px stroke) inside `r`.
+fn draw_play_icon(ui: &Ui, r: Rect, icon: PlayIcon, col: ardor_core::color::Color) {
+    let box_r = r.center(15.0, 15.0);
+    let w = 1.45;
+    match icon {
+        PlayIcon::RepeatAll | PlayIcon::RepeatOne => {
+            rounded_stroke(ui, box_r, &[(2.4, 6.4), (2.4, 4.9), (3.6, 3.7), (12.8, 3.7)], w, col);
+            rounded_stroke(ui, box_r, &[(10.6, 1.8), (13.0, 3.7), (10.6, 5.6)], w, col);
+            rounded_stroke(ui, box_r, &[(13.6, 9.6), (13.6, 11.1), (12.4, 12.3), (3.2, 12.3)], w, col);
+            rounded_stroke(ui, box_r, &[(5.4, 10.4), (3.0, 12.3), (5.4, 14.2)], w, col);
+            if icon == PlayIcon::RepeatOne {
+                ui.center("1", box_r.offset(0.0, 0.2), 7.6, 700, col);
+            }
+        }
+        PlayIcon::Shuffle => {
+            rounded_stroke(ui, box_r, &[(2.2, 12.2), (5.2, 12.2), (10.4, 3.8), (13.0, 3.8)], w, col);
+            rounded_stroke(ui, box_r, &[(10.8, 1.9), (13.2, 3.8), (10.8, 5.7)], w, col);
+            rounded_stroke(ui, box_r, &[(2.2, 3.8), (5.2, 3.8), (10.4, 12.2), (13.0, 12.2)], w, col);
+            rounded_stroke(ui, box_r, &[(10.8, 10.3), (13.2, 12.2), (10.8, 14.1)], w, col);
+        }
+    }
 }
 
 /// The volume of the program that plays, not of the computer.
@@ -797,6 +876,40 @@ mod tests {
     }
 
     #[test]
+    fn the_music_card_offers_repeat_and_shuffle_only_when_the_player_does() {
+        use ardor_platform::media::{Cmd, Repeat};
+        let easel = Easel::new();
+        let mut st = state();
+        let ctx = screen(1080.0);
+        let spots = |st: &State| easel.draw(st, ctx, player_size(st), draw_player).spots;
+        let is = |s: &Spot, what: fn(&Cmd) -> bool| matches!(&s.act, Act::Media(c) if what(c));
+        st.track = Some(crate::state::tests::track("player", true));
+        assert!(!spots(&st).iter().any(|s| is(s, |c| matches!(c, Cmd::Repeat(_) | Cmd::Shuffle(_)))), "nothing the player cannot do");
+        let t = st.track.as_mut().unwrap();
+        (t.can_repeat, t.can_shuffle) = (true, true);
+        let out = spots(&st);
+        let repeat = out.iter().find(|s| is(s, |c| matches!(c, Cmd::Repeat(Repeat::All)))).unwrap();
+        assert_eq!((repeat.tip.as_deref(), repeat.role), (Some(tr("Repeat off")), Role::Toggle(false)));
+        let shuffle = out.iter().find(|s| is(s, |c| matches!(c, Cmd::Shuffle(true)))).unwrap();
+        assert_eq!((shuffle.tip.as_deref(), shuffle.role), (Some(tr("Shuffle")), Role::Toggle(false)));
+
+        let t = st.track.as_mut().unwrap();
+        (t.repeat, t.shuffle) = (Repeat::One, true);
+        let out = spots(&st);
+        let repeat = out.iter().find(|s| is(s, |c| matches!(c, Cmd::Repeat(Repeat::Off)))).unwrap();
+        assert_eq!((repeat.tip.as_deref(), repeat.role), (Some(tr("Repeat one")), Role::Toggle(true)));
+        let shuffle = out.iter().find(|s| is(s, |c| matches!(c, Cmd::Shuffle(false)))).unwrap();
+        assert_eq!(shuffle.role, Role::Toggle(true));
+
+        // A player that cannot shuffle hides only that button.
+        let t = st.track.as_mut().unwrap();
+        (t.can_shuffle, t.shuffle) = (false, false);
+        let out = spots(&st);
+        assert!(!out.iter().any(|s| is(s, |c| matches!(c, Cmd::Shuffle(_)))));
+        assert!(out.iter().any(|s| is(s, |c| matches!(c, Cmd::Repeat(_)))));
+    }
+
+    #[test]
     fn a_thin_slider_of_the_player_is_not_taken_for_a_thick_one() {
         let easel = Easel::new();
         let mut st = state();
@@ -813,6 +926,10 @@ mod tests {
             can_next: true,
             can_prev: true,
             can_seek: true,
+            repeat: ardor_platform::media::Repeat::Off,
+            can_repeat: false,
+            shuffle: false,
+            can_shuffle: false,
             source: None,
             sources: 1,
         });
@@ -1000,6 +1117,10 @@ mod tests {
             can_next: false,
             can_prev: false,
             can_seek: false,
+            repeat: ardor_platform::media::Repeat::Off,
+            can_repeat: false,
+            shuffle: false,
+            can_shuffle: false,
             source: Some(0),
             sources: 1,
         });

@@ -1067,3 +1067,7 @@ Hold the pointer at the screen edge to bring the bar out. Never in games = 将�
 Edge hold delay = 边缘停留时间
 Delay before hiding = 隐藏前延迟
 Neighbours grow too = 相邻图标一起放大
+Repeat off = 关闭循环
+Repeat all = 列表循环
+Repeat one = 单曲循环
+Shuffle = 随机播放
