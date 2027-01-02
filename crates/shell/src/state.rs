@@ -1265,6 +1265,14 @@ impl State {
     pub fn draft(&self, f: Field) -> &str {
         self.drafts.get(&f).map_or("", |t| t.text.as_str())
     }
+    /// What is in a field right now, including a composition an input method has not committed yet.
+    pub fn query(&self, f: Field) -> std::borrow::Cow<'_, str> {
+        match self.drafts.get(&f) {
+            Some(t) if t.composing() => std::borrow::Cow::Owned(t.display_text()),
+            Some(t) => std::borrow::Cow::Borrowed(t.text.as_str()),
+            None => std::borrow::Cow::Borrowed(""),
+        }
+    }
     /// Which of the listed clips to begin with: the one copied last. Those kept for good stand above
     /// it. In a search the best is always the first.
     pub fn newest(&self) -> usize {
@@ -2620,5 +2628,20 @@ pub mod tests {
         // Without the main one, the other takes its place. What it had comes back with the screen.
         (st.main, st.bars) = (2, vec![2]);
         assert_eq!(shown(&mut st)[1], "ab");
+    }
+    #[test]
+    fn query_includes_active_ime_preedit() {
+        let mut st = State::new(Config::default(), os::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, language: "en", accent: None });
+        assert_eq!(st.query(Field::Search), "");
+        st.drafts.entry(Field::Search).or_default().set_preedit("zalo", 4);
+        assert_eq!(st.query(Field::Search), "zalo");
+        assert_eq!(st.draft(Field::Search), "");
+        let t = st.drafts.entry(Field::Search).or_default();
+        t.commit_preedit("zalo");
+        t.insert(" ");
+        t.set_preedit("pc", 2);
+        assert_eq!(st.query(Field::Search), "zalo pc");
+        st.drafts.get_mut(&Field::Search).unwrap().preedit = None;
+        assert_eq!(st.query(Field::Search), "zalo ");
     }
 }

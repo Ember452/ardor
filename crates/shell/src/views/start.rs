@@ -138,7 +138,7 @@ pub fn letters(st: &State) -> Vec<(char, f32)> {
     }
 }
 fn searching(st: &State) -> bool {
-    !st.draft(Field::Search).trim().is_empty()
+    !st.query(Field::Search).trim().is_empty()
 }
 
 /// Of the pins with their heading, up to that many rows of them.
@@ -559,7 +559,8 @@ fn results(ui: &mut Ui, mut a: Rect) {
     let mut side = a.cut_right(a.w * 0.4);
     a.cut_right(14.0);
     if st.results.is_empty() {
-        ui.empty(a, g::SEARCH, tr("Nothing found"), st.draft(Field::Search));
+        let q = st.query(Field::Search);
+        ui.empty(a, g::SEARCH, tr("Nothing found"), &q);
         return;
     }
     ui.out.body = Some((a, st.results.len() as f32 * ROW));
@@ -779,5 +780,19 @@ mod tests {
         let list_out = easel.draw(&st, crate::ui::tests::screen(1080.0), (200.0, 400.0), body);
         let long_row = list_out.spots.iter().find(|s| matches!(&s.act, Act::Launch(id) if id == "long"));
         assert_eq!(long_row.and_then(|s| s.tip.as_deref()), Some(long));
+    }
+
+    #[test]
+    fn searching_is_active_during_ime_preedit() {
+        let mut st = state(Config::default());
+        assert!(!searching(&st));
+        let mut box_ = ardor_core::edit::TextBox::default();
+        box_.set_preedit("zalo", 4);
+        st.drafts.insert(Field::Search, box_);
+        assert!(searching(&st));
+        st.drafts.get_mut(&Field::Search).unwrap().set_preedit("   ", 3);
+        assert!(!searching(&st));
+        st.drafts.get_mut(&Field::Search).unwrap().preedit = None;
+        assert!(!searching(&st));
     }
 }
