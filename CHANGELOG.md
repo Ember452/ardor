@@ -3,6 +3,39 @@
 What is under a version here becomes the text of its release, and what the program shows before it updates. So it is written for
 those who use Ardor: what they will notice, in plain words.
 
+## 0.0.7
+
+### New
+
+- A system monitor capsule shows the processor, memory and disk together, or as separate islands: *Settings → Bar → System monitor*. Its panel has pages for the processor, memory and disk, lists the busiest programs, and can end a task chosen from the list after asking. *Free space* opens Windows Storage Sense, or a disk cleaner set in *Settings*.
+- Several timers can run at once: a stopwatch and a focus timer side by side, each with a row of its own on Home. The pill shows the one that ends next and how many follow it.
+- Clocks for other time zones can be added: *Settings → Islands → Clocks for other time zones*. They appear on Home, in the calendar, and when pointing at the clock.
+- The music card has a shuffle button and a repeat button that goes from off to the whole list to one track, where the player reports those controls.
+- The music on the pill can show only its cover: *Settings → Pill → Only the cover*. Pointing at it brings out the title and keys.
+- Start has a Quick Launch shelf of up to twelve apps, added from the menu of an app.
+- Typing while the pointer rests over Start searches at once, without a click: *Settings → Search → Type to search while pointing at Start*.
+- Apps can be dragged out of Start and dropped on the desktop as shortcuts.
+- An app can be run as administrator with Ctrl+Shift+click on the bar, in Start, in the search results and in its menu, and with Win+Ctrl+Shift+1–9.
+- Apps that do not fit in the strip on the bar can be scrolled with the mouse wheel, and *Settings → Bar → Show only running apps on the taskbar* keeps the strip to open apps.
+- A click on an app on the bar of another screen can open its window on that screen, or move a running window there: *Settings → Apps and windows → Open on the clicked screen*.
+- The bar can wait before it hides after the pointer leaves, and only the icon under the pointer can grow: *Settings → Bar → Delay before hiding* and *Neighbours grow too*.
+- Every status symbol on the bar, network, sound, battery, microphone and camera, says what it is about when pointed at on its own.
+- Quick settings gained an Ethernet tile, *Forget this device* for Bluetooth, a menu and a settings button on Wi-Fi rows, and the list of saved networks when Windows hides the nearby ones. A network without internet and one that needs a sign-in page are told apart, with a *Sign in* button for the second.
+- A QR code in a copied picture can be read from its menu: *Read the QR code*. A link is only copied, never opened; codes that hold a sign-in key or a network password go to the clipboard alone and stay out of its history.
+- Search converts units such as lengths, weights, temperatures and data sizes, and ranks apps that match equally well by how much they were used in the last two weeks.
+- Lyrics in Chinese are found in either script, simplified or traditional.
+- Notifications from behind the lock screen are kept back and shown after unlocking. Calendar reminders are kept in the notification list too, and notification cards can stand at the top centre of the screen: *Settings → Alerts → Position*.
+- Ardor can start at sign-in from a per-user logon task, which does not wait for the startup delay of the usual startup entry.
+- Tray icons of programs that started before Ardor are restored.
+
+### Fixed
+
+- Minimized or hidden windows no longer show an empty thumbnail in previews and the window switcher.
+- The screenshot overlay of WeChat and QQ no longer hides the bar as a full-screen app.
+- Buttons at the edge of the bar stay clickable, and the padding beside the app icons stays with the bar.
+- The music progress no longer ticks when nothing is moving or the player cannot report progress.
+- Start search narrows its results while an input method is still composing, its first icons are ready sooner after startup, and so is the Wi-Fi list in quick settings.
+
 ## 0.0.6
 
 ### New
