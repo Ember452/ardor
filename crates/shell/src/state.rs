@@ -127,6 +127,8 @@ pub enum Menu {
     Drive,
     /// The network adapters to measure.
     Adapter,
+    /// The time zones that have no clock yet.
+    Zones,
     /// The graphics cards.
     Card,
     RecycleBin,
@@ -845,6 +847,10 @@ pub struct State {
     pub accent: Color,
     /// Local time in seconds.
     pub now: i64,
+    /// The clocks for other time zones.
+    pub clocks: Vec<os::zones::Clock>,
+    /// All time zones there are, as of when a list with them was needed.
+    pub zones: Vec<os::zones::Zone>,
     pub user: String,
     /// The typefaces there are, as of when the list was opened.
     pub fonts: Vec<String>,
@@ -1132,6 +1138,8 @@ impl State {
             cleartype: false,
             accent,
             now,
+            clocks: vec![],
+            zones: vec![],
             user: String::new(),
             fonts: vec![],
             user_picture: None,
@@ -1353,6 +1361,20 @@ impl State {
     }
     pub fn clock(&self, minutes: i64) -> String {
         ardor_core::date::clock(minutes, self.h24())
+    }
+    /// What a clock for another time zone shows: the time, and the day if it is not the same.
+    pub fn elsewhere(&self, c: &os::zones::Clock) -> (String, &'static str) {
+        let at = self.now + c.ahead;
+        let day = Date::of(at);
+        (self.clock(minutes(at)), if day == self.today() { "" } else { i18n::weekday_alone(day.weekday()) })
+    }
+    /// All of them in words, one after the other.
+    pub fn other_clocks(&self) -> Vec<String> {
+        let line = |c: &os::zones::Clock| {
+            let (time, day) = self.elsewhere(c);
+            i18n::pair(&c.name, [day, &time].join(" ").trim_start())
+        };
+        self.clocks.iter().map(line).collect()
     }
     /// Whether dots stand for what is typed here.
     pub fn masked(&self, f: Field) -> bool {

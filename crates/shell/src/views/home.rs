@@ -1,9 +1,10 @@
 //! The pill's main panel: music, timer, things kept, the day.
-use super::bar::{greeting, music_color};
+use super::bar::{greeting, music_color, sky_glyph};
 use crate::state::*;
 use crate::ui::*;
 use ardor_compose::Align;
-use ardor_core::date::{countdown, minutes, part, Part};
+use ardor_core::date::{ahead, countdown, minutes, part, Part};
+use ardor_core::feeds::Sky;
 use ardor_core::i18n::{capital, pair, tr, weekday_short};
 use ardor_core::stash::StashKind;
 use ardor_core::{rect, Rect};
@@ -18,6 +19,9 @@ const SHORT: f32 = 120.0;
 /// A row in the list of the day, and how many of them show at once.
 const EVENT: f32 = 40.0;
 const EVENTS: usize = 4;
+/// A clock for another time zone, and the gap below all of them.
+const CLOCK: f32 = 26.0;
+const BELOW: f32 = 10.0;
 
 fn tabs(st: &State) -> Vec<Tab> {
     let h = &st.cfg.home;
@@ -46,6 +50,7 @@ fn weeks(st: &State) -> usize {
 
 /// What there is room for.
 struct Parts {
+    clocks: usize,
     media: bool,
     /// How many of the other players are listed under the music.
     others: usize,
@@ -57,7 +62,7 @@ struct Parts {
 }
 impl Parts {
     fn height(&self, st: &State, weeks: usize) -> f32 {
-        let mut y = PAD + 50.0 + 12.0;
+        let mut y = PAD + 50.0 + 12.0 + clocks_height(self.clocks);
         if self.media {
             y += 116.0 + others_height(self.others) + 10.0;
         }
@@ -99,8 +104,12 @@ fn parts(st: &State, ctx: Ctx) -> Parts {
     let (h, room) = (&st.cfg.home, crate::layout::room(st, ctx));
     let media = h.media && st.track.is_some();
     let others = if media { super::players::others(st).len() } else { 0 };
-    let mut p = Parts { media, others, timers: if h.timer { st.timers.len().min(TIMERS) + sets_timer(st) as usize } else { 0 }, list: tab(st).map(|_| SHORT), events: 1 };
+    let mut p = Parts { clocks: st.clocks.len(), media, others, timers: if h.timer { st.timers.len().min(TIMERS) + sets_timer(st) as usize } else { 0 }, list: tab(st).map(|_| SHORT), events: 1 };
     let tallest = if h.calendar && st.month { 6 } else { weeks(st) };
+    // They are the first to leave. The tip of the clock has all of them.
+    while p.clocks > 0 && p.height(st, tallest) > room {
+        p.clocks -= 1;
+    }
     while p.others > 0 && p.height(st, tallest) > room {
         p.others -= 1;
     }
@@ -194,6 +203,7 @@ pub fn draw(ui: &mut Ui) {
     }
     ui.text(&date, rect(head.x, head.y + 28.0, head.w, 18.0), 12.5, 400, c.dim);
 
+    clocks(ui, &mut a, parts.clocks);
     if parts.media {
         media(ui, a.cut_top(116.0));
         others(ui, &mut a, parts.others);
@@ -262,19 +272,57 @@ pub fn draw(ui: &mut Ui) {
 /// How many weeks the calendar of the clock shows: always as many as the longest month has, so that it stays as it is while
 /// one turns its leaves.
 const WEEKS: usize = 6;
-fn month_events(st: &State, ctx: Ctx) -> (usize, f32) {
-    let rest = PAD + 34.0 + 22.0 + WEEKS as f32 * 40.0 + 8.0 + 8.0 + 40.0 + PAD - 4.0;
-    let most = ((crate::layout::room(st, ctx) - rest) / EVENT).max(1.0) as usize;
+/// How many clocks there are above it and events below it, and how high all of it is.
+fn month_parts(st: &State, ctx: Ctx) -> (usize, usize, f32) {
+    let mut rest = PAD + 34.0 + 22.0 + WEEKS as f32 * 40.0 + 8.0 + 8.0 + 40.0 + PAD - 4.0;
+    let room = crate::layout::room(st, ctx);
+    let clocks = (0..=st.clocks.len()).rev().find(|n| rest + clocks_height(*n) + EVENT <= room).unwrap_or(0);
+    rest += clocks_height(clocks);
+    let most = ((room - rest) / EVENT).max(1.0) as usize;
     let n = st.agenda(st.day).len().clamp(1, EVENTS).min(most);
-    (n, rest + n as f32 * EVENT)
+    (clocks, n, rest + n as f32 * EVENT)
 }
 pub fn month_size(st: &State, ctx: Ctx) -> (f32, f32) {
-    (384.0, month_events(st, ctx).1)
+    (384.0, month_parts(st, ctx).2)
 }
 /// The month on its own, for the clock.
 pub fn month(ui: &mut Ui) {
-    let a = ui.p.area().inset(PAD, PAD);
-    calendar(ui, a, month_events(ui.st, ui.ctx).0, Some(WEEKS));
+    let mut a = ui.p.area().inset(PAD, PAD);
+    let (n, events, _) = month_parts(ui.st, ui.ctx);
+    clocks(ui, &mut a, n);
+    calendar(ui, a, events, Some(WEEKS));
+}
+
+fn clocks_height(n: usize) -> f32 {
+    if n > 0 {
+        n as f32 * CLOCK + BELOW
+    } else {
+        0.0
+    }
+}
+/// How late it is in other time zones, and whether it is day there.
+fn clocks(ui: &mut Ui, a: &mut Rect, n: usize) {
+    let (st, c) = (ui.st, ui.c);
+    // As wide as the widest, so that what is next to them stands in a column.
+    let time = st.clocks.iter().map(|k| ui.p.measure(&st.elsewhere(k).0, 14.0, 600)).fold(0.0, f32::max).ceil() + 1.0;
+    for k in &st.clocks[..n] {
+        let mut r = a.cut_top(CLOCK);
+        let day = (6 * 60..18 * 60).contains(&minutes(st.now + k.ahead));
+        ui.center(sky_glyph(Sky::Clear, day), r.cut_left(20.0), 13.0, 400, c.text);
+        r.cut_left(8.0);
+        ui.right(&st.elsewhere(k).0, r.cut_right(time), 14.0, 600, c.text);
+        r.cut_right(12.0);
+        // Each on its own, or a day in Arabic would turn the number around.
+        for (text, gap) in [(ahead(k.ahead), 6.0), (st.elsewhere(k).1.to_string(), 12.0)] {
+            if !text.is_empty() {
+                let w = ui.p.measure(&text, 12.0, 400).ceil() + 1.0;
+                ui.right(&text, r.cut_right(w), 12.0, 400, c.faint);
+                r.cut_right(gap);
+            }
+        }
+        ui.text(&k.name, r, 13.0, 400, c.dim);
+    }
+    a.cut_top(if n > 0 { BELOW } else { 0.0 });
 }
 
 fn player_target(st: &State, source: &str) -> Option<Act> {
@@ -868,6 +916,7 @@ mod tests {
     use crate::ui::tests::{screen, state, Easel};
     use ardor_core::config::Edge;
     use ardor_platform::notify::Note;
+    use ardor_platform::zones::Clock;
 
     fn notes(n: u32) -> Vec<Note> {
         (1..=n)
@@ -1080,6 +1129,29 @@ mod tests {
         assert_eq!(rows.iter().filter(|s| matches!(s.act, Act::EventDelete(_))).count(), 7);
     }
     #[test]
+    fn clocks_leave_where_there_is_no_room() {
+        let mut st = state();
+        let (home, month) = (size(&st, screen(1400.0)).1, month_size(&st, screen(1400.0)).1);
+        st.clocks = vec![Clock { id: String::new(), name: "Tokyo".into(), ahead: 0 }; 3];
+        assert_eq!(parts(&st, screen(1400.0)).clocks, 3);
+        assert_eq!((size(&st, screen(1400.0)).1 - home, month_size(&st, screen(1400.0)).1 - month), (clocks_height(3), clocks_height(3)));
+        // Of very many there are as many as fit.
+        st.clocks = vec![st.clocks[0].clone(); 40];
+        let high = [1080.0, 768.0, 480.0].map(screen);
+        let (home, month) = (high.map(|s| parts(&st, s).clocks), high.map(|s| month_parts(&st, s).0));
+        assert!(home[0] > 3 && home[0] < 40 && home[1] < home[0] && home[2] == 0, "{home:?}");
+        assert!(month[0] > 3 && month[0] < 40 && month[1] < month[0] && month[2] == 0, "{month:?}");
+        assert!(high[..2].iter().all(|s| size(&st, *s).1 <= crate::layout::room(&st, *s) && month_size(&st, *s).1 <= crate::layout::room(&st, *s)));
+    }
+    #[test]
+    fn another_day_is_named_beside_the_clock() {
+        let mut st = state();
+        st.now = ardor_core::date::Date::new(2026, 5, 14).at(20 * 60);
+        st.look.h24 = true;
+        let at = |hours: i64| st.elsewhere(&Clock { id: String::new(), name: String::new(), ahead: hours * 3600 });
+        assert_eq!((at(1), at(7), at(-21)), (("21:00".into(), ""), ("3:00".into(), "Fri"), ("23:00".into(), "Wed")));
+    }
+    #[test]
     fn the_month_of_the_clock_keeps_its_height() {
         let easel = Easel::new();
         let mut st = state();
@@ -1100,8 +1172,14 @@ mod tests {
     }
     #[test]
     fn a_new_event_can_be_typed_on_a_low_screen() {
+        for clocks in [0, 3, 40] {
+            typed_on_a_low_screen(clocks);
+        }
+    }
+    fn typed_on_a_low_screen(clocks: usize) {
         let easel = Easel::new();
         let mut st = state();
+        st.clocks = vec![Clock { id: String::new(), name: "Tokyo".into(), ahead: 0 }; clocks];
         // Six weeks, and more on that day than is ever shown.
         st.day = ardor_core::date::Date::new(2026, 8, 14);
         st.own = (8..14).map(|h| ardor_core::store::OwnEvent { title: "Lunch".into(), start: st.day.at(h * 60) }).collect();

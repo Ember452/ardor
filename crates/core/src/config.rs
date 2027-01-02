@@ -1055,6 +1055,8 @@ pub struct Status {
     pub two_lines: bool,
     /// A click on the clock opens the calendar, and not all that the pill has.
     pub calendar: bool,
+    /// The other time zones with a clock, by the names of their keys in Windows, such as `Tokyo Standard Time`.
+    pub zones: Vec<String>,
     pub hidden: Vec<Symbol>,
     pub battery_percent: Percentage,
     /// Battery rings for connected Bluetooth devices and supported wireless mice.
@@ -1511,7 +1513,18 @@ impl Default for QuickCfg {
 }
 impl Default for Status {
     fn default() -> Self {
-        Self { seconds: false, date: DateShows::Day, two_lines: false, calendar: true, hidden: vec![], battery_percent: Percentage::Always, devices: false, keyboard: Shows::Auto, keyboard_pill: true }
+        Self {
+            seconds: false,
+            date: DateShows::Day,
+            two_lines: false,
+            calendar: true,
+            zones: vec![],
+            hidden: vec![],
+            battery_percent: Percentage::Always,
+            devices: false,
+            keyboard: Shows::Auto,
+            keyboard_pill: true,
+        }
     }
 }
 impl PillCfg {
@@ -1767,6 +1780,8 @@ impl Config {
         self.focus.hidden_islands.retain(|i| !i.fixed() && seen.insert(*i));
         let mut seen = std::collections::HashSet::new();
         self.focus.apps.retain(|id| !id.is_empty() && seen.insert(id.clone()));
+        let mut seen = std::collections::HashSet::new();
+        self.status.zones.retain(|z| !z.is_empty() && seen.insert(z.clone()));
         self.home.break_minutes = self.home.break_minutes.clamp(0, 60);
         self.home.remind_minutes = self.home.remind_minutes.clamp(0, 24 * 60);
         self.home.timers = self.home.timers.map(|m| m.clamp(1, 180));
@@ -1830,6 +1845,12 @@ impl Config {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn a_time_zone_has_one_clock() {
+        let mut c = Config::parse("[status]\nzones = ['A', '', 'B', 'A', 'C', 'D']");
+        c.repair();
+        assert_eq!(c.status.zones, ["A", "B", "C", "D"]);
+    }
     #[test]
     fn a_reset_touches_only_what_it_names() {
         let mut c = Config::default();

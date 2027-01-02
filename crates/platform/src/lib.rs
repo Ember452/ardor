@@ -49,6 +49,7 @@ pub mod wallpaper;
 pub mod web;
 pub mod wheel;
 pub mod wins;
+pub mod zones;
 
 use std::sync::Arc;
 
