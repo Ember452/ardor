@@ -262,7 +262,7 @@ impl Palette {
     }
     pub fn styled(dark: bool, accent: Color, strength: f32, scheme: Scheme, mode: GlassMode) -> Self {
         let (h, _, _) = accent.hsl();
-        let raw_strength = strength.clamp(0.3, 0.95);
+        let raw_strength = strength.clamp(0.1, 0.95);
         let eff_strength = match mode {
             GlassMode::Liquid if dark => (raw_strength * 0.56).clamp(0.18, 0.58),
             GlassMode::Liquid => (raw_strength * 0.62).clamp(0.24, 0.64),
