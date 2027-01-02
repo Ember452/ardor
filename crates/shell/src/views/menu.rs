@@ -3,7 +3,7 @@ use crate::search;
 use crate::state::*;
 use crate::ui::*;
 use ardor_compose::painter::Shared;
-use ardor_core::config::{AlertSound, AtRest, Bar, Calendar, Config, DateShows, Detail, Engine};
+use ardor_core::config::{AlertSound, AtRest, Bar, Calendar, Config, DateShows, Detail, Engine, Hide};
 use ardor_core::folders;
 use ardor_core::i18n::tr;
 use ardor_core::jumps;
@@ -266,13 +266,20 @@ fn items(st: &State, ctx: Ctx, m: &Menu) -> Vec<Option<Item>> {
                 None,
                 i(g::SETTINGS, tr("Settings"), Act::Open(What::Settings(st.settings_page))),
                 i(g::ISLANDS, tr("What is on the bar"), Act::Open(What::Settings(Page::Islands))),
+            ]);
+            let screen = st.key(ctx.monitor).to_owned();
+            let hides = st.hide_on(ctx.monitor) != Hide::Never;
+            v.extend([
+                i(if hides { g::CHECK } else { NONE }, tr("Hide by itself"), Act::Set(std::rc::Rc::new(move |c: &mut Config| c.bar.toggle_hide(&screen)))),
                 i(if st.focus_active() { g::CHECK } else { g::FOCUS }, tr("Focus mode"), Act::ToggleFocusMode),
                 None,
                 i(g::SPEED, tr("Task Manager"), Act::Url(ardor_platform::util::system("taskmgr.exe"))),
                 i(g::RESTART, tr("Restart Explorer"), Act::RestartExplorer),
-                None,
-                i(g::CLOSE, tr("Quit"), Act::Quit),
             ]);
+            // Whoever does not want to end Ardor by accident leaves the way out of the menu.
+            if !st.cfg.bar.hide_quit {
+                v.extend([None, i(g::CLOSE, tr("Quit"), Act::Quit)]);
+            }
             v
         }
         Menu::Language => {

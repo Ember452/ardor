@@ -587,6 +587,8 @@ pub struct Bar {
     /// Show only the apps that have a window on the bar. Minimized windows count.
     pub running_only: bool,
     pub middle_click_closes: bool,
+    /// The item that ends Ardor stays out of the menu of the bar.
+    pub hide_quit: bool,
     pub several: Several,
     pub wheel: Wheel,
     pub marks: Marks,
@@ -728,6 +730,15 @@ impl Bar {
     }
     pub fn hide_on(&self, screen: &str) -> Hide {
         self.screens.get(screen).and_then(|s| s.hide).unwrap_or(self.hide)
+    }
+    /// Let the bar of a screen hide by itself, or keep it there. A screen with a choice of its own changes only that one.
+    pub fn toggle_hide(&mut self, screen: &str) {
+        let to = if self.hide_on(screen) == Hide::Never { Hide::Always } else { Hide::Never };
+        if self.screens.get(screen).is_some_and(|s| s.hide.is_some()) {
+            self.on_screen(screen, |s| s.hide = Some(to));
+        } else {
+            self.hide = to;
+        }
     }
     /// Whether an island that is on the bar is on that of this screen too.
     pub fn is_on(&self, i: Island, screen: &str) -> bool {
@@ -1488,6 +1499,7 @@ impl Default for Bar {
             recycle_bin: false,
             running_only: false,
             middle_click_closes: false,
+            hide_quit: false,
             several: Several::Next,
             wheel: Wheel::Nothing,
             marks: Marks::Dots,
@@ -2652,6 +2664,21 @@ mod tests {
         let parsed = Config::parse(&saved);
         assert_eq!(parsed.bar.zone(Island::Notifications), Some(Zone::Right));
         assert!(parsed.reads_notifications());
+    }
+    #[test]
+    fn the_bar_hides_where_it_was_told_to() {
+        let mut b = Bar::default();
+        b.toggle_hide("desk");
+        assert_eq!((b.hide, b.screens.len()), (Hide::Always, 0));
+        b.hide = Hide::Covered;
+        b.toggle_hide("desk");
+        assert_eq!(b.hide, Hide::Never, "either way of hiding is switched off");
+        // One screen goes its own way, and the others stay as they are.
+        b.on_screen("tv", |s| s.hide = Some(Hide::Always));
+        b.toggle_hide("tv");
+        assert_eq!((b.hide, b.hide_on("tv")), (Hide::Never, Hide::Never));
+        b.toggle_hide("tv");
+        assert_eq!((b.hide, b.hide_on("tv"), b.hide_on("desk")), (Hide::Never, Hide::Always, Hide::Never));
     }
     #[test]
     fn the_pill_can_be_turned_off() {
