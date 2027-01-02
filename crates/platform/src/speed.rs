@@ -154,7 +154,11 @@ fn download(s: &Handle, cancel: &AtomicBool, progress: &mut dyn FnMut(Stage, f32
 fn upload(s: &Handle, cancel: &AtomicBool, progress: &mut dyn FnMut(Stage, f32)) -> R<f32> {
     let r = request(s, w!("POST"), "/__up")?;
     let chunk = vec![0xA5u8; 65536];
-    unsafe { WinHttpSendRequest(r.0, None, None, 0, 0, 0).map_err(err)? };
+    let headers: Vec<u16> = format!("Content-Length: {UP_BYTES}\r\n").encode_utf16().collect();
+    unsafe {
+        let _ = WinHttpAddRequestHeaders(r.0, &headers, WINHTTP_ADDREQ_FLAG_ADD | WINHTTP_ADDREQ_FLAG_REPLACE);
+        WinHttpSendRequest(r.0, None, None, 0, 0, 0).map_err(err)?;
+    }
     let started = Instant::now();
     let mut sent = 0usize;
     while sent < UP_BYTES {
