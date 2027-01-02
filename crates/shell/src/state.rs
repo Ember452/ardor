@@ -389,6 +389,10 @@ pub enum Act {
     /// Show what it takes to set one more, or hide it.
     TimerMore,
     Stopwatch,
+    /// Which of the system monitor's three readouts is open.
+    SystemTab(u8),
+    /// Open the disk cleaner that was chosen, or Windows Storage Sense.
+    FreeSpace,
     /// Go on for five more minutes with what is over.
     Snooze,
     /// Go to a video call.
@@ -1017,6 +1021,7 @@ pub struct State {
 
     // The interface itself.
     pub tab: Tab,
+    pub system_tab: u8,
     pub day: Date,
     pub month: bool,
     pub drafts: BTreeMap<Field, TextBox>,
@@ -1252,6 +1257,7 @@ impl State {
             timer_more: false,
             focus_mode: None,
             tab: Tab::Stash,
+            system_tab: 0,
             day: Date::of(now),
             month: false,
             drafts: Default::default(),

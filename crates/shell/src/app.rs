@@ -1127,8 +1127,8 @@ impl App {
                     Some(What::Widget(i)) => Some(*i),
                     _ => None,
                 };
-                let (disk, gpu) = (self.shows(|i| i == Island::Disk && self.st.shows_island(i)), self.shows(|i| i == Island::Gpu && self.st.shows_island(i)));
-                let (disks, card) = (widget == Some(Island::Disk), widget == Some(Island::Gpu));
+                let (disk, gpu) = (self.shows(|i| matches!(i, Island::Disk | Island::System) && self.st.shows_island(i)), self.shows(|i| i == Island::Gpu && self.st.shows_island(i)));
+                let (disks, card) = (matches!(widget, Some(Island::Disk | Island::System)), widget == Some(Island::Gpu));
                 let ask = stats::Ask {
                     disks: disks || disk,
                     disk_activity: disks || disk && self.st.cfg.bar.disk == DiskShows::Activity,
@@ -1142,6 +1142,11 @@ impl App {
                         Some(Island::Memory) => Some(stats::By::Memory),
                         Some(Island::Cpu) => Some(stats::By::Cpu),
                         Some(Island::Gpu) => Some(stats::By::Gpu),
+                        Some(Island::System) => match self.st.system_tab {
+                            1 => Some(stats::By::Memory),
+                            2 => None,
+                            _ => Some(stats::By::Cpu),
+                        },
                         _ => None,
                     }
                     .map(|by| (by, self.st.wins.iter().map(|w| w.pid).collect())),
@@ -4620,7 +4625,7 @@ impl App {
             self.later(Tick::Stats, 0);
         }
         let shows = |c: &Config, i| c.bar.zone(i).map(|_| (c.bar.disk, c.bar.gpu, c.bar.card.clone()));
-        if [Island::Disk, Island::Gpu].into_iter().any(|i| shows(&now, i).is_some() && shows(&now, i) != shows(&was, i)) {
+        if [Island::System, Island::Disk, Island::Gpu].into_iter().any(|i| shows(&now, i).is_some() && shows(&now, i) != shows(&was, i)) {
             self.looks = 0;
             self.later(Tick::Stats, 0);
         }

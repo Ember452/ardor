@@ -431,6 +431,32 @@ impl App {
                 self.dirty |= crate::views::topic::VIEW;
             }
             Act::Stopwatch => self.timer(Timer::up(Duration::ZERO)),
+            Act::SystemTab(tab) => {
+                let w = What::Widget(Island::System);
+                if at.slot != Slot::Pop && self.is_open(&w, at.monitor) && !self.soft && self.st.system_tab == tab {
+                    self.close(true);
+                } else {
+                    self.st.system_tab = tab.min(2);
+                    self.dirty |= topic::STATS | topic::VIEW;
+                    self.later(Tick::Stats, 0);
+                    if at.slot != Slot::Pop || !self.is_open(&w, at.monitor) {
+                        let from = (floats(&self.st, at.monitor, &w) && at.from.w > 1.0 && at.from.h > 1.0).then_some(at.from);
+                        self.open(w, Some(at.monitor), from);
+                    }
+                }
+            }
+            Act::FreeSpace => {
+                self.expect();
+                self.close(false);
+                let tools = self.st.cfg.tools.clone();
+                util::thread("open", move || {
+                    if let Some(p) = tools.chosen(Tool::Cleaner).filter(|p| std::path::Path::new(p).is_file()) {
+                        util::open(p);
+                    } else {
+                        launch(&tools, "ms-settings:storagesense");
+                    }
+                });
+            }
             Act::TimerPause(id) => {
                 self.st.timers.pause(id);
                 self.timer_changed();

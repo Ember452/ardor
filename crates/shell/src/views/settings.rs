@@ -533,6 +533,7 @@ pub fn island_name(i: Island) -> &'static str {
         Island::StickyNotes => tr("Sticky notes"),
         Island::Pill => tr("Pill"),
         Island::Apps => tr("Apps"),
+        Island::System => tr("System monitor"),
         Island::Memory => tr("Memory"),
         Island::Cpu => tr("Processor"),
         Island::Gpu => tr("Graphics card"),
@@ -551,7 +552,7 @@ pub fn island_name(i: Island) -> &'static str {
 /// The keys whose settings are on a page.
 fn keys_of(p: Page) -> &'static [&'static str] {
     match p {
-        Page::General => &["general.language", "general.size", "general.replace_taskbar", "games.step_aside", "tools.task_manager", "tools.file_manager", "tools.settings"],
+        Page::General => &["general.language", "general.size", "general.replace_taskbar", "games.step_aside", "tools.task_manager", "tools.file_manager", "tools.settings", "tools.disk_cleaner"],
         Page::Look => &[
             "look.theme",
             "look.preset",
@@ -597,6 +598,7 @@ fn keys_of(p: Page) -> &'static [&'static str] {
             "bar.left",
             "bar.right",
             "bar.meters",
+            "bar.system_curve",
             "bar.memory_alert",
             "bar.disk",
             "bar.drive",
@@ -788,8 +790,11 @@ fn general(l: &mut List) {
     l.toggle(tr("Step aside for games"), tr("Hides the bar in full-screen games. Win and Alt+Tab follow your shortcut settings"), cfg.games.step_aside, |c| c.games.step_aside ^= true);
     // What stands in for a program of Windows is named while this is closed, so that it is found again.
     let stand = |t: Tool, name| (cfg.tools.chosen(t).is_some(), name);
-    let summary = chosen([stand(Tool::TaskManager, tr("Task Manager")), stand(Tool::Files, tr("File manager")), stand(Tool::Settings, tr("Windows settings"))], tr("As in Windows"));
-    if l.section_fold("general.programs", tr("Programs"), &summary, &["tools.task_manager", "tools.file_manager", "tools.settings"]) {
+    let summary = chosen(
+        [stand(Tool::TaskManager, tr("Task Manager")), stand(Tool::Files, tr("File manager")), stand(Tool::Settings, tr("Windows settings")), stand(Tool::Cleaner, tr("Disk cleanup"))],
+        tr("As in Windows"),
+    );
+    if l.section_fold("general.programs", tr("Programs"), &summary, &["tools.task_manager", "tools.file_manager", "tools.settings", "tools.disk_cleaner"]) {
         stand_ins(l);
     }
     l.section(tr("Privacy"));
@@ -806,7 +811,7 @@ fn general(l: &mut List) {
 
 /// The three programs of Windows another one can take the place of.
 fn stand_ins(l: &mut List) {
-    for (t, title) in [(Tool::TaskManager, tr("Task Manager")), (Tool::Files, tr("File manager")), (Tool::Settings, tr("Windows settings"))] {
+    for (t, title) in [(Tool::TaskManager, tr("Task Manager")), (Tool::Files, tr("File manager")), (Tool::Settings, tr("Windows settings")), (Tool::Cleaner, tr("Disk cleanup"))] {
         match l.ui.st.cfg.tools.chosen(t) {
             Some(p) => l.button(title, p, tr("Reset"), Act::Set(Rc::new(move |c| c.tools.slot(t).clear()))),
             None => l.button(title, tr("The one that comes with Windows"), tr("Choose"), Act::ChooseTool(t)),
@@ -1078,6 +1083,15 @@ fn islands(l: &mut List) {
                 let sub = l.room(i);
                 l.pick(island_name(i), sub, &places)
             }
+        }
+        if i == Island::System && now.is_some() {
+            l.toggle(tr("Show CPU curve"), "", cfg.bar.system_curve, |c| c.bar.system_curve ^= true);
+            if cfg.bar.zone(Island::Disk).is_none() {
+                l.pick(tr("Disk readout"), "", picks!(cfg.bar.disk, bar.disk; tr("Free space") => DiskShows::Free, tr("Activity") => DiskShows::Activity, tr("Speeds") => DiskShows::Speed));
+            }
+        }
+        if i == Island::System && now.is_none() && [Island::Memory, Island::Cpu, Island::Disk].into_iter().any(|x| cfg.bar.zone(x).is_some()) {
+            l.button(tr("Combine CPU, memory and disk"), tr("Merge into one system monitor capsule"), tr("Merge"), Act::Set(Rc::new(|c: &mut Config| c.bar.merge_system())));
         }
         // Whose contributions the island shows is set beside it.
         if i == Island::Github {
