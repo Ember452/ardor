@@ -2441,6 +2441,26 @@ impl App {
                 self.after(Tick::Drives, 500);
             }
             Msg::Recycled(what) => self.say(tr("Moved to the Recycle Bin"), &what),
+            Msg::Speed(stage, progress) => {
+                if let Some(run) = &mut self.st.speed_run {
+                    (run.stage, run.progress) = (stage, progress.clamp(0.0, 1.0));
+                    self.dirty |= topic::TRAFFIC;
+                }
+            }
+            Msg::SpeedDone(result) => {
+                self.st.speed_run = None;
+                self.st.speed_done = Some(Instant::now());
+                match result {
+                    Ok(r) => {
+                        self.st.speed = Some(r);
+                        self.st.speed_error = None;
+                    }
+                    Err(e) => {
+                        self.st.speed_error = Some(if e == "cancelled" { tr("Cancelled").to_string() } else { tr("Speed test failed").to_string() });
+                    }
+                }
+                self.dirty |= topic::TRAFFIC;
+            }
         }
     }
 

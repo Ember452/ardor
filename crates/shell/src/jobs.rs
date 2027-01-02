@@ -156,6 +156,10 @@ pub enum Msg {
     Loaded(Option<Box<Config>>),
     /// Colour under the pointer while picking; `true` when it was clicked.
     Picked(Option<(Color, i32, i32, bool)>),
+    /// A speed test reached another stage or moved on.
+    Speed(os::speed::Stage, f32),
+    /// The speed test ended, with its result or why it did not.
+    SpeedDone(Result<os::speed::Report, String>),
 }
 
 /// A way back to the interface's thread, which it wakes up.

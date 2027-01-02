@@ -20,7 +20,7 @@ use ardor_core::store::{OwnEvent, Todo};
 use ardor_core::tasks::{show_desktop, Desktop};
 use ardor_core::toast::Click;
 use ardor_core::{feeds, quickadd, rect, Rect};
-use ardor_platform::{apps, audio, clipboard, desks, media, net, notify, power, stats, taskbar, tray, util, vault, wallpaper, wins};
+use ardor_platform::{apps, audio, clipboard, desks, media, net, notify, power, speed, stats, taskbar, tray, util, vault, wallpaper, wins};
 use std::time::{Duration, Instant};
 use windows::Win32::UI::Input::KeyboardAndMouse::VK_SHIFT;
 
@@ -675,6 +675,34 @@ impl App {
             }
             // Shown as it is until it has changed: Windows asks first, and the answer may be no.
             Act::Ethernet(on) => self.switch(net::Cmd::Ethernet(on)),
+            Act::SpeedTest => {
+                // Only a click starts it, one at a time, and not again immediately after the last one.
+                let cooling = self.st.speed_done.is_some_and(|t| t.elapsed() < Duration::from_secs(5));
+                if self.st.speed_run.is_none() && !cooling {
+                    let cancel = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+                    self.st.speed_error = None;
+                    self.st.speed_run = Some(SpeedRun { cancel: cancel.clone(), stage: speed::Stage::Ping, progress: 0.0 });
+                    self.dirty |= topic::TRAFFIC;
+                    let link = self.link.clone();
+                    util::thread("speed", move || {
+                        let mut last = Instant::now() - Duration::from_secs(1);
+                        let mut last_stage = None;
+                        let result = speed::run(&cancel, &mut |stage, progress| {
+                            if last_stage != Some(stage) || last.elapsed() >= Duration::from_millis(100) {
+                                last = Instant::now();
+                                last_stage = Some(stage);
+                                link.send(jobs::Msg::Speed(stage, progress));
+                            }
+                        });
+                        link.send(jobs::Msg::SpeedDone(result));
+                    });
+                }
+            }
+            Act::SpeedCancel => {
+                if let Some(run) = &self.st.speed_run {
+                    run.cancel.store(true, std::sync::atomic::Ordering::Relaxed);
+                }
+            }
             Act::Vpn(name, on) => {
                 let _ = self.to.net.send(net::Cmd::Vpn(name, on));
             }

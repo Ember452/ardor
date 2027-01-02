@@ -23,6 +23,7 @@ pub const PREVIEW: (f32, f32) = (230.0, 170.0);
 const CARD_GAP: f32 = 6.0;
 const CARD_MIN: f32 = 120.0;
 const MARGIN: f32 = 13.0;
+const SPEED_H: f32 = 102.0;
 
 /// Wide enough for the window's shape at the usual preview height, without side bands.
 fn card_width_for(w: i32, h: i32) -> f32 {
@@ -78,7 +79,7 @@ pub fn size(st: &State, ctx: Ctx, w: &What) -> (f32, f32) {
             Island::System => (396.0, (PAD * 2.0 + 30.0 + 78.0 + 12.0 + 286.0).min(max)),
             Island::Memory | Island::Cpu => (340.0, (PAD * 2.0 + 30.0 + 92.0 + 34.0 + TOP as f32 * PROGRAM).min(max)),
             Island::Gpu => (340.0, (PAD * 2.0 + 30.0 + 92.0 + CARD + st.stats.gpus.len().saturating_sub(1) as f32 * LINE + 34.0 + TOP as f32 * 38.0).min(max)),
-            Island::Network => (340.0, PAD * 2.0 + 30.0 + 150.0 + 66.0),
+            Island::Network => (340.0, PAD * 2.0 + 30.0 + 150.0 + 66.0 + SPEED_H),
             Island::Disk => (330.0, PAD * 2.0 + 34.0 + st.stats.disks.len().max(1) as f32 * 84.0 + 40.0),
             Island::Ai => (404.0, (PAD * 2.0 + 34.0 + if plans(st).next().is_none() { 210.0 } else { plans_height(st) }).min(max)),
             Island::Github => (400.0, 260.0),
@@ -184,6 +185,8 @@ pub fn draw(ui: &mut Ui, w: &What) {
                 ui.text(l, rect(r.x + 28.0, r.y + 11.0, r.w - 34.0, 18.0), 12.0, 400, c.dim);
                 ui.text(&speed(bar, v), rect(r.x + 14.0, r.y + 31.0, r.w - 20.0, 22.0), 15.0, 600, c.text);
             }
+            a.cut_top(10.0);
+            speed_test(ui, a.cut_top(SPEED_H - 10.0));
         }
         Island::Disk => {
             let read: f64 = st.stats.disks.iter().map(|d| d.read).sum();
@@ -234,6 +237,47 @@ pub fn draw(ui: &mut Ui, w: &What) {
             ui.out.body = Some((ui.p.area().inset(APPS_PAD, APPS_PAD), n.div_ceil(APPS_COLS) as f32 * high(st)));
         }
         _ => {}
+    }
+}
+
+/// The on-demand speed test: a button that starts it, progress while it runs, and the last result kept in memory.
+fn speed_test(ui: &mut Ui, r: Rect) {
+    let (st, c) = (ui.st, ui.c);
+    ui.card(r);
+    let mut q = r.inset(12.0, 9.0);
+    if let Some(run) = &st.speed_run {
+        let mut top = q.cut_top(28.0);
+        let cancel = top.cut_right(70.0);
+        ui.button(cancel, None, tr("Cancel"), Kind::Normal, Act::SpeedCancel);
+        top.cut_right(8.0);
+        let stage = match run.stage {
+            ardor_platform::speed::Stage::Ping => tr("Ping"),
+            ardor_platform::speed::Stage::Down => tr("Download"),
+            ardor_platform::speed::Stage::Up => tr("Upload"),
+        };
+        ui.text(&format!("{} · {} {}", tr("Testing connection…"), stage, percent(run.progress)), top, 12.5, 600, c.text);
+        let bar = rect(q.x, q.cy() - 2.0, q.w, 4.0);
+        ui.p.fill(bar, 2.0, c.track);
+        ui.p.fill(rect(bar.x, bar.y, (bar.w * run.progress.clamp(0.0, 1.0)).max(3.0), 4.0), 2.0, c.accent);
+        return;
+    }
+    let label = if st.speed.is_some() { tr("Test again") } else { tr("Test connection speed") };
+    ui.button(q.cut_top(30.0), Some(g::SPEED), label, Kind::Normal, Act::SpeedTest);
+    q.cut_top(6.0);
+    if let Some(rep) = &st.speed {
+        for (cell, (l, v)) in q.cut_top(28.0).columns(3, 8.0).into_iter().zip([
+            (tr("Ping"), format!("{:.0} ms", rep.ping_ms)),
+            (tr("Download"), format!("{:.1} Mbps", rep.down_mbps)),
+            (tr("Upload"), format!("{:.1} Mbps", rep.up_mbps)),
+        ]) {
+            ui.text(l, rect(cell.x, cell.y, cell.w, 12.0), 10.5, 400, c.dim);
+            ui.text(&v, rect(cell.x, cell.y + 12.0, cell.w, 16.0), 12.5, 600, c.text);
+        }
+        ui.text(tr("Measured with Cloudflare, up to 30 MB"), rect(q.x, q.y, q.w, 14.0), 10.0, 400, c.faint);
+    } else if let Some(e) = &st.speed_error {
+        ui.text(e, rect(q.x, q.y + 2.0, q.w, 18.0), 12.0, 400, c.warn);
+    } else {
+        ui.text(tr("Measured with Cloudflare, up to 30 MB"), rect(q.x, q.y + 2.0, q.w, 16.0), 10.5, 400, c.faint);
     }
 }
 

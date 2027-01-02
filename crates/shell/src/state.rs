@@ -457,6 +457,9 @@ pub enum Act {
     Ethernet(bool),
     /// Connect a VPN, or let it go.
     Vpn(String, bool),
+    /// Measure the connection speed on demand, or stop the test.
+    SpeedTest,
+    SpeedCancel,
     Night(bool),
     /// Magnifier and the like: switch it on or off.
     Aid(Aid, bool),
@@ -824,6 +827,13 @@ pub struct QuickDrag {
 }
 
 /// A tray icon on the pointer. The settings change when it is let go.
+/// A speed test running on a worker of its own, and how far it has got.
+pub struct SpeedRun {
+    pub cancel: Arc<std::sync::atomic::AtomicBool>,
+    pub stage: os::speed::Stage,
+    pub progress: f32,
+}
+
 pub struct TrayDrag {
     pub key: String,
     /// Taken from the bar, not from a panel.
@@ -959,6 +969,11 @@ pub struct State {
     /// Those to choose from, as they were when somebody last wanted to.
     pub adapters: Vec<os::stats::Adapter>,
     pub top: Vec<os::stats::Process>,
+    /// The last speed test result, kept in memory only, and the one running now.
+    pub speed: Option<os::speed::Report>,
+    pub speed_run: Option<SpeedRun>,
+    pub speed_error: Option<String>,
+    pub speed_done: Option<Instant>,
 
     pub notes: Vec<os::notify::Note>,
     own_notes: Vec<os::notify::Note>,
@@ -1223,6 +1238,10 @@ impl State {
             traffic: Default::default(),
             adapters: vec![],
             top: vec![],
+            speed: None,
+            speed_run: None,
+            speed_error: None,
+            speed_done: None,
             notes: vec![],
             own_notes: vec![],
             next_own_note: 1,
