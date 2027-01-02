@@ -673,6 +673,9 @@ impl Page {
                 let mut b = Body::new(cx, &self.root, area, total, day)?;
                 if swap != Swap::No {
                     b.scroll = if swap == Swap::Fold { was.as_ref().map_or(0.0, |old| old.scroll.clamp(0.0, b.limit())) } else { 0.0 };
+                    if b.scroll > 0.0 {
+                        glide(&b.scroller, 0.0, -(b.scroll * cx.scale).round(), None)?;
+                    }
                     fade(&b.clip, Some(0.0), 1.0, cx.motion.content_in(), Duration::ZERO)?;
                     if let Some(old) = was {
                         self.retire(cx, old)?;

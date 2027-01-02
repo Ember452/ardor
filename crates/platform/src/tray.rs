@@ -510,9 +510,10 @@ impl Restart {
 }
 
 /// While Explorer's window is in front, icons go there and never reach us. Afterwards the programs without an
-/// icon here are asked again. Only icons with a picture count as present: a blank placeholder must not silence the ask.
+/// icon here are asked again. Only live icons with a picture count as present: blank placeholders and icons
+/// seeded from Explorer (which lack version/GUID metadata) must not silence the ask.
 fn without_icon(windows: impl IntoIterator<Item = isize>, icons: &[Icon], who: impl Fn(isize) -> (u32, isize)) -> Vec<isize> {
-    let known: Vec<_> = icons.iter().filter(|i| i.listed()).map(|i| who(i.hwnd)).chain([(std::process::id(), 0)]).collect();
+    let known: Vec<_> = icons.iter().filter(|i| i.listed() && !i.seeded).map(|i| who(i.hwnd)).chain([(std::process::id(), 0)]).collect();
     windows.into_iter().filter(|w| !known.contains(&who(*w))).collect()
 }
 /// Who answers for the icon of a window: its program. Only the windows of Explorer know nothing of each other, such as those
@@ -1528,15 +1529,21 @@ fn wording(i: &Icon, msg: u32, x: i32, y: i32) -> (WPARAM, LPARAM) {
         (WPARAM(i.uid as usize), LPARAM(msg as isize))
     }
 }
-fn tell(i: &Icon, msg: u32, x: i32, y: i32) {
-    if !(WM_USER..=0xBFFF).contains(&i.callback) {
+fn valid_callback(callback: u32) -> bool {
+    (WM_USER..=0xFFFF).contains(&callback)
+}
+fn tell_raw(hwnd_raw: isize, callback: u32, w: WPARAM, l: LPARAM) {
+    if !valid_callback(callback) {
         return;
     }
+    let _ = unsafe { SendNotifyMessageW(hwnd(hwnd_raw), callback, w, l) };
+}
+fn tell(i: &Icon, msg: u32, x: i32, y: i32) {
     let (w, l) = wording(i, msg, x, y);
-    let _ = unsafe { SendNotifyMessageW(hwnd(i.hwnd), i.callback, w, l) };
+    tell_raw(i.hwnd, i.callback, w, l);
 }
 pub fn reachable(i: &Icon) -> bool {
-    (WM_USER..=0xBFFF).contains(&i.callback) && crate::wins::exists(i.hwnd)
+    valid_callback(i.callback) && crate::wins::exists(i.hwnd)
 }
 /// Tell the icon's owner that its message was clicked. False if there is nobody to tell.
 pub fn balloon_clicked(i: &Icon) -> bool {
@@ -1600,8 +1607,15 @@ pub fn click(i: &Icon, c: Click, x: i32, y: i32, place: RECT) {
             return;
         }
         *CLICKED.lock().unwrap() = Some(Located::new(i, place));
-        let _ = AllowSetForegroundWindow(owner_pid(i));
+        // Allow helper/child processes of multi-process tray apps to take foreground focus for their menus.
+        let _ = AllowSetForegroundWindow(ASFW_ANY);
         let send = |msg| tell(i, msg, x, y);
+        let send_v4 = |msg: u32| {
+            let w = WPARAM(((y as u16 as usize) << 16) | x as u16 as usize);
+            let l = LPARAM(((i.uid << 16) | msg) as isize);
+            tell_raw(i.hwnd, i.callback, w, l);
+        };
+        let unknown_version = i.seeded && i.version == 0;
         send(WM_MOUSEMOVE);
         match c {
             Click::Left => {
@@ -1609,6 +1623,8 @@ pub fn click(i: &Icon, c: Click, x: i32, y: i32, place: RECT) {
                 send(WM_LBUTTONUP);
                 if i.version >= 3 {
                     send(NIN_SELECT);
+                } else if unknown_version {
+                    send_v4(NIN_SELECT);
                 }
             }
             Click::Double => {
@@ -1620,6 +1636,8 @@ pub fn click(i: &Icon, c: Click, x: i32, y: i32, place: RECT) {
                 send(WM_RBUTTONUP);
                 if i.version >= 3 {
                     send(WM_CONTEXTMENU);
+                } else if unknown_version {
+                    send_v4(WM_CONTEXTMENU);
                 }
             }
             Click::Middle => {
@@ -1820,13 +1838,17 @@ mod tests {
         let img = Some(Pixels { w: 1, h: 1, bgra: vec![255; 4] }.into());
         let icon = Icon { hwnd: 2, image: img.clone(), ..Default::default() };
         assert_eq!(without_icon(1..=5, std::slice::from_ref(&icon), who(0, owner)), [3, 4]);
-        // A hidden but listable icon still counts; a blank placeholder must not silence the ask.
-        let hidden = Icon { hwnd: 2, image: img, hidden: true, ..Default::default() };
+        // A hidden but listable icon still counts; a blank placeholder or Explorer-seeded icon must not silence the ask.
+        let hidden = Icon { hwnd: 2, image: img.clone(), hidden: true, ..Default::default() };
         assert_eq!(without_icon(1..=5, &[hidden], who(0, owner)), [3, 4]);
+        let seeded = Icon { hwnd: 2, image: img, seeded: true, ..Default::default() };
+        assert_eq!(without_icon(1..=5, &[seeded], who(0, owner)), [1, 2, 3, 4]);
         let blank = Icon { hwnd: 2, ..Default::default() };
         assert_eq!(without_icon(1..=5, &[blank], who(0, owner)), [1, 2, 3, 4]);
         assert_eq!(without_icon(1..=5, &[], who(0, owner)), [1, 2, 3, 4]);
         assert_eq!(without_icon(1..=5, &[icon], who(7, owner)), [1, 3, 4], "in Explorer, the icon of one window says nothing about another");
+        assert!(valid_callback(WM_USER) && valid_callback(WM_APP) && valid_callback(0xC001) && valid_callback(0xFFFF));
+        assert!(!valid_callback(0) && !valid_callback(WM_USER - 1) && !valid_callback(0x1_0000));
     }
     #[test]
     fn nobody_is_asked_for_an_icon_forever() {
