@@ -960,8 +960,20 @@ impl App {
             self.thin_out();
         }
         for k in wanted {
-            // Remember that it is on its way, or it would be asked for with every repaint.
-            if self.st.icons.borrow_mut().insert(k.clone(), None).is_none() {
+            // Remember that it is on its way, or it would be asked for with every repaint. A picture that is already
+            // there stays: some keys are asked for ahead of time, and one of them may have come in meanwhile.
+            let ask = {
+                let mut icons = self.st.icons.borrow_mut();
+                match icons.get(&k) {
+                    Some(Some(_)) => false,
+                    Some(None) => true,
+                    None => {
+                        icons.insert(k.clone(), None);
+                        true
+                    }
+                }
+            };
+            if ask {
                 let window = self.st.tasks.iter().find(|t| t.id == k).and_then(|t| t.windows.first().copied());
                 self.to.loader.load(k, window);
             }
@@ -2167,19 +2179,29 @@ impl App {
             Msg::NotOpened(name) => self.say(tr("That did not work"), &name),
             Msg::Dropped(all, after, monitor) => self.pin_dropped(&all, after.as_deref(), monitor),
             Msg::Icon(k, p) => {
-                // Whatever is still in use will be asked for again.
-                if st.icons.borrow().len() > 500 {
-                    st.icons.borrow_mut().retain(|k, _| k.starts_with("tray:"));
-                }
-                if p.is_some() {
+                let have = st.icons.borrow().get(&k).is_some_and(Option::is_some);
+                if p.is_none() && have {
+                    // A later answer of an older try: what is there is better.
                     self.missing.found(&k);
-                } else if st.tasks.iter().any(|t| t.id == k) {
-                    self.missing.failed(&k, Instant::now());
-                }
-                st.icons.borrow_mut().insert(k, p.map(|p| Bitmap::new(p.w, p.h, p.bgra)));
-                self.dirty |= topic::ICONS;
-                if let Some(t) = self.missing.next() {
-                    self.at(Tick::Icons, t);
+                } else {
+                    // Whatever is still in use will be asked for again.
+                    if st.icons.borrow().len() > 500 {
+                        st.icons.borrow_mut().retain(|k, _| k.starts_with("tray:"));
+                    }
+                    if p.is_some() {
+                        self.missing.found(&k);
+                    } else if st.tasks.iter().any(|t| t.id == k)
+                        || st.apps.iter().any(|a| a.id == k)
+                        || st.start_pins().contains(&k)
+                    {
+                        // Icons of apps may not be had right after the start; those of Start matter before one opens it.
+                        self.missing.failed(&k, Instant::now());
+                    }
+                    st.icons.borrow_mut().insert(k, p.map(|p| Bitmap::new(p.w, p.h, p.bgra)));
+                    self.dirty |= topic::ICONS;
+                    if let Some(t) = self.missing.next() {
+                        self.at(Tick::Icons, t);
+                    }
                 }
             }
             Msg::StartPins(v) => {
