@@ -1305,9 +1305,8 @@ impl Overlay {
                 let r = self.edge.place((f.rect.w, f.rect.h), Seat { at, off: inside, ..Default::default() });
                 Some((r.x, r.y))
             };
-            let (lx, ly) = f.local(x, y).or_else(below)?;
-            let close = || matches!(f.what, What::Island(_)).then(|| f.page.close_to(lx, ly)).flatten();
-            Some((s, f.page.hit(lx, ly).or_else(close)))
+            let close = |lx: f32, ly: f32| matches!(f.what, What::Island(_)).then(|| f.page.close_to(lx, ly)).flatten();
+            ardor_core::layout::bar_hit(f.local(x, y), below, |lx, ly| f.page.hit(lx, ly).or_else(|| close(lx, ly))).map(|place| (s, place))
         })
     }
     pub fn spot(&self, s: Slot, p: Place) -> Option<(&Spot, Rect)> {
