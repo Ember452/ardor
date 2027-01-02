@@ -476,6 +476,8 @@ pub enum Act {
     Unpair(Vec<String>),
     Output(String),
     Mixer,
+    /// Show the other outputs, or only the one in use.
+    OutputList,
     Mute,
     MuteApp(String, bool),
     /// Show the outputs for a program, or no longer.
@@ -921,6 +923,8 @@ pub struct State {
     pub levels: [f32; os::audio::BANDS],
     pub sound: os::audio::Sound,
     pub mixer: bool,
+    /// Whether the list of outputs on the sound page is open.
+    pub output_list: bool,
     /// The program whose outputs are shown, and the one that was chosen for it: empty if none was, `None` before it is known.
     pub outputs: Option<(String, Option<String>)>,
     pub net: os::net::Net,
@@ -1193,6 +1197,7 @@ impl State {
             levels: Default::default(),
             sound: Default::default(),
             mixer: false,
+            output_list: false,
             outputs: None,
             net: Default::default(),
             battery: None,
@@ -1755,8 +1760,9 @@ impl State {
         view.reveal(index)
     }
     /// The programs behind the windows of an app, or behind one of them: each window can have its own.
+    /// The programs behind the windows of an app on this desktop, or behind one of them: each window can have its own.
     pub fn programs(&self, id: &str, window: Option<isize>) -> Vec<u32> {
-        let own = |w: &&os::wins::Win| self.owner.get(&w.hwnd).is_some_and(|o| o == id) && window.is_none_or(|h| h == w.hwnd);
+        let own = |w: &&os::wins::Win| self.owner.get(&w.hwnd).is_some_and(|o| o == id) && window.map_or(!self.away.contains(&w.hwnd), |h| h == w.hwnd);
         let mut pids: Vec<u32> = self.wins.iter().filter(own).map(|w| w.pid).collect();
         pids.sort_unstable();
         pids.dedup();

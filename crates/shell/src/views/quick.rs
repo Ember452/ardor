@@ -329,7 +329,7 @@ pub fn draw(ui: &mut Ui, q: Quick) {
             let mut a = a;
             head(ui, &mut a, tr("Sound"), None);
             let st = ui.st;
-            ui.out.body = Some((a, 48.0 + 28.0 + st.sound.devices.len() as f32 * 44.0 + 44.0 + session_height(st)));
+            ui.out.body = Some((a, sound_height(st)));
         }
         Quick::Power => power(ui, a),
     }
@@ -1065,9 +1065,23 @@ pub fn body(ui: &mut Ui, q: Quick) {
             a.cut_top(12.0);
             // Windows also has spatial sound, and an output of its own for each app.
             part(ui, a.cut_top(28.0), tr("Play through"), "ms-settings:sound");
-            for d in &st.sound.devices {
+            let folded = st.sound.devices.len() > 1 && !st.output_list;
+            if folded {
+                // With several outputs only the one in use shows; a click opens the list.
                 let r = a.cut_top(44.0).inset(0.0, 2.0);
-                choice(ui, r, &d.name, d.id == st.sound.device, Act::Output(d.id.clone()));
+                let name = st.sound.devices.iter().find(|d| d.id == st.sound.device).map_or(tr("No output"), |d| &d.name);
+                ui.plate(r, 12.0, c.card);
+                let mut q = r.inset(14.0, 0.0);
+                ui.p.icon(if st.output_list { g::UP } else { g::DOWN }, q.cut_right(20.0), 11.0, c.dim);
+                ui.text(name, q, 13.0, 600, c.text);
+                let s = ui.spot(r, tr("Play through"), 12.0, Act::OutputList);
+                s.role = Role::Toggle(st.output_list);
+                s.detail = name.into();
+            } else {
+                for d in &st.sound.devices {
+                    let r = a.cut_top(44.0).inset(0.0, 2.0);
+                    choice(ui, r, &d.name, d.id == st.sound.device, Act::Output(d.id.clone()));
+                }
             }
         }
         Quick::Power => {
@@ -1184,6 +1198,12 @@ fn movable(st: &State, s: &ardor_platform::audio::Session) -> bool {
 /// Whether the outputs for one of the programs are shown.
 fn open_list(st: &State) -> bool {
     st.sound.sessions.iter().any(|s| outputs(st, s).is_some())
+}
+
+/// The height of the sound page: the list of outputs folds to the one in use when there is a choice.
+fn sound_height(st: &State) -> f32 {
+    let rows = if st.sound.devices.len() > 1 && !st.output_list { 1.0 } else { st.sound.devices.len() as f32 };
+    48.0 + 28.0 + rows * 44.0 + 44.0 + session_height(st)
 }
 
 fn session_height(st: &State) -> f32 {
@@ -1330,6 +1350,25 @@ mod tests {
                 _ => panic!("{aid:?} does nothing"),
             }
         }
+    }
+    #[test]
+    fn the_output_list_folds_to_the_one_in_use() {
+        use crate::ui::tests::{screen, state, Easel};
+        let easel = Easel::new();
+        let mut st = state();
+        st.sound.devices = vec![
+            ardor_platform::audio::Device { id: "1".into(), name: "Speakers".into(), headphones: false },
+            ardor_platform::audio::Device { id: "2".into(), name: "Headphones".into(), headphones: false },
+        ];
+        st.sound.device = "1".into();
+        let draw = |st: &State| easel.draw(st, screen(1080.0), (440.0, sound_height(st)), |ui| body(ui, Quick::Sound));
+        let closed = draw(&st);
+        assert!(closed.spots.iter().any(|s| matches!(s.act, Act::OutputList)));
+        assert!(!closed.spots.iter().any(|s| matches!(s.act, Act::Output(_))));
+        st.output_list = true;
+        let opened = draw(&st);
+        assert_eq!(opened.spots.iter().filter(|s| matches!(s.act, Act::Output(_))).count(), 2);
+        assert!(!opened.spots.iter().any(|s| matches!(s.act, Act::OutputList)));
     }
     #[test]
     fn mixer_keeps_volume_and_tray_in_place() {

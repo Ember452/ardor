@@ -1315,7 +1315,7 @@ impl App {
             }
             Tick::Files => {
                 let q = self.st.query(Field::Search).trim().to_string();
-                if self.st.cfg.search.files && q.chars().count() >= 2 {
+                if ardor_platform::files::path_query(&q).is_some() || self.st.cfg.search.files && q.chars().count() >= 2 {
                     jobs::files(&self.link, q, self.st.cfg.search.everything);
                 }
             }
@@ -2960,8 +2960,9 @@ impl App {
 
     /// Read the list of windows and match them with apps.
     pub fn windows(&mut self) {
-        let (on_bar, in_switcher) = wins::all_desktops();
-        let all = self.lister.list(on_bar || in_switcher);
+        // Windows on other desktops belong to their app as well, so that search finds them by its name.
+        let (on_bar, _) = wins::all_desktops();
+        let all = self.lister.list(true);
         let prev_hwnds: HashSet<isize> = if self.pending_opens.is_empty() { HashSet::new() } else { self.st.wins.iter().map(|w| w.hwnd).collect() };
         let st = &mut self.st;
         let apps: Vec<(&str, &str)> = st.apps.iter().map(|a| (a.id.as_str(), a.target.as_str())).collect();
@@ -3579,7 +3580,7 @@ impl App {
     /// Have ready what a panel is going to show.
     fn prepare(&mut self, w: &What) {
         self.watch(Some(w));
-        self.st.mixer = false;
+        (self.st.mixer, self.st.output_list) = (false, false);
         self.st.outputs = None;
         if self.st.reads.is_none() && matches!(w, What::Clips | What::Shot | What::Home) {
             jobs::reads(&self.link);
