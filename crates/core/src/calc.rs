@@ -47,8 +47,9 @@ fn times(s: &str) -> String {
             let next = chars[i + 1..].iter().find(|c| !c.is_whitespace()).copied();
             let spaced_before = i > 0 && chars[i - 1].is_whitespace();
             let spaced_after = i + 1 < chars.len() && chars[i + 1].is_whitespace();
-            let operand = |c: Option<char>, open: char, close: char| c.is_some_and(|c| c.is_ascii_digit() || c == open || c == close);
-            let both = operand(prev, '(', ')') && operand(next, '(', ')');
+            let before = prev.is_some_and(|c| c.is_ascii_digit() || c == ')');
+            let after = next.is_some_and(|c| c.is_ascii_digit() || c == '(');
+            let both = before && after;
             let same_spacing = spaced_before == spaced_after;
             // `0x10`: a zero with no digit before it starts a hex literal.
             let digit_before_zero = i >= 2 && chars[i - 2].is_ascii_digit();

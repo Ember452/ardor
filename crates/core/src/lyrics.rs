@@ -203,7 +203,8 @@ pub fn search(title: &str, artist: &str, duration: f64, language: &str, mut fetc
             break;
         }
     }
-    if pick(&found, duration, prefer_latin).is_none() && !cjk(title) && !cjk(artist) {
+    let worth_asking = |t: &str, a: &str| !t.trim().is_empty() && !a.trim().is_empty() && (40.0..1200.0).contains(&duration);
+    if pick(&found, duration, prefer_latin).is_none() && !cjk(title) && !cjk(artist) && worth_asking(title, artist) {
         let url = exact_address(title, artist, duration);
         if !tried.contains(&url) {
             tried.push(url.clone());
