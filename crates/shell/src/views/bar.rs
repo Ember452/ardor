@@ -709,20 +709,33 @@ fn symbols(st: &State) -> Vec<Symbol> {
 pub fn opens_quick(st: &State) -> bool {
     symbols(st).iter().any(|s| !matches!(s, Symbol::Microphone | Symbol::Camera))
 }
-/// What they say, in words.
-pub fn status(st: &State) -> Vec<String> {
-    let words = |s: &Symbol| match s {
+/// What one symbol says on its own.
+fn symbol_text(st: &State, s: Symbol) -> Option<String> {
+    match s {
         Symbol::Microphone => Some(tr("{} is listening").replace("{}", &st.app_name(st.in_use.microphone.first()?))),
         Symbol::Camera => Some(pair(tr("Camera in use"), st.app_name(st.in_use.camera.first()?))),
         Symbol::Network if st.net.flight => Some([tr("Airplane mode"), &st.net.name].join(" ").trim_end().to_string()),
         Symbol::Network if st.net.name.is_empty() => Some(tr("Not connected").to_string()),
-        Symbol::Network => Some(st.net.name.clone()),
+        Symbol::Network => {
+            let mut out = st.net.name.clone();
+            // The Wi-Fi network it goes through, when something else is the connection in front.
+            if let Some(w) = st.net.wifi_name.as_deref().filter(|w| !w.is_empty() && !w.eq_ignore_ascii_case(&out)) {
+                if !out.is_empty() {
+                    out.push('\n');
+                }
+                out.push_str(w);
+            }
+            Some(out)
+        }
         Symbol::Sound => Some(volume_words(st)),
         Symbol::Battery => st.battery.as_ref().map(|b| ardor_core::i18n::percent(b.percent) + comma() + &super::quick::battery(b)),
         _ => None,
-    };
+    }
+}
+/// What they say, in words.
+pub fn status(st: &State) -> Vec<String> {
     let mut out: Vec<String> = if st.cfg.alerts.do_not_disturb { vec![tr("Quiet").to_string()] } else { vec![] };
-    out.extend(symbols(st).iter().filter_map(words));
+    out.extend(symbols(st).into_iter().filter_map(|s| symbol_text(st, s)));
     out
 }
 
@@ -987,42 +1000,59 @@ fn island(f: &mut Flow, st: &State, ctx: Ctx, i: Island) {
             let has_sound = shown.contains(&Symbol::Sound);
             let others: Vec<Symbol> = shown.iter().copied().filter(|s| *s != Symbol::Sound).collect();
             if !others.is_empty() || st.cfg.alerts.do_not_disturb {
-                let words = status(st);
-                chunk(f, tr("Quick settings"), words.join(comma()), Some(words.join(" · ")), Act::Toggle(What::Quick(Quick::Main)), &mut |f| {
-                    if st.cfg.alerts.do_not_disturb {
-                        // New notices wait quietly; the bell is the only sign of it on the bar.
-                        f.icon(g::BELL, 13.0, c.dim);
-                        if !others.is_empty() {
-                            f.gap(8.0);
-                        }
+                // Every symbol says what it is about on its own; a click on any of them still opens the quick settings.
+                // Each spot takes a share of the gap that used to sit between the icons, so the island keeps its size.
+                let side = 4.0;
+                let spot = |f: &mut Flow, label: &str, text: Option<String>, draw: &mut dyn FnMut(&mut Flow)| {
+                    let from = f.x;
+                    f.gap(side);
+                    draw(f);
+                    f.gap(side);
+                    let r = f.since(from, 4.0);
+                    if let Some(ui) = &mut f.ui {
+                        let s = ui.spot(r, label, 14.0, Act::Toggle(What::Quick(Quick::Main)));
+                        s.alt = Act::Open(What::Menu(Menu::Bar));
+                        s.detail = text.clone().unwrap_or_default();
+                        s.tip = text.filter(|t| !t.is_empty());
                     }
-                    for (n, s) in others.iter().enumerate() {
-                        if n > 0 {
-                            f.gap(if matches!(others[n - 1], Symbol::Microphone | Symbol::Camera) { 7.0 } else { 8.0 });
-                        }
-                        match (s, &st.battery) {
-                            (Symbol::Microphone, _) => f.icon(g::MIC, 13.0, c.warn),
-                            (Symbol::Camera, _) => f.icon(g::CAMERA, 13.0, c.good),
-                            // Wi-Fi can stay on in airplane mode, and then nothing else would tell.
-                            (Symbol::Network, _) if st.net.flight => f.icon(g::AIRPLANE, 15.0, c.text),
-                            (Symbol::Network, _) => f.icon(net_glyph(st), 15.0, if st.net.online { c.text } else { c.dim }),
-                            (Symbol::Battery, Some(b)) => {
-                                f.icon(battery_glyph(b), 17.0, battery_color(b, &c, c.text));
-                                let low = b.percent <= Status::LOW && !b.plugged;
-                                let number = match st.cfg.status.battery_percent {
-                                    Percentage::Always => true,
-                                    Percentage::Low => low,
-                                    Percentage::Never => false,
-                                };
-                                if number {
-                                    f.step(3.0);
-                                    f.sized(&ardor_core::i18n::percent(b.percent), &percent(1.0), if f.down { 11.0 } else { 12.5 }, 400, c.dim);
-                                }
+                };
+                f.gap(if f.down { 3.0 } else { 5.0 });
+                if st.cfg.alerts.do_not_disturb {
+                    // New notices wait quietly; the bell is the only sign of it on the bar.
+                    spot(f, tr("Do not disturb"), Some(tr("Quiet").to_string()), &mut |f| f.icon(g::BELL, 13.0, c.dim));
+                }
+                for s in others.iter() {
+                    let label = match s {
+                        Symbol::Microphone => tr("Microphone"),
+                        Symbol::Camera => tr("Camera in use"),
+                        Symbol::Network => tr("Network"),
+                        Symbol::Battery => tr("Battery"),
+                        _ => tr("Quick settings"),
+                    };
+                    let text = symbol_text(st, *s);
+                    spot(f, label, text, &mut |f| match (s, &st.battery) {
+                        (Symbol::Microphone, _) => f.icon(g::MIC, 13.0, c.warn),
+                        (Symbol::Camera, _) => f.icon(g::CAMERA, 13.0, c.good),
+                        // Wi-Fi can stay on in airplane mode, and then nothing else would tell.
+                        (Symbol::Network, _) if st.net.flight => f.icon(g::AIRPLANE, 15.0, c.text),
+                        (Symbol::Network, _) => f.icon(net_glyph(st), 15.0, if st.net.online { c.text } else { c.dim }),
+                        (Symbol::Battery, Some(b)) => {
+                            f.icon(battery_glyph(b), 17.0, battery_color(b, &c, c.text));
+                            let low = b.percent <= Status::LOW && !b.plugged;
+                            let number = match st.cfg.status.battery_percent {
+                                Percentage::Always => true,
+                                Percentage::Low => low,
+                                Percentage::Never => false,
+                            };
+                            if number {
+                                f.step(3.0);
+                                f.sized(&ardor_core::i18n::percent(b.percent), &percent(1.0), if f.down { 11.0 } else { 12.5 }, 400, c.dim);
                             }
-                            _ => {}
                         }
-                    }
-                });
+                        _ => {}
+                    });
+                }
+                f.gap(if f.down { 3.0 } else { 5.0 });
             }
             if has_sound {
                 let words = volume_words(st);
