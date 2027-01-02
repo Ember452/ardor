@@ -1296,7 +1296,7 @@ pub fn demo(dark: bool, wall: Option<&str>, accent: Option<Color>) -> State {
     // The filters are not ours to switch here, and one has not worked.
     let aid = |aid| Switch { aid, on: aid == Aid::Magnifier, ours: aid != Aid::ColourFilters, busy: false, failed: aid == Aid::StickyKeys };
     st.aids.found(Aid::ALL.map(aid).into());
-    let vpn = |name: &str, connected| os::vpn::Vpn { name: name.into(), connected };
+    let vpn = |name: &str, connected| os::vpn::Vpn { name: name.into(), connected, managed: true };
     st.net = os::net::Net {
         online: true,
         name: "Lighthouse".into(),

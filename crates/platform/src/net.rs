@@ -781,6 +781,9 @@ pub fn start(post: Post<Net>, changed: Post<()>) -> Sender<Cmd> {
         loop {
             if matches!(cmd, Cmd::RouteChanged) {
                 status(&mut net);
+                if watch.vpn {
+                    net.vpns = vpn::list();
+                }
                 if last.as_ref() != Some(&net) {
                     last = Some(net.clone());
                     post(net.clone());

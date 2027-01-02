@@ -825,8 +825,10 @@ fn dial(st: &State) -> Act {
     let all = &st.net.vpns;
     match (all.iter().find(|v| v.connected), all.as_slice()) {
         _ if st.net.dialing.is_some() => Act::Open(What::Quick(Quick::Vpn)),
-        (Some(v), _) => Act::Vpn(v.name.clone(), false),
-        (_, [v]) => Act::Vpn(v.name.clone(), true),
+        (Some(v), _) if v.managed => Act::Vpn(v.name.clone(), false),
+        // A VPN of another program connects itself, so the tile only opens the list.
+        (Some(_), _) => Act::Open(What::Quick(Quick::Vpn)),
+        (_, [v]) if v.managed => Act::Vpn(v.name.clone(), true),
         (_, []) => page(Tile::Vpn),
         _ => Act::Open(What::Quick(Quick::Vpn)),
     }
@@ -1036,9 +1038,13 @@ pub fn body(ui: &mut Ui, q: Quick) {
         Quick::Vpn => {
             for v in &st.net.vpns {
                 let r = a.cut_top(48.0).inset(0.0, 2.0);
-                let (sub, act) = match &st.net.dialing {
-                    Some((name, connect)) if *name == v.name => (under_way(*connect), None),
-                    _ => (if v.connected { tr("Connected") } else { tr("Not connected") }, Some(Act::Vpn(v.name.clone(), !v.connected))),
+                let (sub, act) = if !v.managed {
+                    (if v.connected { tr("Connected") } else { tr("Not connected") }, None)
+                } else {
+                    match &st.net.dialing {
+                        Some((name, connect)) if *name == v.name => (under_way(*connect), None),
+                        _ => (if v.connected { tr("Connected") } else { tr("Not connected") }, Some(Act::Vpn(v.name.clone(), !v.connected))),
+                    }
                 };
                 line(ui, r, (Tile::Vpn, g::VPN), &v.name, (sub, c.dim), v.connected, None, act);
             }
