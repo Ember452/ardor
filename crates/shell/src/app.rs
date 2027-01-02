@@ -2584,7 +2584,7 @@ impl App {
     }
     fn sings(&self) -> bool {
         let read = self.music_card() && self.st.tab == Tab::Lyrics;
-        let shown = self.sees_music() && crate::views::singing(&self.st);
+        let shown = self.sees_music(|m| crate::views::singing(&self.st, m));
         (read || shown) && self.st.music().is_some_and(|t| t.playing)
     }
     fn next_line(&self) -> Option<u64> {
@@ -2592,16 +2592,16 @@ impl App {
         let next = self.st.lyrics.as_ref()?.iter().find(|l| l.at > now)?;
         Some(((next.at - now) * 1000.0) as u64 + 5)
     }
-    /// Can music be seen in the pill of some screen? Next to a game it can, on another one.
-    fn sees_music(&self) -> bool {
-        self.visible && self.screens.iter().any(|s| s.side.shows(Island::Pill) && self.st.pill(s.m.id) == Pill::Media)
+    /// Can music be seen in the pill of some screen? Next to a game it can, on another one. `there` says which screens count.
+    fn sees_music(&self, there: impl Fn(isize) -> bool) -> bool {
+        self.visible && self.screens.iter().any(|s| s.side.shows(Island::Pill) && self.st.pill(s.m.id) == Pill::Media && there(s.m.id))
     }
     /// Whether somebody can see in the pill how far the song is.
     fn progress(&self) -> bool {
-        self.st.cfg.pill.progress && self.sees_music()
+        self.st.cfg.pill.progress && self.sees_music(|m| !self.st.only_cover(m))
     }
-    /// The screen where the pointer is on music in the pill, and how wide that is. On an upright bar the pill has more to
-    /// say than there is room for, whatever it is.
+    /// The screen where the pointer is on music in the pill, and how wide that is. A cover alone becomes wider for the pointer.
+    /// On an upright bar the pill has more to say than there is room for, whatever it is.
     fn over_music(&self) -> Option<(isize, f32)> {
         let (win, slot @ Slot::Bar(Island::Pill), _) = self.hover? else { return None };
         let s = self.screens.iter().find(|s| s.input == win)?;
@@ -2611,7 +2611,8 @@ impl App {
             return matches!(what, Pill::Media | Pill::Timer | Pill::Next(..) | Pill::Agents).then(|| (s.m.id, bar::pill_width(&self.st, &self.gfx.shared, s.ctx)));
         }
         let wide = bar::pill_target(&self.st, s.ctx).unwrap_or(0.0);
-        (self.st.cfg.pill.keys && what == Pill::Media).then_some((s.m.id, f.rect.w.max(wide)))
+        let (cover, keys) = (self.st.cfg.pill.cover, self.st.cfg.pill.keys);
+        (what == Pill::Media && (cover || keys)).then(|| (s.m.id, if cover { bar::pill_width(&self.st, &self.gfx.shared, s.ctx) } else { f.rect.w.max(wide) }))
     }
     /// The screen on whose pill the pointer is, if that makes the pill wider.
     fn over_growing_pill(&self) -> Option<isize> {

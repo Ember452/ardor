@@ -149,7 +149,9 @@ pub fn size(st: &State, sh: &Shared, ctx: Ctx, i: Island) -> (f32, f32) {
     let mut f = Flow::new(None, sh, st, ctx, i);
     island(&mut f, st, ctx, i);
     let (w, h) = f.size();
-    match pill_target(st, ctx).filter(|_| i == Island::Pill && !f.down) {
+    // A cover alone stays as small as it gets, whatever width was chosen for the rest.
+    let short = i == Island::Pill && st.pill(ctx.monitor) == Pill::Media && st.only_cover(ctx.monitor);
+    match pill_target(st, ctx).filter(|_| i == Island::Pill && !f.down && !short) {
         Some(to) => (w.max(to), h),
         None => (w, h),
     }
@@ -182,11 +184,23 @@ pub fn pill_slot(st: &State, sh: &Shared) -> f32 {
     brief(&mut f, st, what);
     f.x.ceil()
 }
-/// How wide the pill is when it lies, also while it does not.
+/// How wide the pill is when it lies and says all it has to say, also while it does not.
 pub fn pill_width(st: &State, sh: &Shared, ctx: Ctx) -> f32 {
     let mut f = Flow::plain(sh, st.pal, pill_h(st), false);
-    pill(&mut f, st, ctx);
-    f.x.ceil().max(pill_target(st, ctx).unwrap_or(0.0))
+    pill(&mut f, st, ctx, false);
+    let opened = match st.music() {
+        // Its title was not to be seen before, so it needs a place beside the keys. The words may still be on their way.
+        Some(t) if st.cfg.pill.cover && st.pill(ctx.monitor) == Pill::Media => {
+            let words = st.cfg.pill.lyrics && t.duration > 0.0 && st.lyrics.as_ref().is_none_or(|l| !l.is_empty());
+            match st.cfg.pill.keys {
+                true => COVER + title_width(sh, t).max(TITLE).max(if words { lyric_width(ctx).min(BESIDE) } else { 0.0 }) + keys_room(t),
+                false if words => COVER + lyric_width(ctx) + WAVE,
+                false => 0.0,
+            }
+        }
+        _ => 0.0,
+    };
+    f.x.max(opened).ceil().max(pill_target(st, ctx).unwrap_or(0.0))
 }
 /// How high the pill is, or how wide on an upright bar, while it tells nothing that needs more.
 pub fn pill_h(st: &State) -> f32 {
@@ -945,7 +959,7 @@ fn island(f: &mut Flow, st: &State, ctx: Ctx, i: Island) {
     let day = Date::of(st.now);
     match i {
         Island::Pill if f.down => return brief(f, st, st.pill(ctx.monitor)),
-        Island::Pill => return pill(f, st, ctx),
+        Island::Pill => return pill(f, st, ctx, st.pill(ctx.monitor) == Pill::Media && st.only_cover(ctx.monitor)),
         Island::Apps => return apps(f, st, ctx),
         Island::Tray => return tray(f, st, ctx),
         Island::Desktops => return desks(f, st, ctx),
@@ -1692,6 +1706,30 @@ pub fn shot_place(st: &State) -> Option<Rect> {
 const KEY: f32 = 30.0;
 const COVER: f32 = 48.0;
 const TITLE: f32 = 40.0;
+/// The keys with what is around them, and the wave with what is around it.
+const KEYS: f32 = 3.0 * KEY + 14.0;
+const WAVE: f32 = 56.0;
+
+fn keys_room(t: &ardor_platform::media::Track) -> f32 {
+    if t.can_prev || t.can_next {
+        KEYS
+    } else {
+        KEY + 14.0
+    }
+}
+fn title_width(sh: &Shared, t: &ardor_platform::media::Track) -> f32 {
+    let w = sh.measure(&t.title, 13.0, 600, None).0.max(sh.measure(&t.artist, 11.5, 400, None).0).ceil() + 2.0;
+    w.clamp(60.0, 210.0)
+}
+/// The cover of what plays, or the player that has none.
+fn cover(ui: &mut Ui, r: Rect) {
+    let r = r.center(30.0, 30.0);
+    match (&ui.st.cover, &ui.st.track) {
+        (Some(k), _) => ui.p.image(&k.1, r, 9.0, 1.0),
+        (None, Some(t)) => ui.picture(&IconRef::App(t.app.clone()), r),
+        _ => {}
+    }
+}
 
 /// A title and a smaller line below it, together in the middle of the pill.
 fn two_lines(r: Rect) -> (Rect, Rect) {
@@ -1721,15 +1759,31 @@ fn song(ui: &mut Ui, st: &State, t: &ardor_platform::media::Track, r: Rect) {
 
 /// How wide the words of a song may be. One width for all of them, or the neighbours would move with every line.
 const LYRIC: f32 = 300.0;
-/// Whether the pill shows the words of the song.
-pub fn singing(st: &State) -> bool {
-    st.lyrics.as_ref().is_some_and(|l| !l.is_empty()) && st.music().is_some_and(|t| t.playing)
+/// The most room for them beside the keys, or a cover alone would become wider than the pill that always shows them, and the least.
+const BESIDE: f32 = 230.0;
+const LINE: f32 = 160.0;
+fn lyric_width(ctx: Ctx) -> f32 {
+    LYRIC.min(ctx.w * 0.16)
+}
+/// Whether the pill of that screen shows the words of the song. Where there is only the cover they come with the pointer, and a pause
+/// does not take them away from it.
+pub fn singing(st: &State, monitor: isize) -> bool {
+    let Some(t) = st.music() else { return false };
+    if !st.lyrics.as_ref().is_some_and(|l| !l.is_empty()) {
+        return false;
+    }
+    if !st.cfg.pill.cover {
+        return t.playing;
+    }
+    let there = |k: &Keys| k.monitor == monitor && (!st.cfg.pill.keys || k.width - COVER - keys_room(t) >= LINE);
+    st.keys.as_ref().is_some_and(there)
 }
 /// Whether the pill keeps room for the words: while they play, and while they are still being fetched. A song without
-/// lyrics goes back to its title.
-pub fn lyric_room(st: &State) -> bool {
-    let waiting = st.cfg.pill.lyrics && st.music().is_some_and(|t| t.playing && t.duration > 0.0) && st.lyrics.is_none();
-    singing(st) || waiting
+/// lyrics goes back to its title. With only the cover they come only while it is open.
+pub fn lyric_room(st: &State, monitor: isize) -> bool {
+    let waiting =
+        st.cfg.pill.lyrics && st.music().is_some_and(|t| t.duration > 0.0 && if st.cfg.pill.cover { st.keys.as_ref().is_some_and(|k| k.monitor == monitor) } else { t.playing }) && st.lyrics.is_none();
+    singing(st, monitor) || waiting
 }
 fn sung(ui: &mut Ui, st: &State, t: &ardor_platform::media::Track, r: Rect) {
     let line = st.line().and_then(|i| Some(st.lyrics.as_ref()?.get(i)?.text.as_str())).filter(|l| !l.is_empty());
@@ -1749,16 +1803,23 @@ fn sung(ui: &mut Ui, st: &State, t: &ardor_platform::media::Track, r: Rect) {
         ui.center(&below, rect(r.x, r.cy() + 1.0, r.w, 15.0), 11.0, 400, below_col);
     }
 }
-fn pill(f: &mut Flow, st: &State, ctx: Ctx) {
+/// `short`: of the music only its cover.
+fn pill(f: &mut Flow, st: &State, ctx: Ctx, short: bool) {
     let now = st.pill(ctx.monitor);
     let wide = if matches!(now, Pill::Volume | Pill::Light | Pill::Hint) {
         let mut below = Flow::plain(f.sh, f.c, f.h, false);
-        says(&mut below, st, ctx, st.pill_below(ctx.monitor), 0.0);
+        pill_says(&mut below, st, ctx, st.pill_below(ctx.monitor), 0.0, short);
         below.x.ceil()
     } else {
         0.0
     };
-    says(f, st, ctx, now, wide);
+    pill_says(f, st, ctx, now, wide, short);
+}
+fn pill_says(f: &mut Flow, st: &State, ctx: Ctx, what: Pill, wide: f32, short: bool) {
+    match what {
+        Pill::Media if short => f.add(f.h, cover),
+        _ => says(f, st, ctx, what, wide),
+    }
 }
 /// What comes up only for a moment stays as `wide` as what was there, as far as it can, so that the neighbours keep their places.
 /// Only the language of the keyboard is as wide as its name.
@@ -1835,21 +1896,14 @@ fn says(f: &mut Flow, st: &State, ctx: Ctx, what: Pill, wide: f32) {
                 });
             }
             f.gap(8.0);
-            f.add(30.0, |ui, r| {
-                let r = r.center(30.0, 30.0);
-                match &st.cover {
-                    Some(k) => ui.p.image(&k.1, r, 9.0, 1.0),
-                    None => ui.picture(&IconRef::App(t.app.clone()), r),
-                }
-            });
+            f.add(30.0, cover);
             f.gap(10.0);
-            let w = f.sh.measure(&t.title, 13.0, 600, None).0.max(f.sh.measure(&t.artist, 11.5, 400, None).0).ceil() + 2.0;
             let target = pill_target(st, ctx).unwrap_or(0.0);
             // What is left of a chosen width goes to the title, so that the wave stays at the end.
-            let shown = w.clamp(60.0, 210.0).max(target - (COVER + 14.0 + 26.0 + 16.0));
+            let shown = title_width(f.sh, t).max(target - (COVER + WAVE));
             let Some(keys) = st.keys.filter(|k| k.monitor == ctx.monitor && st.cfg.pill.keys) else {
-                if lyric_room(st) {
-                    f.add(LYRIC.min(ctx.w * 0.16).max(target - (COVER + 14.0 + 26.0 + 16.0)), |ui, r| sung(ui, st, t, r));
+                if lyric_room(st, ctx.monitor) {
+                    f.add(lyric_width(ctx).max(target - (COVER + WAVE)), |ui, r| sung(ui, st, t, r));
                 } else {
                     f.add(shown, |ui, r| song(ui, st, t, r));
                 }
@@ -1863,9 +1917,14 @@ fn says(f: &mut Flow, st: &State, ctx: Ctx, what: Pill, wide: f32) {
             // A video on its own leads nowhere, so there is only one key.
             let count = if t.can_prev || t.can_next { 3.0 } else { 1.0 };
             let left = (keys.width - COVER - count * KEY - 14.0).max(0.0);
+            let words = st.cfg.pill.cover && singing(st, ctx.monitor);
             f.add(left, |ui, r| {
                 if left >= TITLE {
-                    song(ui, st, t, r);
+                    if words {
+                        sung(ui, st, t, r);
+                    } else {
+                        song(ui, st, t, r);
+                    }
                 }
             });
             f.gap(6.0);
@@ -2090,6 +2149,7 @@ fn brief(f: &mut Flow, st: &State, what: Pill) {
             f.text(&list.len().to_string(), 13.0, 600, if waits { c.warn } else { c.text });
             f.gap(8.0);
         }
+        Pill::Media if st.cfg.pill.cover => f.add(f.h, cover),
         Pill::Media => {
             let Some(t) = &st.track else { return };
             let background = st.cfg.pill.fills_progress(c.edge.is_some());
@@ -2097,13 +2157,7 @@ fn brief(f: &mut Flow, st: &State, what: Pill) {
                 f.add(0.0, |ui, _| music_background(ui, st, t, true));
             }
             f.gap(8.0);
-            f.add(30.0, |ui, r| {
-                let r = r.center(30.0, 30.0);
-                match &st.cover {
-                    Some(k) => ui.p.image(&k.1, r, 9.0, 1.0),
-                    None => ui.picture(&IconRef::App(t.app.clone()), r),
-                }
-            });
+            f.add(30.0, cover);
             if !background && st.cfg.pill.progress && t.duration > 0.0 {
                 f.gap(5.0);
                 f.add(2.0, |ui, r| {
@@ -2386,14 +2440,14 @@ mod tests {
             source: None,
             sources: 1,
         });
-        assert!(!singing(&st) && lyric_room(&st), "waiting for the lyrics keeps the lyric width");
+        assert!(!singing(&st, 0) && lyric_room(&st, 0), "waiting for the lyrics keeps the lyric width");
         st.lyrics = Some(vec![Line { at: 1.0, text: "la".into() }].into());
-        assert!(singing(&st) && lyric_room(&st));
+        assert!(singing(&st, 0) && lyric_room(&st, 0));
         st.lyrics = Some(Vec::new().into());
-        assert!(!singing(&st) && !lyric_room(&st), "a song without lyrics goes back to its title");
+        assert!(!singing(&st, 0) && !lyric_room(&st, 0), "a song without lyrics goes back to its title");
         st.lyrics = None;
         st.track.as_mut().unwrap().playing = false;
-        assert!(!singing(&st) && !lyric_room(&st), "a paused song goes back to its title");
+        assert!(!singing(&st, 0) && !lyric_room(&st, 0), "a paused song goes back to its title");
     }
     #[test]
     fn the_pill_keeps_its_width_while_the_volume_is_turned() {
@@ -2644,6 +2698,86 @@ mod tests {
             let keys: Vec<f32> = out.spots.iter().filter(|s| matches!(s.act, Act::Media(_))).map(|s| width - s.r.right()).collect();
             assert_eq!(keys, [68.0, 38.0, 8.0], "{title}");
         }
+    }
+
+    #[test]
+    fn a_cover_alone_tells_the_rest_when_it_is_pointed_at() {
+        use super::*;
+        use ardor_core::config::Edge;
+        let sh = ardor_compose::Gfx::fonts().unwrap();
+        let ctx = Ctx { apps: 4, monitor: 0, w: 1920.0, h: 1080.0 };
+        let mut st = State::new(Default::default(), plain());
+        st.track = Some(crate::state::tests::track("player", true));
+        st.cfg.pill.progress = true;
+        st.lyrics = Some([ardor_core::lyrics::Line { at: 0.0, text: "La".into() }].into());
+        assert!(singing(&st, 0));
+        st.lyrics = None;
+        let whole = size(&st, &sh, ctx, Island::Pill);
+        st.cfg.pill.cover = true;
+        for edge in Edge::ALL.iter().copied() {
+            (st.cfg.bar.edge, st.keys) = (edge, None);
+            assert_eq!(size(&st, &sh, ctx, Island::Pill), (pill_h(&st), pill_h(&st)), "{edge:?}");
+            // The keys do not take the place of a title that nobody has seen yet, however short it is.
+            for (keys, title) in [(false, "Northern Lights"), (true, "Northern Lights"), (true, "Up"), (true, "Northern Lights over the Old Harbour")] {
+                st.cfg.pill.keys = keys;
+                st.track.as_mut().unwrap().title = title.into();
+                let width = pill_width(&st, &sh, ctx);
+                st.keys = Some(Keys { monitor: 0, width, hold: false });
+                assert_eq!(size(&st, &sh, ctx, Island::Pill), (width, pill_h(&st)), "{edge:?} {title}");
+                if keys {
+                    assert!(width - COVER - KEYS >= title_width(&sh, st.track.as_ref().unwrap()).max(TITLE), "{edge:?} {title}");
+                } else {
+                    assert_eq!(width, whole.0, "{edge:?}");
+                }
+            }
+        }
+        // What else there is to say is as wide as ever.
+        st.keys = None;
+        st.cfg.bar.edge = Edge::Bottom;
+        st.volume_until = Some(std::time::Instant::now() + std::time::Duration::from_secs(60));
+        assert!(size(&st, &sh, ctx, Island::Pill).0 > pill_h(&st));
+        st.lyrics = Some([ardor_core::lyrics::Line { at: 0.0, text: "La".into() }].into());
+        assert!(!singing(&st, 0), "nobody would see the words");
+    }
+
+    #[test]
+    fn a_cover_alone_has_the_words_for_the_pointer() {
+        use super::*;
+        use ardor_core::config::Edge;
+        let sh = ardor_compose::Gfx::fonts().unwrap();
+        let ctx = Ctx { apps: 4, monitor: 0, w: 1920.0, h: 1080.0 };
+        let mut st = State::new(Default::default(), plain());
+        st.track = Some(crate::state::tests::track("player", true));
+        st.track.as_mut().unwrap().duration = 200.0;
+        (st.cfg.pill.cover, st.cfg.pill.lyrics) = (true, true);
+        let line = ardor_core::lyrics::Line { at: 0.0, text: "La".into() };
+        for edge in Edge::ALL.iter().copied() {
+            for keys in [true, false] {
+                (st.cfg.bar.edge, st.cfg.pill.keys, st.keys) = (edge, keys, None);
+                st.lyrics = Some(Vec::new().into());
+                let without = pill_width(&st, &sh, ctx);
+                st.lyrics = None;
+                let asked = pill_width(&st, &sh, ctx);
+                st.lyrics = Some(vec![line.clone()].into());
+                let width = pill_width(&st, &sh, ctx);
+                assert!(asked == width && without < width, "{edge:?}: they come into a place that is there already");
+                assert!(!singing(&st, 0));
+                assert_eq!(size(&st, &sh, ctx, Island::Pill), (pill_h(&st), pill_h(&st)), "{edge:?}");
+                st.keys = Some(Keys { monitor: 0, width, hold: false });
+                assert_eq!((singing(&st, 0), singing(&st, 1)), (true, false), "where it is pointed at");
+                assert_eq!(size(&st, &sh, ctx, Island::Pill), (width, pill_h(&st)), "{edge:?} {keys}");
+                st.track.as_mut().unwrap().playing = false;
+                assert!(singing(&st, 0), "a pause leaves them there");
+                st.track.as_mut().unwrap().playing = true;
+                // The song before had none, and the pill keeps its width.
+                st.keys = Some(Keys { monitor: 0, width: COVER + TITLE + KEYS, hold: false });
+                assert_eq!(singing(&st, 0), !keys);
+            }
+        }
+        // A new song only says its name.
+        st.keys = None;
+        st.song_until = Some(std::time::Instant::now() + std::time::Duration::from_secs(60));
+        assert!(!singing(&st, 0));
     }
 
     #[test]

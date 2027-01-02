@@ -709,6 +709,10 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
                         st.cfg.pill.progress_background = true;
                     }
                     "music-lyrics" => sing(st),
+                    "music-lyrics-keys" => {
+                        sing(st);
+                        st.keys = Some(Keys { monitor: 1, width: 0.0, hold: false });
+                    }
                     "music-keys" => st.keys = Some(Keys { monitor: 1, width: 0.0, hold: false }),
                     "music-video" => {
                         let t = st.track.as_mut()?;

@@ -627,6 +627,7 @@ fn keys_of(p: Page) -> &'static [&'static str] {
             "pill.level",
             "pill.width",
             "pill.music",
+            "pill.cover",
             "pill.keys",
             "pill.progress",
             "pill.progress_background",
@@ -1305,6 +1306,7 @@ fn music(l: &mut List) {
             l.switch(&title, "", on, Act::Set(Rc::new(move |c| if on { c.pill.quiet.push(app.clone()) } else { c.pill.quiet.retain(|q| *q != app) })));
         }
         l.toggle(tr("Show new songs in the pill"), tr("For a moment, also while it shows something else"), cfg.home.new_songs, |c| c.home.new_songs ^= true);
+        l.toggle(tr("Only the cover"), tr("The title comes out while you point at the pill"), cfg.pill.cover, |c| c.pill.cover ^= true);
         l.toggle(tr("Keys for the music"), tr("Previous, pause and next while you point at the pill"), cfg.pill.keys, |c| c.pill.keys ^= true);
         let about = if cfg.pill.fills_progress(st.pal.edge.is_some()) { "" } else { tr("A thin line at the bottom of the pill") };
         l.toggle(tr("How far the song is"), about, cfg.pill.progress, |c| c.pill.progress ^= true);
