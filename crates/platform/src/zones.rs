@@ -27,7 +27,7 @@ pub struct Clock {
 
 /// Only plain names of keys under the time zones: nothing that leads to another key.
 fn valid(id: &str) -> bool {
-    !id.is_empty() && id.len() <= 128 && !id.contains(['\\', '/'])
+    !id.is_empty() && id.len() <= 128 && !id.contains(['\\', '/', '\0'])
 }
 
 /// All of them from west to east, the way Windows lists them.
@@ -109,7 +109,7 @@ mod tests {
     }
     #[test]
     fn unknown_zones_are_left_out() {
-        let ids = ["Nowhere", "", r"..\Time Zones", r"..\..\Time Zones", "Tokyo Standard Time"].map(String::from);
+        let ids = ["Nowhere", "", r"..\Time Zones", r"..\..\Time Zones", "Tokyo\0Standard Time", "Tokyo Standard Time"].map(String::from);
         let found = clocks(&ids, 1_800_000_000);
         assert_eq!(found.len(), 1);
         assert!(!found[0].name.is_empty() && !found[0].name.starts_with('('));

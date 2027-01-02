@@ -674,9 +674,7 @@ impl App {
                 self.dirty |= topic::NET;
             }
             // Shown as it is until it has changed: Windows asks first, and the answer may be no.
-            Act::Ethernet(on) => {
-                let _ = self.to.net.send(net::Cmd::Ethernet(on));
-            }
+            Act::Ethernet(on) => self.switch(net::Cmd::Ethernet(on)),
             Act::Vpn(name, on) => {
                 let _ = self.to.net.send(net::Cmd::Vpn(name, on));
             }

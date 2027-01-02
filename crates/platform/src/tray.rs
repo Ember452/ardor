@@ -1005,7 +1005,16 @@ fn is_our_explorer(pid: u32) -> bool {
         let _ = ProcessIdToSessionId(ours_pid, &mut ours);
         let _ = ProcessIdToSessionId(pid, &mut theirs);
     }
-    ours != 0 && ours == theirs && crate::util::process_path(pid).is_some_and(|p| p.to_lowercase().ends_with("\\explorer.exe"))
+    if ours == 0 || ours != theirs {
+        return false;
+    }
+    // Same account: a process of another user in this session must not be read.
+    let same_user = crate::util::process_sid(pid).zip(crate::util::own_sid()).is_some_and(|(a, b)| a.eq_ignore_ascii_case(&b));
+    if !same_user {
+        return false;
+    }
+    // And only the Explorer that comes with Windows, not one started from somewhere else.
+    crate::util::process_path(pid).is_some_and(|p| p.to_lowercase() == crate::util::explorer().to_lowercase())
 }
 
 #[cfg(target_pointer_width = "64")]

@@ -816,8 +816,10 @@ pub fn start(post: Post<Net>, changed: Post<()>) -> Sender<Cmd> {
                     // Nothing else waits while Windows asks for the rights.
                     crate::util::thread("ethernet", move || {
                         if ethernet::switch(on) {
-                            // It takes a moment, and without a cable nobody tells of it.
-                            for ms in [1000, 2000, 4000] {
+                            // The command has ended, but it takes a moment for Windows to tell of the change, and
+                            // without a cable nobody tells of it.
+                            let _ = own.send(Cmd::Refresh);
+                            for ms in [1000, 2000] {
                                 std::thread::sleep(Duration::from_millis(ms));
                                 let _ = own.send(Cmd::Refresh);
                             }

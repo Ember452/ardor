@@ -498,6 +498,39 @@ pub fn run(target: &str, args: &str, admin: bool) -> bool {
 pub fn run_unseen(target: &str, args: &str) -> bool {
     start(target, args, true, SW_HIDE)
 }
+/// Run a program with more rights, unseen, and wait until it has finished. `false` when Windows refused the
+/// rights, the program failed, or it did not end within `wait_ms`.
+pub fn run_unseen_wait(target: &str, args: &str, wait_ms: u32) -> bool {
+    use windows::Win32::UI::Shell::{ShellExecuteExW, SEE_MASK_NOASYNC, SEE_MASK_NOCLOSEPROCESS, SHELLEXECUTEINFOW};
+    let dir = std::path::Path::new(target).parent().filter(|p| p.is_dir()).map(|p| p.to_string_lossy().into_owned()).unwrap_or_default();
+    let (target_w, args_w, dir_w) = (HSTRING::from(target), HSTRING::from(args), HSTRING::from(dir));
+    unsafe {
+        // Like `start`, tie the question of Windows to our own window when it is in front.
+        let owner = GetForegroundWindow();
+        let owner = if crate::wins::pid(owner) == GetCurrentProcessId() { owner } else { HWND::default() };
+        let mut info = SHELLEXECUTEINFOW {
+            cbSize: size_of::<SHELLEXECUTEINFOW>() as u32,
+            fMask: SEE_MASK_NOCLOSEPROCESS | SEE_MASK_NOASYNC,
+            hwnd: owner,
+            lpVerb: w!("runas"),
+            lpFile: PCWSTR(target_w.as_ptr()),
+            lpParameters: PCWSTR(args_w.as_ptr()),
+            lpDirectory: PCWSTR(dir_w.as_ptr()),
+            nShow: SW_HIDE.0,
+            ..Default::default()
+        };
+        if ShellExecuteExW(&mut info).is_err() || info.hProcess.is_invalid() {
+            return false;
+        }
+        let done = WaitForSingleObject(info.hProcess, wait_ms) == WAIT_OBJECT_0;
+        let mut code = 1u32;
+        if done {
+            let _ = GetExitCodeProcess(info.hProcess, &mut code);
+        }
+        let _ = CloseHandle(info.hProcess);
+        done && code == 0
+    }
+}
 fn start(target: &str, args: &str, admin: bool, show: SHOW_WINDOW_CMD) -> bool {
     let dir = std::path::Path::new(target).parent().filter(|p| p.is_dir()).map(|p| p.to_string_lossy().into_owned()).unwrap_or_default();
     // An elevated Ardor hands its rights to anything it opens; a plain program keeps the
@@ -989,6 +1022,22 @@ pub fn own_sid() -> Option<String> {
         sid
     }
 }
+/// The account a process runs as, in the same form as [`own_sid`].
+pub fn process_sid(pid: u32) -> Option<String> {
+    use windows::Win32::Security::TOKEN_QUERY;
+    unsafe {
+        let p = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid).ok()?;
+        let mut t = HANDLE::default();
+        let opened = OpenProcessToken(p, TOKEN_QUERY, &mut t).is_ok();
+        let _ = CloseHandle(p);
+        if !opened {
+            return None;
+        }
+        let sid = token_sid(t);
+        let _ = CloseHandle(t);
+        sid
+    }
+}
 fn token_sid(t: HANDLE) -> Option<String> {
     use windows::Win32::Security::*;
     unsafe {
@@ -1166,6 +1215,11 @@ mod tests {
     fn the_number_of_the_account_is_the_one_in_the_registry() {
         let sid = super::own_sid().unwrap();
         assert!(!super::reg_keys(super::HKEY_USERS, &sid).is_empty());
+    }
+    #[test]
+    fn a_process_runs_as_the_account_it_belongs_to() {
+        assert_eq!(super::process_sid(std::process::id()), super::own_sid());
+        assert_eq!(super::process_sid(0), None);
     }
     #[test]
     fn knows_the_language_of_windows() {

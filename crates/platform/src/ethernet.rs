@@ -38,18 +38,53 @@ fn enabled(id: u128) -> bool {
     }
 }
 
-/// Whether any wired adapter is switched on. `None`: there is none.
-pub fn get() -> Option<bool> {
-    reg_keys(HKEY_LOCAL_MACHINE, ADAPTERS).iter().filter_map(|k| wired(k)).map(enabled).reduce(|a, b| a || b)
+/// The adapters that are wired ones in this computer.
+fn wired_ids() -> Vec<u128> {
+    reg_keys(HKEY_LOCAL_MACHINE, ADAPTERS).iter().filter_map(|k| wired(k)).collect()
 }
 
-/// Ask to switch all of them. Waits until Windows has its answer about the rights; `false` if that was no.
-pub fn switch(on: bool) -> bool {
+/// Whether any wired adapter is switched on. `None`: there is none.
+pub fn get() -> Option<bool> {
+    let ids = wired_ids();
+    (!ids.is_empty()).then(|| ids.into_iter().map(enabled).reduce(|a, b| a || b).unwrap_or(false))
+}
+
+/// An interface identifier without the braces PowerShell puts around it: `xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx`.
+fn canon(id: u128) -> String {
+    let g = GUID::from_u128(id);
+    let d = g.data4;
+    format!("{:08x}-{:04x}-{:04x}-{:02x}{:02x}-{:02x}{:02x}{:02x}{:02x}{:02x}{:02x}", g.data1, g.data2, g.data3, d[0], d[1], d[2], d[3], d[4], d[5], d[6], d[7])
+}
+
+/// The PowerShell command that switches exactly these adapters.
+fn command(ids: &[u128], on: bool) -> String {
     let verb = if on { "Enable" } else { "Disable" };
+    let list = ids.iter().map(|id| format!("'{}'", canon(*id))).collect::<Vec<_>>().join(",");
+    format!(
+        "$ids = @({list}); $a = @(Get-NetAdapter -IncludeHidden | Where-Object {{ $_.InterfaceGuid -and $_.InterfaceGuid.ToString().Trim('{{','}}') -in $ids }}); if ($a.Count -eq 0) {{ exit 2 }}; $a | {verb}-NetAdapter -Confirm:$false -ErrorAction Stop"
+    )
+}
+
+/// Ask to switch all of them. Waits until Windows has its answer about the rights and the command has finished;
+/// `false` if either did not work.
+pub fn switch(on: bool) -> bool {
+    let ids = wired_ids();
+    if ids.is_empty() {
+        return false;
+    }
     // Nothing of this computer goes into what is run with more rights.
-    let script = format!("Get-NetAdapter -Physical | Where-Object PhysicalMediaType -eq '802.3' | {verb}-NetAdapter -Confirm:$false");
-    let args = format!("-NoProfile -NonInteractive -Command \"{script}\"");
-    crate::util::run_unseen(&crate::util::system(r"WindowsPowerShell\v1.0\powershell.exe"), &args)
+    let args = format!("-NoProfile -NonInteractive -Command \"{}\"", command(&ids, on));
+    crate::util::run_unseen_wait(&crate::util::system(r"WindowsPowerShell\v1.0\powershell.exe"), &args, 20_000)
+}
+
+#[test]
+fn identifiers_keep_their_shape() {
+    let id = 0x1122_3344_5566_7788_99aa_bbcc_ddee_ff00;
+    assert_eq!(canon(id), "11223344-5566-7788-99aa-bbccddeeff00");
+    let script = command(&[id], false);
+    assert!(script.contains("$ids = @('11223344-5566-7788-99aa-bbccddeeff00')"), "{script}");
+    assert!(script.contains("Trim('{','}') -in $ids"), "{script}");
+    assert!(script.contains("Disable-NetAdapter -Confirm:$false -ErrorAction Stop"), "{script}");
 }
 
 #[test]
