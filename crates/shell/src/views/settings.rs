@@ -643,6 +643,7 @@ fn keys_of(p: Page) -> &'static [&'static str] {
         ],
         Page::Apps => &[
             "bar.icon_size",
+            "bar.icon_gap",
             "bar.magnify",
             "bar.growth",
             "bar.neighbours",
@@ -1413,6 +1414,10 @@ fn apps(l: &mut List) {
     let size = cfg.bar.icon();
     let widest = cfg.bar.widest_icon();
     l.amount(tr("App icon size"), &format!("{} px", size as u32), (size - Bar::ICON_SIZE_MIN) / (widest - Bar::ICON_SIZE_MIN), Slide::IconSize);
+    let gap = cfg.bar.icon_gap;
+    let gap_label = if gap > 0.0 { format!("{} px", gap as u32) } else { tr("Default").to_string() };
+    let gap_at = if gap > 0.0 { 0.04 + (gap - Bar::ICON_GAP_MIN) / (Bar::ICON_GAP_MAX - Bar::ICON_GAP_MIN) * 0.96 } else { 0.0 };
+    l.amount(tr("App icon spacing"), &gap_label, gap_at, Slide::IconGap);
     l.toggle(tr("Magnify icons"), "", cfg.bar.magnify, |c| c.bar.magnify ^= true);
     l.under(cfg.bar.magnify, tr("Magnify icons"), |l| {
         let v = (cfg.bar.growth - Bar::GROWTH_MIN) / (Bar::GROWTH_MAX - Bar::GROWTH_MIN);

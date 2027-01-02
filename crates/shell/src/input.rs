@@ -1238,6 +1238,11 @@ impl App {
                 let b = &mut c.bar;
                 b.icon_size = (Bar::ICON_SIZE_MIN + (b.widest_icon() - Bar::ICON_SIZE_MIN) * v).round();
             }),
+            Slide::IconGap => self.set(|c| {
+                // The first step keeps the automatic spacing, the rest go through the range in whole pixels.
+                let at = (v.clamp(0.0, 1.0) * 100.0).round();
+                c.bar.icon_gap = if at <= 4.0 { 0.0 } else { Bar::ICON_GAP_MIN + ((at - 4.0) / 96.0 * (Bar::ICON_GAP_MAX - Bar::ICON_GAP_MIN)).round() };
+            }),
             Slide::AlertVolume => self.set(|c| c.alerts.sound_volume = v.clamp(0.0, 1.0)),
             Slide::FullscreenReveal => self.set(|c| {
                 let span = (Bar::FULLSCREEN_REVEAL_MAX - Bar::FULLSCREEN_REVEAL_MIN) as f32;
@@ -1730,6 +1735,10 @@ impl App {
                 .map(|x| x.volume)
                 .or_else(|| self.st.louder.as_ref().filter(|l| l.exe.eq_ignore_ascii_case(exe)).map(|l| l.volume)),
             Slide::AlertVolume => Some(self.st.cfg.alerts.sound_volume),
+            Slide::IconGap => {
+                let gap = self.st.cfg.bar.icon_gap;
+                Some(if gap > 0.0 { 0.04 + (gap - Bar::ICON_GAP_MIN) / (Bar::ICON_GAP_MAX - Bar::ICON_GAP_MIN) * 0.96 } else { 0.0 })
+            }
             _ => None,
         }
     }

@@ -223,6 +223,7 @@ pub enum Slide {
     Corners,
     Height,
     IconSize,
+    IconGap,
     Growth,
     Recent,
     Distance,
@@ -236,6 +237,7 @@ impl Slide {
     pub fn step(&self) -> f32 {
         match self {
             Slide::Recent => 1.0 / ardor_core::config::Bar::RECENT_MAX as f32,
+            Slide::IconGap => 0.05,
             _ => 0.05,
         }
     }

@@ -579,6 +579,8 @@ pub struct Bar {
     pub backing: Backing,
     /// App icon size in device-independent pixels.
     pub icon_size: f32,
+    /// Space between two app icons, in pixels. Zero keeps the automatic slot for the icon size and bar height.
+    pub icon_gap: f32,
     pub magnify: bool,
     /// How many times its size an icon has under the pointer.
     pub growth: f32,
@@ -988,6 +990,7 @@ impl Bar {
         self.growth = if self.growth.is_finite() { self.growth.clamp(Bar::GROWTH_MIN, Bar::GROWTH_MAX) } else { 1.4 };
         self.recent = self.recent.min(Bar::RECENT_MAX);
         self.icon_size = if self.icon_size.is_finite() { self.icon_size.clamp(Bar::ICON_SIZE_MIN, Bar::ICON_SIZE_MAX).round() } else { 26.0 };
+        self.icon_gap = if !self.icon_gap.is_finite() || self.icon_gap <= 0.0 { 0.0 } else { self.icon_gap.clamp(Bar::ICON_GAP_MIN, Bar::ICON_GAP_MAX).round() };
         self.fullscreen_reveal_ms = self.fullscreen_reveal_ms.clamp(Bar::FULLSCREEN_REVEAL_MIN, Bar::FULLSCREEN_REVEAL_MAX);
     }
 }
@@ -1059,6 +1062,8 @@ impl Bar {
     pub const DISTANCE_MAX: f32 = 24.0;
     pub const ICON_SIZE_MIN: f32 = 16.0;
     pub const ICON_SIZE_MAX: f32 = 32.0;
+    pub const ICON_GAP_MIN: f32 = 4.0;
+    pub const ICON_GAP_MAX: f32 = 32.0;
     pub const HEIGHT: f32 = 40.0;
     pub const HEIGHT_MIN: f32 = 32.0;
     pub const HEIGHT_MAX: f32 = 64.0;
@@ -1498,6 +1503,7 @@ impl Default for Bar {
             height: Bar::HEIGHT,
             backing: Backing::Off,
             icon_size: 26.0,
+            icon_gap: 0.0,
             magnify: true,
             growth: 1.4,
             neighbours: true,
@@ -1897,6 +1903,17 @@ impl Config {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn app_icon_gap_keeps_the_old_slot_until_chosen_and_stays_in_range() {
+        let old = Config::parse("[bar]\nicon_size = 26.0");
+        assert_eq!(old.bar.icon_gap, 0.0);
+        let chosen = Config::parse("[bar]\nicon_gap = 12.0");
+        assert_eq!(chosen.bar.icon_gap, 12.0);
+        assert_eq!(Config::parse("[bar]\nicon_gap = 999").bar.icon_gap, Bar::ICON_GAP_MAX);
+        assert_eq!(Config::parse("[bar]\nicon_gap = -3").bar.icon_gap, 0.0);
+        let reset = chosen.reset(&["bar.icon_gap"]);
+        assert_eq!(reset.bar.icon_gap, 0.0);
+    }
     #[test]
     fn a_time_zone_has_one_clock() {
         let mut c = Config::parse("[status]\nzones = ['A', '', 'B', 'A', 'C', 'D']");

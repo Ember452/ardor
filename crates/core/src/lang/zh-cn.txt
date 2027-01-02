@@ -1104,3 +1104,4 @@ Classic = 经典
 Capsule = 胶囊
 Segmented = 分段
 Upright = 竖直
+App icon spacing = 应用图标间距

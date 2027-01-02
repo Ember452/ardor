@@ -26,9 +26,13 @@ pub fn high(st: &State) -> f32 {
 pub fn pill_high(st: &State) -> f32 {
     st.cfg.bar.height + 6.0
 }
-/// How much of the bar an app takes.
+/// How much of the bar an app takes. A chosen gap sits between the icons; without one the slot keeps the automatic
+/// room of the icon and the bar height.
 pub fn slot(st: &State) -> f32 {
-    (st.cfg.bar.icon() + 10.0).max(42.0)
+    match st.cfg.bar.icon_gap {
+        gap if gap > 0.0 => st.cfg.bar.icon() + gap,
+        _ => (st.cfg.bar.icon() + 10.0).max(42.0),
+    }
 }
 /// The space at both ends of the pill while it names the language of the keyboard, and the most a name can take.
 const KEYBOARD_PAD: f32 = 20.0;
@@ -3247,6 +3251,14 @@ mod tests {
         let mut st = State::new(Default::default(), plain());
         // Nothing chosen: 40 high, the pill 46, an app 42 wide.
         assert_eq!((high(&st), pill_high(&st), pill_h(&st), slot(&st)), (40.0, 46.0, 46.0, 42.0));
+        st.cfg.bar.icon_size = 16.0;
+        st.cfg.bar.icon_gap = 12.0;
+        assert_eq!(slot(&st), 28.0);
+        st.cfg.bar.icon_size = 28.0;
+        st.cfg.bar.icon_gap = 20.0;
+        assert_eq!(slot(&st), 48.0);
+        st.cfg.bar.icon_gap = 0.0;
+        assert_eq!(slot(&st), 42.0, "without a chosen gap the old slot stays");
         assert_eq!(pill_target(&st, ctx), None, "as wide as what it says");
         assert_eq!(size(&st, &sh, ctx, Island::TaskView), (40.0, 40.0));
         assert_eq!(size(&st, &sh, ctx, Island::Pill), (pill_width(&st, &sh, ctx), 46.0));
