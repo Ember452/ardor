@@ -891,7 +891,7 @@ impl App {
                 next = Some(next.map_or(t, |n| n.min(t)));
             }
         }
-        self.round_windows();
+        self.round_maximised();
         // Scrolling paints on its own, without a refresh.
         self.fetch();
         self.timers.iter().map(|t| t.1).chain(next).chain(ardor_compose::rest(now)).min()
@@ -3919,8 +3919,8 @@ impl App {
     /// still does: a click that went through it would hit whatever is behind, and take the game's screen for nothing.
     /// Round the corners of the maximised or snapped window in front, and put the previous one back. Only the window
     /// in front is touched, and only while the setting is on.
-    fn round_windows(&mut self) {
-        let target = if self.st.cfg.bar.round_windows && !self.game {
+    fn round_maximised(&mut self) {
+        let target = if self.st.cfg.bar.round_maximised && !self.game {
             let front = wins::foreground();
             wins::wants_round(front).then_some(front)
         } else {
@@ -4692,8 +4692,8 @@ impl App {
         if !now.alerts.shots || !now.feeds.clipboard {
             self.drop_shot();
         }
-        if was.bar.round_windows != now.bar.round_windows {
-            self.round_windows();
+        if was.bar.round_maximised != now.bar.round_maximised {
+            self.round_maximised();
         }
         if was.feeds.websites != now.feeds.websites {
             if !now.feeds.websites {

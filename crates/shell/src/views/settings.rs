@@ -654,7 +654,7 @@ fn keys_of(p: Page) -> &'static [&'static str] {
             "bar.neighbours",
             "bar.hop",
             "bar.round_icons",
-            "bar.round_windows",
+            "bar.round_maximised",
             "bar.recycle_bin",
             "bar.running_only",
             "bar.middle_click_closes",
@@ -1459,8 +1459,8 @@ fn apps(l: &mut List) {
     l.toggle(tr("Round off square icons"), "", cfg.bar.round_icons, |c| c.bar.round_icons ^= true);
     l.pick(tr("Marks under open apps"), "", picks!(cfg.bar.marks, bar.marks; tr("Dots") => Marks::Dots, tr("Lines") => Marks::Lines, tr("Off") => Marks::None));
     l.section(tr("All windows"));
-    l.toggle(tr("Round off maximised windows"), tr("Rounds maximised and snapped windows with a DWM corner preference, where Windows supports it"), cfg.bar.round_windows, |c| {
-        c.bar.round_windows ^= true
+    l.toggle(tr("Round off maximised windows"), tr("Rounds maximised and snapped windows with a DWM corner preference, where Windows supports it"), cfg.bar.round_maximised, |c| {
+        c.bar.round_maximised ^= true
     });
     // The switcher is a window thing, so all of it is here and not among the keys.
     l.section("Alt+Tab");
