@@ -80,7 +80,13 @@ pub fn size(st: &State, ctx: Ctx, w: &What) -> (f32, f32) {
             Island::Memory | Island::Cpu => (340.0, (PAD * 2.0 + 30.0 + 92.0 + 34.0 + TOP as f32 * PROGRAM).min(max)),
             Island::Gpu => (340.0, (PAD * 2.0 + 30.0 + 92.0 + CARD + st.stats.gpus.len().saturating_sub(1) as f32 * LINE + 34.0 + TOP as f32 * 38.0).min(max)),
             Island::Network => (340.0, PAD * 2.0 + 30.0 + 150.0 + 66.0 + SPEED_H),
-            Island::Disk => (330.0, PAD * 2.0 + 34.0 + st.stats.disks.len().max(1) as f32 * 84.0 + 40.0),
+            Island::Disk => {
+                if st.space.is_some() {
+                    (350.0, (PAD * 2.0 + 34.0 + 150.0 + 8.0 + 7.0 * 38.0 + 40.0).min(max))
+                } else {
+                    (330.0, PAD * 2.0 + 34.0 + st.stats.disks.len().max(1) as f32 * 84.0 + 40.0)
+                }
+            }
             Island::Ai => (404.0, (PAD * 2.0 + 34.0 + if plans(st).next().is_none() { 210.0 } else { plans_height(st) }).min(max)),
             Island::Github => (400.0, 260.0),
             Island::ScreenTime => (350.0, PAD * 2.0 + 40.0 + 60.0 + 118.0 + 8.0 + 6.0 * 38.0 + sites_height(st)),
@@ -189,31 +195,47 @@ pub fn draw(ui: &mut Ui, w: &What) {
             speed_test(ui, a.cut_top(SPEED_H - 10.0));
         }
         Island::Disk => {
-            let read: f64 = st.stats.disks.iter().map(|d| d.read).sum();
-            let write: f64 = st.stats.disks.iter().map(|d| d.write).sum();
-            meter_title(ui, &mut a, tr("Disks"), &format!("↓ {}   ↑ {}", speed(&st.cfg.bar, read), speed(&st.cfg.bar, write)));
-            a.cut_top(4.0);
-            for d in &st.stats.disks {
-                let r = a.cut_top(84.0).inset(0.0, 4.0);
-                ui.card(r);
-                let mut q = r.inset(14.0, 11.0);
-                let name = d.name();
-                let mut t = q.cut_top(20.0);
-                ui.right(&format!("{} · {}", tr("{} active").replace("{}", &percent(d.busy)), tr("{} free").replace("{}", &bytes(d.free))), t.cut_right(180.0), 12.0, 400, c.dim);
-                ui.text(&name, t, 13.0, 600, c.text);
-                let mut row = q.cut_top(18.0);
-                if d.remote {
-                    let tag = tr("Network");
-                    let tw = ui.p.measure(tag, 11.0, 600) + 4.0;
-                    ui.text(tag, row.cut_left(tw), 11.0, 600, c.accent);
+            if let Some(space) = &st.space {
+                space_panel(ui, a, space);
+            } else {
+                let read: f64 = st.stats.disks.iter().map(|d| d.read).sum();
+                let write: f64 = st.stats.disks.iter().map(|d| d.write).sum();
+                meter_title(ui, &mut a, tr("Disks"), &format!("↓ {}   ↑ {}", speed(&st.cfg.bar, read), speed(&st.cfg.bar, write)));
+                a.cut_top(4.0);
+                for d in &st.stats.disks {
+                    let r = a.cut_top(84.0).inset(0.0, 4.0);
+                    ui.card(r);
+                    let mut q = r.inset(14.0, 11.0);
+                    let name = d.name();
+                    let pie_r = rect(q.right() - 34.0, r.cy() - 17.0, 34.0, 34.0);
+                    let mut t = q.cut_top(20.0);
+                    t.cut_right(38.0);
+                    ui.right(&format!("{} · {}", tr("{} active").replace("{}", &percent(d.busy)), tr("{} free").replace("{}", &bytes(d.free))), t.cut_right(170.0), 12.0, 400, c.dim);
+                    ui.text(&name, t, 13.0, 600, c.text);
+                    let mut row = q.cut_top(18.0);
+                    row.cut_right(38.0);
+                    if d.remote {
+                        let tag = tr("Network");
+                        let tw = ui.p.measure(tag, 11.0, 600) + 4.0;
+                        ui.text(tag, row.cut_left(tw), 11.0, 600, c.accent);
+                    }
+                    ui.right(&format!("↓ {}   ↑ {}", speed(&st.cfg.bar, d.read), speed(&st.cfg.bar, d.write)), row.cut_right(row.w), 11.5, 400, c.dim);
+                    let b = rect(q.x, q.bottom() - 10.0, q.w - 38.0, 7.0);
+                    level(ui, b, 1.0 - part(d.free, d.total));
+                    ui.spot(r, &name, 16.0, Act::Url(format!("{}:\\", d.letter)));
+                    // The pie beside the disk opens what takes up its space. Nothing is read until it is clicked.
+                    let used = if d.total > 0 { 1.0 - part(d.free, d.total) } else { 0.0 };
+                    ui.p.arc(pie_r.cx(), pie_r.cy(), 13.0, 5.0, 0.0, 1.0, c.track);
+                    if used > 0.0 {
+                        ui.p.arc(pie_r.cx(), pie_r.cy(), 13.0, 5.0, 0.0, used, c.accent);
+                    }
+                    let s = ui.spot(pie_r, tr("What takes up space"), 9.0, Act::DiskScan(d.letter));
+                    s.tip = Some(tr("What takes up space").into());
+                    s.glow = Some(17.0);
                 }
-                ui.right(&format!("↓ {}   ↑ {}", speed(&st.cfg.bar, d.read), speed(&st.cfg.bar, d.write)), row.cut_right(row.w), 11.5, 400, c.dim);
-                let b = rect(q.x, q.bottom() - 10.0, q.w, 7.0);
-                level(ui, b, 1.0 - part(d.free, d.total));
-                ui.spot(r, &name, 16.0, Act::Url(format!("{}:\\", d.letter)));
+                a.cut_top(6.0);
+                ui.button(a.cut_top(34.0), None, tr("Free up space"), Kind::Normal, Act::FreeSpace);
             }
-            a.cut_top(6.0);
-            ui.button(a.cut_top(34.0), None, tr("Free up space"), Kind::Normal, Act::FreeSpace);
         }
         Island::Ai => limits(ui, a),
         Island::Github => github(ui, a),
@@ -865,6 +887,68 @@ fn streak(st: &State, today: Date) -> u64 {
     // Today does not break the streak until it is over.
     let start = if n(today) > 0 { 0 } else { 1 };
     (start..400i64).take_while(|i| n(today.add(-i)) > 0).count() as u64
+}
+
+/// What takes up the space of a disk: the pie, the largest folders and files, and where the scan is.
+fn space_panel(ui: &mut Ui, mut a: Rect, space: &SpaceState) {
+    let (c, st) = (ui.c, ui.st);
+    let mut head = a.cut_top(30.0);
+    ui.icon_button(head.cut_left(28.0).center(26.0, 26.0), g::BACK, tr("Back"), Act::SpaceBack);
+    head.cut_left(8.0);
+    if space.scanning {
+        let label = tr("Cancel");
+        let w = ui.p.measure(label, 12.5, 600) + 24.0;
+        ui.button(head.cut_right(w).center(w, 26.0), None, label, Kind::Normal, Act::SpaceCancel);
+        head.cut_right(8.0);
+    }
+    ui.text(&space.title, head, 14.0, 600, c.text);
+    a.cut_top(6.0);
+    if space.scanning {
+        let r = a.cut_top(150.0);
+        ui.card(r);
+        ui.p.ring(r.cx(), r.cy() - 8.0, 26.0, 4.0, 0.35, c.accent, c.track);
+        ui.center(tr("Scanning…"), rect(r.x, r.cy() + 26.0, r.w, 18.0), 12.5, 600, c.text);
+        if space.scanned > 0 {
+            ui.center(&bytes(space.scanned), rect(r.x, r.cy() + 44.0, r.w, 16.0), 11.5, 400, c.dim);
+        }
+        ui.out.body = Some((a, 0.0));
+        return;
+    }
+    let Some(summary) = &space.summary else {
+        ui.empty(a, g::DISK, space.error.as_deref().unwrap_or(tr("Nothing to show")), "");
+        return;
+    };
+    let pie = rect(a.x + (a.w - 130.0) / 2.0, a.y, 130.0, 130.0);
+    let colors = [c.accent, c.good, c.warn, c.bad, c.dim, c.faint, c.accent.alpha(0.45)];
+    ui.p.arc(pie.cx(), pie.cy(), 52.0, 18.0, 0.0, 1.0, c.track);
+    let sum = summary.entries.iter().map(|e| e.size).sum::<u64>().max(1);
+    let mut from = 0.0f32;
+    for (i, e) in summary.entries.iter().enumerate() {
+        let to = (from + e.size as f32 / sum as f32).min(1.0);
+        if to > from {
+            ui.p.arc(pie.cx(), pie.cy(), 52.0, 18.0, from, to, colors[i % colors.len()]);
+        }
+        from = to;
+    }
+    ui.center(&bytes(summary.total), rect(pie.x, pie.cy() - 12.0, pie.w, 24.0), 15.0, 600, c.text);
+    ui.center(tr("Scanned"), rect(pie.x, pie.cy() + 10.0, pie.w, 16.0), 10.5, 400, c.dim);
+    a.cut_top(138.0);
+    if summary.entries.is_empty() {
+        ui.text(tr("Nothing larger than 1 MB"), a.cut_top(34.0), 12.5, 400, c.dim);
+    }
+    for e in &summary.entries {
+        let r = a.cut_top(38.0).inset(0.0, 2.0);
+        let act = if e.dir { Act::SpaceOpen(e.path.clone(), e.name.clone()) } else { Act::Reveal(e.path.clone()) };
+        ui.p.icon(if e.dir { g::FOLDER } else { g::FILE }, rect(r.x + 8.0, r.cy() - 10.0, 20.0, 20.0), 15.0, if e.dir { c.text } else { c.dim });
+        let mut q = rect(r.x + 36.0, r.y, r.w - 42.0, r.h);
+        let w = ui.p.measure(&bytes(e.size), 12.0, 600) + 4.0;
+        ui.right(&bytes(e.size), q.cut_right(w), 12.0, 600, c.text);
+        let s = ui.spot(r, &e.name, 11.0, act);
+        s.tip = Some(e.path.clone());
+        ui.text(&e.name, q, 12.5, 400, c.text);
+    }
+    ui.out.body = Some((a, 0.0));
+    let _ = st;
 }
 
 /// How much room the website rows of the screen time panel take on the selected day.

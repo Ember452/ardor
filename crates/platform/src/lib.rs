@@ -39,6 +39,7 @@ pub mod power;
 pub mod privacy;
 pub mod route;
 mod shared;
+pub mod space;
 pub mod speed;
 pub mod sqlite;
 pub mod stats;

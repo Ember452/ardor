@@ -130,6 +130,18 @@ impl App {
             self.at_desks(|| desks::go(to - now));
         }
     }
+    /// Start walking a folder for the disk space panel on a worker, replacing any scan before it.
+    fn start_space(&mut self, drive: char, root: String, title: String, back: Vec<(String, String, ardor_platform::space::Summary)>) {
+        if let Some(old) = &self.st.space {
+            old.cancel.store(true, std::sync::atomic::Ordering::Relaxed);
+        }
+        self.space_token += 1;
+        let token = self.space_token;
+        let cancel = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        self.st.space = Some(SpaceState { token, drive, root: root.clone(), title, scanning: true, cancel: cancel.clone(), summary: None, scanned: 0, error: None, back });
+        jobs::space(&self.link, root, token, cancel);
+        self.dirty |= topic::DISKS;
+    }
     pub fn act(&mut self, a: Act, at: At) {
         // A menu is gone once something was chosen from it.
         let chosen = at.slot == Slot::Menu;
@@ -675,6 +687,48 @@ impl App {
             }
             // Shown as it is until it has changed: Windows asks first, and the answer may be no.
             Act::Ethernet(on) => self.switch(net::Cmd::Ethernet(on)),
+            Act::DiskScan(letter) => {
+                let root = format!("{letter}:\\");
+                let title = format!("{letter}:\\");
+                self.start_space(letter, root, title, vec![]);
+            }
+            Act::SpaceOpen(path, name) => {
+                let drive = self.st.space.as_ref().map_or('C', |s| s.drive);
+                let mut back = self.st.space.as_ref().map_or_else(Vec::new, |s| {
+                    let mut b = s.back.clone();
+                    if let Some(summary) = &s.summary {
+                        b.push((s.root.clone(), s.title.clone(), summary.clone()));
+                    }
+                    b.truncate(16);
+                    b
+                });
+                if self.st.space.as_ref().is_some_and(|s| s.scanning) {
+                    back.truncate(16);
+                }
+                self.start_space(drive, path, name, back);
+            }
+            Act::SpaceBack => {
+                if let Some(s) = self.st.space.as_mut() {
+                    s.cancel.store(true, std::sync::atomic::Ordering::Relaxed);
+                    self.space_token += 1;
+                    if let Some((root, title, summary)) = s.back.pop() {
+                        s.root = root;
+                        s.title = title;
+                        s.summary = Some(summary);
+                        s.scanning = false;
+                        s.error = None;
+                        s.token = self.space_token;
+                    } else {
+                        self.st.space = None;
+                    }
+                    self.dirty |= topic::DISKS;
+                }
+            }
+            Act::SpaceCancel => {
+                if let Some(s) = self.st.space.as_mut().filter(|s| s.scanning) {
+                    s.cancel.store(true, std::sync::atomic::Ordering::Relaxed);
+                }
+            }
             Act::ForgetSites => {
                 self.st.screen.clear_sites();
                 self.unsaved.screen = true;

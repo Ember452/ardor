@@ -463,6 +463,11 @@ pub enum Act {
     SpeedCancel,
     /// Forget the stored website names and times.
     ForgetSites,
+    /// Scan what takes up the space of this drive, open a folder in the result, or go back to the disks.
+    DiskScan(char),
+    SpaceOpen(String, String),
+    SpaceBack,
+    SpaceCancel,
     Night(bool),
     /// Magnifier and the like: switch it on or off.
     Aid(Aid, bool),
@@ -830,6 +835,21 @@ pub struct QuickDrag {
 }
 
 /// A tray icon on the pointer. The settings change when it is let go.
+/// What takes up the space of a disk, while a folder is scanned on a worker or its result is shown.
+pub struct SpaceState {
+    pub token: u64,
+    pub drive: char,
+    pub root: String,
+    pub title: String,
+    pub scanning: bool,
+    pub cancel: Arc<std::sync::atomic::AtomicBool>,
+    pub summary: Option<os::space::Summary>,
+    pub scanned: u64,
+    pub error: Option<String>,
+    /// The folders above this one, with their results, at most a few so memory stays bounded.
+    pub back: Vec<(String, String, os::space::Summary)>,
+}
+
 /// A speed test running on a worker of its own, and how far it has got.
 pub struct SpeedRun {
     pub cancel: Arc<std::sync::atomic::AtomicBool>,
@@ -981,6 +1001,8 @@ pub struct State {
     pub speed_run: Option<SpeedRun>,
     pub speed_error: Option<String>,
     pub speed_done: Option<Instant>,
+    /// The disk space scan shown in the disks panel, if any. Dropped when that panel closes.
+    pub space: Option<SpaceState>,
 
     pub notes: Vec<os::notify::Note>,
     own_notes: Vec<os::notify::Note>,
@@ -1255,6 +1277,7 @@ impl State {
             speed_run: None,
             speed_error: None,
             speed_done: None,
+            space: None,
             notes: vec![],
             own_notes: vec![],
             next_own_note: 1,

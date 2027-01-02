@@ -40,6 +40,7 @@ pub mod removal;
 pub mod route;
 pub mod search;
 pub mod secrets;
+pub mod space;
 pub mod start;
 pub mod stash;
 pub mod stats;

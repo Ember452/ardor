@@ -416,6 +416,8 @@ pub struct App {
     pub before: isize,
     /// The window whose corners were rounded with the DWM preference, so that it can be put back.
     rounded: Option<isize>,
+    /// Counts disk space scans, so that a late answer to an older one is ignored.
+    pub space_token: u64,
     /// When a panel took the keyboard from a game, until it is lost again.
     took_from_game: Option<Instant>,
     active: bool,
@@ -677,6 +679,7 @@ impl App {
             start_hover: None,
             before: 0,
             rounded: None,
+            space_token: 0,
             took_from_game: None,
             passing: None,
             pending_opens: vec![],
@@ -2452,6 +2455,28 @@ impl App {
                     self.dirty |= topic::TRAFFIC;
                 }
             }
+            Msg::SpaceProgress(token, bytes) => {
+                if let Some(s) = self.st.space.as_mut().filter(|s| s.token == token) {
+                    s.scanned = bytes;
+                    self.dirty |= topic::DISKS;
+                }
+            }
+            Msg::Space(token, summary) => {
+                if let Some(s) = self.st.space.as_mut().filter(|s| s.token == token) {
+                    s.scanning = false;
+                    match summary {
+                        Some(summary) => {
+                            s.summary = Some(summary);
+                            s.error = None;
+                        }
+                        None => {
+                            s.summary = None;
+                            s.error = Some(tr("Cancelled").to_string());
+                        }
+                    }
+                    self.dirty |= topic::DISKS;
+                }
+            }
             Msg::BatteryInfo(info) => {
                 self.st.battery_info_loading = false;
                 self.st.battery_info = info;
@@ -3440,6 +3465,13 @@ impl App {
         let _ = self.to.power.send(power::Pick::Refresh);
         let _ = self.to.light.send(power::Cmd::Refresh);
     }
+    /// Stop a disk space scan and drop its result, for when the disks panel closes.
+    pub fn end_space(&mut self) {
+        if let Some(s) = self.st.space.take() {
+            s.cancel.store(true, std::sync::atomic::Ordering::Relaxed);
+            self.dirty |= topic::DISKS;
+        }
+    }
     /// Ask for the battery report when it is missing or old, never more than once at a time and only on a worker.
     fn battery_details(&mut self) {
         if self.st.battery.is_none() || self.st.battery_info_loading {
@@ -3563,6 +3595,9 @@ impl App {
             self.st.settings_page = *p;
         }
         let fresh = self.panel() != Some(&what);
+        if self.panel() == Some(&What::Widget(Island::Disk)) && what != What::Widget(Island::Disk) {
+            self.end_space();
+        }
         if matches!(what, What::Windows(_)) {
             self.st.snaps = wins::snaps(&self.st.wins, &self.st.snaps);
         }
@@ -3805,6 +3840,7 @@ impl App {
         match p.what {
             What::Switcher => self.clear_switch(),
             What::Start => self.theirs.closed(),
+            What::Widget(Island::Disk) => self.end_space(),
             _ => {}
         }
         self.commit_field();

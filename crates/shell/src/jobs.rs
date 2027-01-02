@@ -164,6 +164,10 @@ pub enum Msg {
     Site(String, Option<String>),
     /// The battery report, read when its details are opened.
     BatteryInfo(Option<os::power::BatteryInfo>),
+    /// A disk space scan finished: its token, the summary or `None` when it was cancelled.
+    Space(u64, Option<os::space::Summary>),
+    /// A disk space scan has looked at this many bytes so far.
+    SpaceProgress(u64, u64),
 }
 
 /// A way back to the interface's thread, which it wakes up.
@@ -467,6 +471,20 @@ pub fn describe(link: &Link, exe: String) {
 pub fn start_pins(link: &Link) {
     let link = link.clone();
     thread("start-pins", move || link.send(Msg::StartPins(os::apps::start_pins())));
+}
+/// Walk a folder on a short-lived worker for the disk space panel. Cancelling stops it at the next entry.
+pub fn space(link: &Link, root: String, token: u64, cancel: Arc<std::sync::atomic::AtomicBool>) {
+    let link = link.clone();
+    thread("disk-space", move || {
+        let mut last = Instant::now() - Duration::from_secs(1);
+        let summary = os::space::scan(Path::new(&root), &cancel, &mut |bytes| {
+            if last.elapsed() >= Duration::from_millis(100) {
+                last = Instant::now();
+                link.send(Msg::SpaceProgress(token, bytes));
+            }
+        });
+        link.send(Msg::Space(token, summary));
+    });
 }
 /// Read the battery report on a short-lived worker, only when somebody opens the battery details.
 pub fn battery_info(link: &Link) {
