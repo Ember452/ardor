@@ -3,6 +3,21 @@
 What is under a version here becomes the text of its release, and what the program shows before it updates. So it is written for
 those who use Ardor: what they will notice, in plain words.
 
+## 0.0.9
+
+### New
+
+- Settings search results now jump to and mark the exact setting, and settings pages have clearer names, groups and labels. Tray and update panels offer a way back to where you came from.
+- The games list can be edited in settings. Loading or restoring a backup asks for confirmation, pickers accept custom values, and the connection speed test is available from settings as well.
+- Resetting settings for one screen now affects only that screen.
+- Traditional Chinese translations are complete, and many Simplified Chinese labels are clearer.
+
+### Fixed
+
+- Fixed inverted visibility conditions, the focus island list, the live switcher flag and tray cleanup.
+- Scroll position is kept when a folded section opens or closes.
+- Tray icon clicks reach their programs more reliably, including icons seeded from Explorer and multi-process apps; blank placeholders no longer stop Ardor from asking again for missing icons.
+
 ## 0.0.8
 
 ### New
