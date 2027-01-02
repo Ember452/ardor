@@ -1075,3 +1075,5 @@ Repeat off = 关闭循环
 Repeat all = 列表循环
 Repeat one = 单曲循环
 Shuffle = 随机播放
+Windows networks = Windows 网络
+Saved networks = 已保存的网络
