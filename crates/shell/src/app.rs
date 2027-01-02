@@ -2107,6 +2107,10 @@ impl App {
                     self.dirty |= topic::ICONS;
                 }
                 st.apps = v;
+                if first {
+                    // Have the pictures Start is going to show ready before it opens.
+                    st.wanted.borrow_mut().extend(crate::icons::warm(st));
+                }
                 self.mend_pins();
                 self.windows();
                 self.refresh_search();
