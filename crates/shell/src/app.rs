@@ -485,8 +485,11 @@ fn progress_moves(playing: bool, position: f64, duration: f64) -> bool {
     playing && duration > 0.0 && position < duration
 }
 /// What a song is remembered by. Some players tell its length only later, and then it is another question.
+/// Chinese lyrics depend on the script of the interface, so that is part of it too.
 fn song_key(t: &media::Track) -> String {
-    format!("{}\n{}\n{}", t.title, lyrics::lookup_artist(&t.app, &t.artist), t.duration > 0.0)
+    let language = ardor_core::i18n::language_code();
+    let script = if matches!(language, "zh-cn" | "zh-tw") { language } else { "" };
+    format!("{script}\n{}\n{}\n{}", t.title, lyrics::lookup_artist(&t.app, &t.artist), t.duration > 0.0)
 }
 
 /// The names of the apps that share a program with others, for `tasks::match_window`.
@@ -2365,7 +2368,11 @@ impl App {
     /// Everything about how it looks: language, colours, motion.
     pub fn look(&mut self) {
         let sys = self.st.look;
-        ardor_core::i18n::set_language(ardor_core::i18n::resolve(&self.st.cfg.general.language, sys.language));
+        let language = ardor_core::i18n::resolve(&self.st.cfg.general.language, sys.language);
+        if language != ardor_core::i18n::language_code() {
+            ardor_core::i18n::set_language(language);
+            self.lyrics();
+        }
         ardor_core::i18n::set_typed(&util::typed_languages());
         self.region();
         self.st.rtl = ardor_core::i18n::rtl();
@@ -2560,17 +2567,19 @@ impl App {
             self.dirty |= topic::MEDIA;
         }
     }
-    /// Once for each song.
+    /// Once for each song, and once for each script of a Chinese interface.
     fn ask_lyrics(&mut self) {
         let key = std::mem::take(&mut self.wish);
         let Some(t) = self.st.music().filter(|t| song_key(t) == key) else { return };
-        let urls = lyrics::addresses(&t.title, lyrics::lookup_artist(&t.app, &t.artist), t.duration);
+        let artist = lyrics::lookup_artist(&t.app, &t.artist);
+        let query = !lyrics::addresses(&t.title, artist, t.duration).is_empty();
+        let (title, artist, duration) = (t.title.clone(), artist.to_owned(), t.duration);
         if self.songs.len() > 200 {
             self.songs.clear();
         }
-        self.songs.insert(key.clone(), if urls.is_empty() { Some(vec![]) } else { None });
-        if !urls.is_empty() {
-            jobs::songs(&self.link, key, urls, t.duration, lyrics::ui_is_latin(ardor_core::i18n::language_code()));
+        self.songs.insert(key.clone(), if query { None } else { Some(vec![]) });
+        if query {
+            jobs::songs(&self.link, key, title, artist, duration);
         }
         self.lyrics();
     }

@@ -216,6 +216,33 @@ fn region(what: u32) -> String {
     unsafe { GetLocaleInfoEx(PCWSTR::null(), what, Some(&mut b)) };
     text(&b)
 }
+/// Chinese text in the script of `language` (`zh-cn` or `zh-tw`), mapped by Windows. Text it cannot map stays as it is.
+pub fn chinese(s: &str, language: &str) -> String {
+    let flags = match language {
+        "zh-cn" => LCMAP_SIMPLIFIED_CHINESE,
+        "zh-tw" => LCMAP_TRADITIONAL_CHINESE,
+        _ => return s.to_owned(),
+    };
+    // Far longer than any line of a song. Mapping that much is not worth its memory.
+    if s.len() > 1 << 20 || !s.chars().any(|c| matches!(c, '\u{3400}'..='\u{4dbf}' | '\u{4e00}'..='\u{9fff}')) {
+        return s.to_owned();
+    }
+    let src: Vec<u16> = s.encode_utf16().collect();
+    // A mapped character can take more room than its source.
+    let mut dst = vec![0u16; src.len().saturating_mul(2).max(4)];
+    let n = unsafe { LCMapStringEx(w!("zh-CN"), flags, &src, Some(&mut dst), None, None, LPARAM(0)) };
+    if n <= 0 || n as usize > dst.len() {
+        return s.to_owned();
+    }
+    let mapped = String::from_utf16_lossy(&dst[..n as usize]);
+    // Windows maps 墙 to 墻, while Taiwanese releases commonly use 牆.
+    if language == "zh-tw" {
+        mapped.replace('墻', "牆")
+    } else {
+        mapped
+    }
+}
+
 /// The first of the ten digits Windows writes the numbers of a language with, if that is the one of the region. Arabic has
 /// others in Egypt than in Morocco.
 pub fn zero_digit(language: &str) -> Option<char> {
@@ -1077,6 +1104,15 @@ pub fn give_back() {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn maps_both_chinese_scripts() {
+        let simplified = "墙外的风景 — 苏打绿 🎵";
+        let traditional = "牆外的風景 — 蘇打綠 🎵";
+        assert_eq!(super::chinese(simplified, "zh-tw"), traditional);
+        assert_eq!(super::chinese(traditional, "zh-cn"), simplified);
+        assert_eq!(super::chinese(traditional, "en"), traditional);
+        assert_eq!(super::chinese("かな", "zh-cn"), "かな");
+    }
     #[test]
     fn a_slow_answer_keeps_nobody_waiting() {
         use std::time::Duration;
