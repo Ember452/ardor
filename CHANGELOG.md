@@ -3,6 +3,38 @@
 What is under a version here becomes the text of its release, and what the program shows before it updates. So it is written for
 those who use Ardor: what they will notice, in plain words.
 
+## 0.0.8
+
+### New
+
+- Window previews follow the shape of their windows and show the app's icon beside the title. Covered Chromium and Electron windows keep painting while a preview is open, so videos and pages no longer freeze or go blank.
+- The glass can be clearer: tint now goes down to 10%. The pill island can be turned off, the bar can hide itself from its own menu, and *Quit* can be kept out of the bar menu.
+- Shape the bar as you like: choose a separate gap between app icons, give each item a compact, normal or wide size, or let the apps fill the whole bar: *Settings → Bar*.
+- Choose one of four battery icon styles, and pick how the backing strip is drawn: glass, blur, acrylic or opaque.
+- Win+1–9 can be switched off, the Start button follows the Windows key setting, and a window dropped at a screen edge snaps to that half.
+- Start can show a row of recently used apps when enabled. Search can find open windows by their app's name, open exact file or folder paths, and Up reaches the power button when nothing is typed.
+- Search's calculator understands `x` between numbers as multiplication; calendar events add GoTo, Zoom for Government and FaceTime meeting links, read the CONFERENCE field and mixed-case durations; lyrics lookup strips karaoke word timings and asks for the exact recording by duration.
+- Paste the first nine clips with Ctrl+1–9. The sound page folds its list of outputs to the one in use, and wind speed is shown in mph with Fahrenheit.
+- The player panel has a button back to Home, timers show the time they finish, the graphics curve is kept while its island is hidden, and a preferred player can be pinned when several play.
+- Drag a tray icon to the drop zone to hide it, and open *What uses memory* from the tray panel. The VPN panel lists connected third-party VPN tunnels.
+- An on-demand connection speed test measures download, upload and ping through Cloudflare, only when asked and up to 30 MB.
+- Battery details show health, design and full-charge capacity, cycle count, manufacturer, model and chemistry on demand, with a notice when a slow charger is connected.
+- The disk panel can scan what takes up space and chart the largest folders and files when the pie is clicked.
+- Screen time can count time by website for Chrome, Brave and Vivaldi from their local history, off by default; stored website history can be cleared.
+- Maximised and snapped windows can be given rounded corners with the system's DWM corner preference. Third-party VPN adapters are shown in the VPN panel.
+- Portable copies can choose where to install, follow a moved or renamed program when updating, and use dedicated download timeouts.
+- System libraries are loaded only from the Windows folder. A maximised window stuck on top gives way to the chosen window, a waiting UAC window is recognised, and Win pressed over an elevated window no longer flashes the Windows Start menu.
+
+### Fixed
+
+- App icons on the bar and in Start no longer fall back to their first letter after preloading.
+- The hidden edge line is subtler, warning colours show on alerts, and its glow follows theme changes.
+- The bar no longer moves while files are dropped on it, clicks near buttons register reliably, and hit-test gaps around bar buttons are closed.
+- Microphone indicators clear when their app exits, calendar TZIDs without a VTIMEZONE are understood, and the update window no longer survives a failed download.
+- Tray, window-preview and hotkey cleanup paths are safer on exit, and the hidden graphics island keeps its curve without extra sampling.
+- Volume steps follow rounded values, status symbols can be clicked in text fields and sound controls, pasting works in Explorer folder windows, and the sound layout no longer shifts when its output list folds.
+- The speed test now sends the upload content length, its HTTP connection is kept alive, and original window corners are restored when rounding is turned off.
+
 ## 0.0.7
 
 ### New
