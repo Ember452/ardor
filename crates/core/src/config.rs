@@ -645,6 +645,8 @@ pub struct Bar {
     pub hop: bool,
     /// Icons that are full squares, such as those of many games, get round corners.
     pub round_icons: bool,
+    /// Round the corners of maximised and snapped windows with the DWM corner preference, where Windows supports it.
+    pub round_windows: bool,
     /// Behind the apps.
     pub recycle_bin: bool,
     /// Show only the apps that have a window on the bar. Minimized windows count.
@@ -1591,6 +1593,7 @@ impl Default for Bar {
             neighbours: true,
             hop: true,
             round_icons: false,
+            round_windows: false,
             recycle_bin: false,
             running_only: false,
             middle_click_closes: false,

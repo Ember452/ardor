@@ -414,6 +414,8 @@ pub struct App {
     pub start_hover: Option<(isize, isize, Rect)>,
     /// Whose keyboard it was before a panel took it.
     pub before: isize,
+    /// The window whose corners were rounded with the DWM preference, so that it can be put back.
+    rounded: Option<isize>,
     /// When a panel took the keyboard from a game, until it is lost again.
     took_from_game: Option<Instant>,
     active: bool,
@@ -673,6 +675,7 @@ impl App {
             soft: false,
             start_hover: None,
             before: 0,
+            rounded: None,
             took_from_game: None,
             passing: None,
             pending_opens: vec![],
@@ -884,6 +887,7 @@ impl App {
                 next = Some(next.map_or(t, |n| n.min(t)));
             }
         }
+        self.round_windows();
         // Scrolling paints on its own, without a refresh.
         self.fetch();
         self.timers.iter().map(|t| t.1).chain(next).chain(ardor_compose::rest(now)).min()
@@ -3809,6 +3813,26 @@ impl App {
     }
     /// On the screen of a game nothing of ours takes clicks, unless it was called there. The bar on another screen
     /// still does: a click that went through it would hit whatever is behind, and take the game's screen for nothing.
+    /// Round the corners of the maximised or snapped window in front, and put the previous one back. Only the window
+    /// in front is touched, and only while the setting is on.
+    fn round_windows(&mut self) {
+        let target = if self.st.cfg.bar.round_windows && !self.game {
+            let front = wins::foreground();
+            wins::wants_round(front).then_some(front)
+        } else {
+            None
+        };
+        if self.rounded == target {
+            return;
+        }
+        if let Some(old) = self.rounded.take() {
+            wins::round_corner(old, false);
+        }
+        if let Some(h) = target {
+            wins::round_corner(h, true);
+            self.rounded = Some(h);
+        }
+    }
     fn leave_to_game(&self) {
         for s in &self.screens {
             let called = !self.soft && self.shown.panel.as_ref().is_some_and(|p| p.monitor == s.m.id) || self.waiting(Tick::Switcher) && self.switch_on == s.m.id;
@@ -4564,6 +4588,9 @@ impl App {
         if !now.alerts.shots || !now.feeds.clipboard {
             self.drop_shot();
         }
+        if was.bar.round_windows != now.bar.round_windows {
+            self.round_windows();
+        }
         if was.pill.quiet != now.pill.quiet {
             media::quiet(&now.pill.quiet);
             let _ = self.to.media.send(media::Cmd::Sessions);
@@ -4799,6 +4826,9 @@ impl App {
         tray::stop();
         ardor_platform::indicator::stop();
         self.tray_hover.end();
+        if let Some(h) = self.rounded.take() {
+            wins::round_corner(h, false);
+        }
         self.screens.clear();
         if !self.run.trial {
             taskbar::give_back(Duration::from_secs(2));

@@ -1122,3 +1122,6 @@ Testing connection… = 正在测试连接…
 Speed test failed = 测速失败
 Measured with Cloudflare, up to 30 MB = 通过 Cloudflare 测量，最多使用 30 MB 流量
 Ping = 延迟
+All windows = 所有窗口
+Round off maximised windows = 为最大化窗口显示圆角
+Rounds maximised and snapped windows with a DWM corner preference, where Windows supports it = 在 Windows 支持时通过 DWM 圆角偏好为最大化和贴边的窗口显示圆角

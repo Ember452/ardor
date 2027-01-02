@@ -146,7 +146,7 @@ fn alt_tab_style(ex: WINDOW_EX_STYLE) -> bool {
 /// usual case (#1454): no taskbar button, but the switcher can still reach it.
 fn alt_tab_only(h: HWND) -> bool {
     unsafe {
-        if !IsWindowVisible(h).as_bool() || cloaked(h) || pid(h) == GetCurrentProcessId() {
+        if !IsWindowVisible(h).as_bool() || cloaked(h) || pid(h) == unsafe { GetCurrentProcessId() } {
             return false;
         }
         let ex = WINDOW_EX_STYLE(GetWindowLongW(h, GWL_EXSTYLE) as u32);
@@ -1103,6 +1103,51 @@ fn covers(r: RECT, q: RECT) -> bool {
 }
 /// Does a window take all the room there is for windows on a monitor? Most are maximised then, but some that draw their own
 /// title bar only make themselves that large.
+/// Whether a window covers the work area, or is snapped to half or a corner of it.
+fn snapped_or_max(rect: (i32, i32, i32, i32), work: (i32, i32, i32, i32)) -> bool {
+    let (w, h) = ((rect.2 - rect.0).max(0), (rect.3 - rect.1).max(0));
+    let (ww, wh) = ((work.2 - work.0).max(1), (work.3 - work.1).max(1));
+    if w >= ww - 4 && h >= wh - 4 {
+        return true;
+    }
+    // Snapped windows touch two sides of the work area and fill at least half of it in one direction.
+    let near = |a: i32, b: i32| (a - b).abs() <= 8;
+    let (left, right, top, bottom) = (near(rect.0, work.0), near(rect.2, work.2), near(rect.1, work.1), near(rect.3, work.3));
+    (left || right) && (top || bottom) && w >= ww / 2 - 8 && h >= wh / 2 - 8
+}
+/// Whether a window is maximised or snapped and should get rounded corners.
+fn wants_round_window(h: HWND) -> bool {
+    if pid(h) == unsafe { GetCurrentProcessId() } || !unsafe { IsWindowVisible(h) }.as_bool() || unsafe { IsIconic(h) }.as_bool() || cloaked(h) {
+        return false;
+    }
+    if unsafe { IsZoomed(h) }.as_bool() {
+        return true;
+    }
+    let mut r = RECT::default();
+    if unsafe { GetWindowRect(h, &mut r) }.is_err() {
+        return false;
+    }
+    let m = unsafe { MonitorFromWindow(h, MONITOR_DEFAULTTONEAREST) };
+    let mut info = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
+    if !unsafe { GetMonitorInfoW(m, &mut info) }.as_bool() {
+        return false;
+    }
+    let (wr, work) = ((r.left, r.top, r.right, r.bottom), (info.rcWork.left, info.rcWork.top, info.rcWork.right, info.rcWork.bottom));
+    snapped_or_max(wr, work)
+}
+/// Set or clear the DWM corner preference of a window. Only ever called for the window we rounded, and undone when it
+/// is no longer the one in front, when the setting is switched off or when Ardor ends.
+pub fn round_corner(h: isize, on: bool) {
+    if h == 0 || !exists(h) {
+        return;
+    }
+    let pref = if on { DWMWCP_ROUND } else { DWMWCP_DEFAULT };
+    let _ = unsafe { DwmSetWindowAttribute(hwnd(h), DWMWA_WINDOW_CORNER_PREFERENCE, &pref as *const _ as _, size_of_val(&pref) as u32) };
+}
+/// Whether that window is maximised or snapped and may be rounded.
+pub fn wants_round(h: isize) -> bool {
+    h != 0 && wants_round_window(hwnd(h))
+}
 pub fn fills(h: isize, monitor: isize) -> bool {
     unsafe {
         let w = hwnd(h);
@@ -1810,5 +1855,20 @@ mod tests {
         assert!(!move_to_monitor(h, 0));
         assert!(!move_to_monitor(h, mon));
         let _ = unsafe { DestroyWindow(w) };
+    }
+}
+
+#[cfg(test)]
+mod round_tests {
+    use super::snapped_or_max;
+    #[test]
+    fn only_maximised_and_snapped_windows_are_rounded() {
+        let work = (0, 0, 1920, 1040);
+        assert!(snapped_or_max((0, 0, 1920, 1040), work), "maximised");
+        assert!(snapped_or_max((0, 0, 960, 1040), work), "left half");
+        assert!(snapped_or_max((960, 0, 1920, 1040), work), "right half");
+        assert!(snapped_or_max((0, 0, 960, 520), work), "corner");
+        assert!(!snapped_or_max((200, 150, 1000, 700), work), "floating");
+        assert!(!snapped_or_max((100, 0, 1100, 1040), work), "not touching an edge");
     }
 }
