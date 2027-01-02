@@ -162,7 +162,7 @@ impl App {
                 let from = matches!(w, What::Windows(_)).then_some(at.from);
                 self.open(w, Some(at.monitor), from)
             }
-            Act::Toggle(What::Start) if self.st.cfg.search.windows_start => {
+            Act::Toggle(What::Start) if uses_windows_start(self.st.cfg.search.windows_start, self.st.cfg.general.win_key) => {
                 self.close(false);
                 taskbar::open_start();
             }
@@ -1452,6 +1452,11 @@ fn click_window(w: &[isize], active: isize, active_minimized: bool, window_monit
     }
 }
 
+/// Whether clicking the Start button on the bar should open the Windows Start menu.
+fn uses_windows_start(windows_start: bool, win_key: bool) -> bool {
+    windows_start || !win_key
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1482,5 +1487,12 @@ mod tests {
         assert_eq!(tray_anchor(Edge::Left, screen, strip, (20.0, 600.0), true), (42.0, 600.0));
         assert_eq!(tray_anchor(Edge::Right, screen, strip, (1900.0, 600.0), true), (1878.0, 600.0));
         assert_eq!(tray_anchor(Edge::Top, screen, strip, (1600.0, 200.0), false), (1600.0, 200.0));
+    }
+    #[test]
+    fn start_button_follows_windows_key_setting() {
+        assert!(!uses_windows_start(false, true));
+        assert!(uses_windows_start(true, true));
+        assert!(uses_windows_start(false, false));
+        assert!(uses_windows_start(true, false));
     }
 }
