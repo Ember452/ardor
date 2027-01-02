@@ -1339,6 +1339,9 @@ impl Overlay {
         // Open panels are not the bar, even where they lie on it.
         let panels = [&self.menu, &self.sheet, &self.pop].into_iter().flatten().chain(self.bar.iter().map(|b| &b.1).filter(|s| !matches!(s.what, What::Island(_))));
         if let Some(s) = panels.into_iter().find(|s| s.rect.contains(x, y)) {
+            if s.what == What::Widget(Island::Tray) && views::quick::tray_drop_zone(s.rect).contains(x, y) {
+                return TrayDrop::Hide;
+            }
             let is_pinned = |k: &str| st.cfg.bar.tray_pins.iter().any(|p| p == k);
             let over = s.page.out.spots.iter().find(|p| p.drag.is_some() && p.r.inset(-2.0, -2.0).offset(s.rect.x, s.rect.y).contains(x, y));
             if let Some(other) = over.and_then(|p| p.drag.as_ref()) {

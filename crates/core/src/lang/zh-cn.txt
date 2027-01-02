@@ -1114,3 +1114,5 @@ Backing style = 背板样式
 Blur = 模糊
 Acrylic = 亚克力
 Opaque = 不透明
+Drop here to hide = 拖到此处隐藏
+What uses memory = 什么占用内存

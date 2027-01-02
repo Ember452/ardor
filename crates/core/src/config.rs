@@ -986,6 +986,14 @@ impl Bar {
     }
     /// What letting go of a dragged tray icon does to the pins. The order in the panels is up to `tray_order`.
     pub fn drop_tray(&mut self, key: &str, to: &TrayDrop) {
+        if let TrayDrop::Hide = to {
+            self.tray_pins.retain(|k| k != key);
+            self.tray_words.retain(|k| k != key);
+            if !self.tray_hidden.iter().any(|k| k == key) {
+                self.tray_hidden.push(key.to_owned());
+            }
+            return;
+        }
         if let TrayDrop::Swap(other) = to {
             let (mine, theirs) = (self.tray_pins.iter().position(|k| k == key), self.tray_pins.iter().position(|k| k == other));
             match (mine, theirs) {
@@ -1087,6 +1095,8 @@ pub enum TrayDrop {
     Pin(Option<String>),
     /// Off the bar.
     Out,
+    /// Into the hidden ones, without a pin or words.
+    Hide,
     /// In a panel, to the place of that one.
     Among(String),
     /// Exchange a visible icon on the bar with one that is only in a panel.
@@ -2355,6 +2365,9 @@ mod tests {
         assert_eq!(b.tray_pins, ["a", "b", "c"]);
         b.drop_tray("a", &TrayDrop::Out);
         assert_eq!(b.tray_pins, ["b", "c"]);
+        b.drop_tray("b", &TrayDrop::Hide);
+        b.drop_tray("b", &TrayDrop::Hide);
+        assert_eq!((&b.tray_pins[..], &b.tray_hidden[..]), (&["c".to_string()][..], &["b".to_string()][..]), "hidden once, without a pin");
     }
     #[test]
     fn a_tray_icon_can_swap_from_the_bar_with_one_in_a_panel() {

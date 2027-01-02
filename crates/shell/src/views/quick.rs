@@ -117,13 +117,30 @@ fn icons_behind_the_arrow_take_no_more_room_than_they_need() {
     assert_eq!([0, 1, 5, 6, 7, 11, 16, 20, 40].map(shape), [(1, 0), (1, 1), (5, 1), (3, 2), (4, 2), (6, 2), (6, 3), (5, 4), (6, 7)]);
     assert!((6..25).all(|n| n % across(n) != 1), "none is alone in the last row");
 }
+const TRAY_FOOT: f32 = 44.0;
+/// Where an icon dropped on the tray panel goes into the hidden ones.
+pub fn tray_drop_zone(r: Rect) -> Rect {
+    rect(r.x + 7.0, r.bottom() - 7.0 - TRAY_FOOT + 4.0, r.w - 14.0, TRAY_FOOT - 4.0)
+}
 pub fn tray_size(st: &State, ctx: Ctx) -> (f32, f32) {
     let n = super::bar::other_tray(st, ctx).len().max(1);
-    (across(n) as f32 * 42.0 + 14.0, n.div_ceil(across(n)) as f32 * 42.0 + 14.0)
+    (across(n) as f32 * 42.0 + 14.0, n.div_ceil(across(n)) as f32 * 42.0 + 14.0 + TRAY_FOOT)
 }
 pub fn tray_panel(ui: &mut Ui) {
     let icons = super::bar::other_tray(ui.st, ui.ctx);
     let mut a = ui.p.area().inset(7.0, 7.0);
+    let foot = a.cut_bottom(TRAY_FOOT).inset(2.0, 4.0);
+    if ui.st.tray_drag.is_some() {
+        let over = matches!(ui.st.tray_drag.as_ref().map(|d| &d.to), Some(ardor_core::config::TrayDrop::Hide));
+        if over {
+            ui.chosen(foot, 13.0, 0.24);
+        } else {
+            ui.plate(foot, 13.0, ui.c.card);
+        }
+        ui.center(tr("Drop here to hide"), foot, 12.5, 600, if over { ui.c.accent } else { ui.c.dim });
+    } else {
+        ui.button(foot, Some(g::MEMORY), tr("What uses memory"), Kind::Normal, Act::Open(What::Widget(ardor_core::config::Island::Memory)));
+    }
     tray_rows(ui, &mut a, &icons, across(icons.len()), false);
 }
 fn brightness(st: &State, ctx: Ctx) -> Option<&ardor_platform::power::Screen> {
