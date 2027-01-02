@@ -1244,6 +1244,8 @@ pub struct SearchCfg {
     pub everything: bool,
     /// The Windows key and the button open the Start menu of Windows.
     pub windows_start: bool,
+    /// Typing while the pointer rests on the Start button opens it and searches.
+    pub start_on_hover: bool,
     pub start_at: StartAt,
     pub start_size: StartSize,
     pub pinned: bool,
@@ -1551,6 +1553,7 @@ impl Default for SearchCfg {
             files: true,
             everything: false,
             windows_start: false,
+            start_on_hover: false,
             start_at: StartAt::Pill,
             start_size: StartSize::Normal,
             pinned: true,

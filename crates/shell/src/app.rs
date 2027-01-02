@@ -371,6 +371,8 @@ pub struct App {
     pub key_used: bool,
     /// The panel was opened by pointing, so it leaves with the pointer and never takes the keyboard.
     pub soft: bool,
+    /// The bar has the keyboard because the pointer rests on Start: the window that had it, and the button's place.
+    pub start_hover: Option<(isize, isize, Rect)>,
     /// Whose keyboard it was before a panel took it.
     pub before: isize,
     /// When a panel took the keyboard from a game, until it is lost again.
@@ -628,6 +630,7 @@ impl App {
             focus: None,
             focus_name: String::new(),
             soft: false,
+            start_hover: None,
             before: 0,
             took_from_game: None,
             passing: None,
@@ -1405,6 +1408,9 @@ impl App {
                     return;
                 }
                 self.active = on;
+                if !on && self.start_hover.is_some_and(|(input, _, _)| input == h && wins::foreground() != h) {
+                    self.start_hover = None;
+                }
                 if self.tray_menu.is_some() {
                     self.tray_foreground(false);
                     return;
@@ -2509,6 +2515,7 @@ impl App {
         self.after(Tick::Display, 2000);
     }
     pub fn start_over(&mut self) {
+        self.leave_start_hover();
         self.end_peek();
         (self.shown, self.hover, self.edge, self.pointer, self.focus, self.switch_cursor) = (Shown::default(), None, None, None, None, None);
         self.st.keys = None;
@@ -3307,6 +3314,7 @@ impl App {
             self.let_go();
         }
         if what != What::Start {
+            self.leave_start_hover();
             self.st.start_folder = None;
             self.st.apps_folder = None;
         }
@@ -3466,7 +3474,13 @@ impl App {
                 self.st.can_hibernate = util::session::can_hibernate();
                 self.st.open_folders.clear();
                 self.st.user_picture = util::account_picture();
-                self.set_field(Some(Field::Search));
+                if let Some((_, before, _)) = self.start_hover.take() {
+                    // The first input may already be an IME composition on our bar window.
+                    self.before = before;
+                    self.st.field = Some(Field::Search);
+                } else {
+                    self.set_field(Some(Field::Search));
+                }
                 self.refresh_apps();
                 if self.st.cfg.search.recent {
                     jobs::recent(&self.link);
@@ -3556,6 +3570,7 @@ impl App {
     }
     /// Close what is open. `back`: return the keyboard to whoever had it.
     pub fn close(&mut self, back: bool) {
+        self.leave_start_hover();
         self.end_peek();
         if matches!(self.grab, crate::input::Grab::Start { .. } | crate::input::Grab::FolderApp { .. }) {
             win::capture(None);
