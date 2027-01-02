@@ -485,6 +485,13 @@ pub fn open(target: &str) -> bool {
     run(target, "", false)
 }
 pub fn run(target: &str, args: &str, admin: bool) -> bool {
+    start(target, args, admin, SW_SHOWNORMAL)
+}
+/// Run a program of the console with more rights, without its window.
+pub fn run_unseen(target: &str, args: &str) -> bool {
+    start(target, args, true, SW_HIDE)
+}
+fn start(target: &str, args: &str, admin: bool, show: SHOW_WINDOW_CMD) -> bool {
     let dir = std::path::Path::new(target).parent().filter(|p| p.is_dir()).map(|p| p.to_string_lossy().into_owned()).unwrap_or_default();
     // An elevated Ardor hands its rights to anything it opens; a plain program keeps the
     // desktop's. Anything that is not a program file keeps the shell's own way of opening it.
@@ -496,7 +503,7 @@ pub fn run(target: &str, args: &str, admin: bool) -> bool {
         // Asked without a window of ours in front, Windows takes it for something in the background, and its question
         // waits minimized on the taskbar that is out of sight.
         let owner = admin.then(|| GetForegroundWindow()).filter(|w| crate::wins::pid(*w) == GetCurrentProcessId());
-        let r = ShellExecuteW(owner, if admin { w!("runas") } else { w!("open") }, &HSTRING::from(target), &HSTRING::from(args), &HSTRING::from(dir), SW_SHOWNORMAL);
+        let r = ShellExecuteW(owner, if admin { w!("runas") } else { w!("open") }, &HSTRING::from(target), &HSTRING::from(args), &HSTRING::from(dir), show);
         r.0 as isize > 32
     }
 }

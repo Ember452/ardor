@@ -197,6 +197,7 @@ pub fn tile(t: Tile) -> (char, &'static str) {
         Tile::DarkMode => (g::CONTRAST, tr("Dark mode")),
         Tile::Airplane => (g::AIRPLANE, tr("Airplane mode")),
         Tile::Hotspot => (g::HOTSPOT, tr("Hotspot")),
+        Tile::Ethernet => (g::ETHERNET, tr("Ethernet")),
         Tile::BatterySaver => (g::LEAF, tr("Battery saver")),
         Tile::Microphones => (g::MIC_OFF, tr("Mute microphones")),
         Tile::Cast => (g::CAST, tr("Cast")),
@@ -216,6 +217,7 @@ fn page(t: Tile) -> Act {
         Tile::DarkMode => "ms-settings:personalization-colors",
         Tile::Airplane => ardor_platform::net::AIRPLANE_PAGE,
         Tile::Hotspot => ardor_platform::hotspot::PAGE,
+        Tile::Ethernet => ardor_platform::ethernet::PAGE,
         Tile::BatterySaver => "ms-settings:batterysaver",
         Tile::Project => "ms-settings:display",
         Tile::Accessibility => "ms-settings:easeofaccess",
@@ -510,6 +512,7 @@ fn wide_tile(ui: &mut Ui, r: Rect, t: Tile) {
         }
         Tile::Airplane => wide(ui, r, t, glyph, name, state_sub(n.airplane), n.airplane == Some(true), n.airplane.map_or(page(t), |on| Act::Airplane(!on)), None),
         Tile::Hotspot => wide(ui, r, t, glyph, name, state_sub(n.hotspot), n.hotspot == Some(true), n.hotspot.map_or(page(t), |on| Act::Hotspot(!on)), None),
+        Tile::Ethernet => wide(ui, r, t, glyph, name, state_sub(n.ethernet), n.ethernet == Some(true), n.ethernet.map_or(page(t), |on| Act::Ethernet(!on)), None),
         Tile::BatterySaver => {
             let on = st.battery.map(|b| b.saver);
             wide(ui, r, t, glyph, name, state_sub(on), on == Some(true), page(t), None);
@@ -581,6 +584,7 @@ fn small_tile(ui: &mut Ui, r: Rect, t: Tile) {
         Tile::DarkMode => (Some(st.all_dark), Act::AllDark(!st.all_dark)),
         Tile::Airplane => (n.airplane, n.airplane.map_or(page(t), |on| Act::Airplane(!on))),
         Tile::Hotspot => (n.hotspot, n.hotspot.map_or(page(t), |on| Act::Hotspot(!on))),
+        Tile::Ethernet => (n.ethernet, n.ethernet.map_or(page(t), |on| Act::Ethernet(!on))),
         // Windows lets nobody else switch it.
         Tile::BatterySaver => (st.battery.map(|b| b.saver), page(t)),
         Tile::Microphones => {

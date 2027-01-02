@@ -346,6 +346,7 @@ Advanced system settings = 高级系统设置
 Create a restore point = 创建还原点
 screen resolution, scaling, refresh rate = 屏幕分辨率, 缩放, 刷新率
 speakers, microphone, headphones = 扬声器, 麦克风, 耳机
+Ethernet = 以太网
 Ethernet, proxy, IP address = 以太网, 代理, IP 地址
 desktop background = 桌面背景, 壁纸
 dark mode, light mode, accent color = 深色模式, 暗色模式, 浅色模式, 主题色
