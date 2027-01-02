@@ -14,6 +14,84 @@ use windows::Win32::System::Power::*;
 use windows::Win32::System::SystemServices::{GUID_POWERSCHEME_PERSONALITY, NO_SUBGROUP_GUID};
 use windows::Win32::System::IO::DeviceIoControl;
 
+/// What Windows' own battery report says about the battery, read on a worker only when somebody opens its details.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct BatteryInfo {
+    pub design_mwh: Option<u64>,
+    pub full_mwh: Option<u64>,
+    pub cycle_count: Option<u32>,
+    pub manufacturer: String,
+    pub model: String,
+    pub chemistry: String,
+}
+impl BatteryInfo {
+    /// Full charge capacity against design capacity, in per cent.
+    pub fn health(&self) -> Option<f32> {
+        let (full, design) = (self.full_mwh?, self.design_mwh?);
+        (design > 0).then(|| (full as f32 / design as f32 * 100.0).clamp(0.0, 200.0))
+    }
+}
+/// A charger that adds little power for the time it takes, judged by the time Windows estimates for the rest.
+pub fn slow_charge(b: &Battery) -> bool {
+    if !b.charging || !b.plugged || b.percent >= 100 {
+        return false;
+    }
+    let Some(minutes) = b.minutes else { return false };
+    let left = (100u8.saturating_sub(b.percent)) as f32;
+    left > 0.0 && minutes as f32 / left > 2.5
+}
+fn xml_tag(xml: &str, name: &str) -> Option<String> {
+    let open = format!("<{name}>");
+    let close = format!("</{name}>");
+    let start = xml.find(&open)? + open.len();
+    let end = xml[start..].find(&close)? + start;
+    let value = xml[start..end].trim();
+    (!value.is_empty()).then(|| value.to_string())
+}
+fn xml_u64(xml: &str, name: &str) -> Option<u64> {
+    let v = xml_tag(xml, name)?;
+    v.chars().filter(|c| c.is_ascii_digit()).collect::<String>().parse().ok()
+}
+fn parse_report(xml: &str) -> Option<BatteryInfo> {
+    let battery = xml.split("<Battery>").skip(1).find_map(|b| b.split("</Battery>").next()).unwrap_or(xml);
+    let info = BatteryInfo {
+        design_mwh: xml_u64(battery, "DesignCapacity"),
+        full_mwh: xml_u64(battery, "FullChargeCapacity"),
+        cycle_count: xml_u64(battery, "CycleCount").map(|n| n.min(u32::MAX as u64) as u32),
+        manufacturer: xml_tag(battery, "Manufacturer").unwrap_or_default(),
+        model: xml_tag(battery, "Model").or_else(|| xml_tag(battery, "DeviceName")).unwrap_or_default(),
+        chemistry: xml_tag(battery, "Chemistry").unwrap_or_default(),
+    };
+    (info.design_mwh.is_some() || info.full_mwh.is_some() || info.cycle_count.is_some() || !info.manufacturer.is_empty()).then_some(info)
+}
+/// Read the battery report with the fixed `powercfg` arguments, on a short-lived worker. No elevation, a bounded wait,
+/// a private temporary file that is removed afterwards, and nothing from outside goes into the command.
+pub fn battery_info() -> Option<BatteryInfo> {
+    use std::process::{Command, Stdio};
+    let path = std::env::temp_dir().join(format!("ardor-battery-{}-{}.xml", std::process::id(), std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos())));
+    let mut child =
+        Command::new(crate::util::system("powercfg.exe")).args(["/batteryreport", "/xml", "/output"]).arg(&path).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn().ok()?;
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(8);
+    let mut done = false;
+    while std::time::Instant::now() < deadline {
+        match child.try_wait() {
+            Ok(Some(_)) => {
+                done = true;
+                break;
+            }
+            Ok(None) => std::thread::sleep(std::time::Duration::from_millis(50)),
+            Err(_) => break,
+        }
+    }
+    if !done {
+        let _ = child.kill();
+        let _ = child.wait();
+    }
+    let info = done.then(|| crate::util::read(&path).and_then(|t| parse_report(&t))).flatten();
+    let _ = std::fs::remove_file(&path);
+    info
+}
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Battery {
     pub percent: u8,
@@ -590,5 +668,27 @@ mod tests {
         assert!(!matches_lcd_pdo(Some(r"\Device\000000a2"), None));
         assert!(!matches_lcd_pdo(None, Some(r"\Device\000000a2")));
         assert!(!matches_lcd_pdo(Some(""), Some("")));
+    }
+}
+
+#[cfg(test)]
+mod battery_info_tests {
+    use super::*;
+    #[test]
+    fn report_values_and_health_are_read_from_the_first_battery() {
+        let xml = r#"<BatteryReport><Batteries><Battery><Id>1</Id><Manufacturer>ACME</Manufacturer><Model>Cell</Model><Chemistry>Li-Ion</Chemistry><DesignCapacity>60000</DesignCapacity><FullChargeCapacity>48000</FullChargeCapacity><CycleCount>123</CycleCount></Battery></Batteries></BatteryReport>"#;
+        let info = parse_report(xml).unwrap();
+        assert_eq!((info.manufacturer.as_str(), info.model.as_str(), info.chemistry.as_str()), ("ACME", "Cell", "Li-Ion"));
+        assert_eq!((info.design_mwh, info.full_mwh, info.cycle_count), (Some(60000), Some(48000), Some(123)));
+        assert!((info.health().unwrap() - 80.0).abs() < 0.01);
+        assert!(parse_report("<BatteryReport></BatteryReport>").is_none());
+    }
+    #[test]
+    fn a_charger_is_slow_when_the_estimate_is_long_for_what_is_left() {
+        let b = |percent, charging, plugged, minutes| Battery { percent, charging, plugged, saver: false, minutes };
+        assert!(slow_charge(&b(50, true, true, Some(300))), "10 minutes for 1%");
+        assert!(!slow_charge(&b(50, true, true, Some(60))), "about 1 minute for 1%");
+        assert!(!slow_charge(&b(50, false, true, Some(300))), "not charging");
+        assert!(!slow_charge(&b(100, true, true, Some(0))));
     }
 }

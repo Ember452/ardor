@@ -79,6 +79,7 @@ pub enum Quick {
     Vpn,
     Sound,
     Power,
+    Battery,
     /// Magnifier, Narrator and the like.
     Aids,
 }
@@ -943,6 +944,10 @@ pub struct State {
     pub outputs: Option<(String, Option<String>)>,
     pub net: os::net::Net,
     pub battery: Option<os::power::Battery>,
+    /// Battery report details, read on demand and kept for a short while.
+    pub battery_info: Option<os::power::BatteryInfo>,
+    pub battery_info_at: Option<Instant>,
+    pub battery_info_loading: bool,
     /// Not 0 while Windows saves energy, see `Ev::Saver`.
     pub saver: u8,
     pub can_hibernate: bool,
@@ -1223,6 +1228,9 @@ impl State {
             outputs: None,
             net: Default::default(),
             battery: None,
+            battery_info: None,
+            battery_info_at: None,
+            battery_info_loading: false,
             saver: 0,
             can_hibernate: false,
             screens: vec![],

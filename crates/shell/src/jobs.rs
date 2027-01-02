@@ -162,6 +162,8 @@ pub enum Msg {
     SpeedDone(Result<os::speed::Report, String>),
     /// The website found for a browser window title, if the local history knows it.
     Site(String, Option<String>),
+    /// The battery report, read when its details are opened.
+    BatteryInfo(Option<os::power::BatteryInfo>),
 }
 
 /// A way back to the interface's thread, which it wakes up.
@@ -465,6 +467,11 @@ pub fn describe(link: &Link, exe: String) {
 pub fn start_pins(link: &Link) {
     let link = link.clone();
     thread("start-pins", move || link.send(Msg::StartPins(os::apps::start_pins())));
+}
+/// Read the battery report on a short-lived worker, only when somebody opens the battery details.
+pub fn battery_info(link: &Link) {
+    let link = link.clone();
+    thread("battery-info", move || link.send(Msg::BatteryInfo(os::power::battery_info())));
 }
 /// Look up a browser window title in its local history, on a short-lived thread of its own. Nothing is written or sent.
 pub fn site(link: &Link, browser: os::history::Browser, title: String, key: String) {

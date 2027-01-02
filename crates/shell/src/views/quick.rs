@@ -300,7 +300,7 @@ pub fn size(st: &State, ctx: Ctx, q: Quick) -> (f32, f32) {
     let h = match q {
         Quick::Main => base,
         // Pages open at the height of the main one, so that going into one does not make the panel jump.
-        Quick::Wifi | Quick::Bluetooth | Quick::Vpn | Quick::Sound | Quick::Power => base.max(360.0),
+        Quick::Wifi | Quick::Bluetooth | Quick::Vpn | Quick::Sound | Quick::Power | Quick::Battery => base.max(360.0),
         Quick::Aids => PAD * 2.0 + 48.0 + st.aids.0.len() as f32 * 48.0 + 46.0,
         Quick::Tray => (PAD * 2.0 + 48.0 + every_tray(st).len().max(1) as f32 * 46.0).min(500.0),
     };
@@ -349,6 +349,7 @@ pub fn draw(ui: &mut Ui, q: Quick) {
             ui.out.body = Some((a, sound_height(st)));
         }
         Quick::Power => power(ui, a),
+        Quick::Battery => battery_page(ui, a),
     }
 }
 
@@ -716,6 +717,7 @@ fn main(ui: &mut Ui, mut a: Rect) {
     ui.icon_button(foot.cut_right(36.0), g::SETTINGS, tr("Settings"), Act::Open(What::Settings(ui.st.settings_page)));
     ui.icon_button(foot.cut_right(36.0), g::LOCK, tr("Lock"), Act::Session(Session::Lock));
     if let Some(b) = &st.battery {
+        let start = foot.x;
         draw_battery(ui.p, foot.cut_left(24.0), b, st.cfg.status.battery_style, battery_color(b, &c, c.text), &c);
         foot.cut_left(6.0);
         let left = b.minutes.map(|m| format!(" · {}", ardor_core::i18n::span(m as i64 * 60))).unwrap_or_default();
@@ -723,6 +725,9 @@ fn main(ui: &mut Ui, mut a: Rect) {
         let w = ui.p.measure(&text, 12.5, 400) + 2.0;
         ui.text(&text, foot.cut_left(w), 12.5, 400, c.dim);
         foot.cut_left(14.0);
+        let hit = rect(start, foot.y, foot.x - start, foot.h);
+        let s = ui.spot(hit, tr("Battery details"), 12.0, Act::Open(What::Quick(Quick::Battery)));
+        s.tip = Some(tr("Battery details").into());
     }
     if let Some(m) = st.in_use.microphone.first() {
         ui.p.icon(g::MIC, foot.cut_left(20.0), 14.0, c.warn);
@@ -899,6 +904,72 @@ fn power(ui: &mut Ui, mut a: Rect) {
     ui.button(a.cut_bottom(36.0), None, tr("Power settings"), Kind::Normal, Act::Url("ms-settings:powersleep".into()));
     a.cut_bottom(8.0);
     ui.out.body = Some((a, st.plans.len() as f32 * 42.0));
+}
+
+/// How the battery stands, its health and what it is, and a notice when the charger is slow.
+fn battery_page(ui: &mut Ui, mut a: Rect) {
+    let (st, c) = (ui.st, ui.c);
+    head(ui, &mut a, tr("Battery"), None);
+    let Some(b) = &st.battery else {
+        ui.empty(a, g::POWER, tr("No battery"), "");
+        return;
+    };
+    let mut r = a.cut_top(64.0);
+    a.cut_top(12.0);
+    ui.card(r);
+    r = r.inset(16.0, 0.0);
+    let ring = r.cut_left(44.0);
+    let col = battery_color(b, &c, c.good);
+    ui.p.ring(ring.cx(), ring.cy(), 18.0, 4.5, b.percent as f32 / 100.0, col, c.track);
+    r.cut_left(12.0);
+    ui.text(&ardor_core::i18n::percent(b.percent), rect(r.x, r.cy() - 21.0, r.w, 22.0), 17.0, 600, c.text);
+    ui.text(&battery(b), rect(r.x, r.cy() + 2.0, r.w, 18.0), 12.5, 400, c.dim);
+    if ardor_platform::power::slow_charge(b) {
+        let w = a.cut_top(44.0);
+        ui.card(w);
+        ui.p.icon(g::SPEED, rect(w.x + 12.0, w.cy() - 9.0, 18.0, 18.0), 14.0, c.warn);
+        ui.text(tr("Slow charger connected"), rect(w.x + 38.0, w.y + 5.0, w.w - 50.0, 17.0), 12.5, 600, c.warn);
+        ui.text(tr("Charging is slower than usual for this battery"), rect(w.x + 38.0, w.y + 22.0, w.w - 50.0, 16.0), 11.0, 400, c.dim);
+        a.cut_top(10.0);
+    }
+    ui.button(a.cut_bottom(36.0), None, tr("Power settings"), Kind::Normal, Act::Url("ms-settings:powersleep".into()));
+    a.cut_bottom(8.0);
+    let rows = battery_detail_rows(st);
+    let height = if rows.is_empty() {
+        if st.battery_info_loading {
+            34.0
+        } else {
+            34.0
+        }
+    } else {
+        rows.len() as f32 * 40.0
+    };
+    ui.out.body = Some((a, height));
+}
+
+/// The rows of the battery details that are known at the moment.
+fn battery_detail_rows(st: &State) -> Vec<(String, String)> {
+    let Some(info) = &st.battery_info else { return vec![] };
+    let mut rows = vec![];
+    if let Some(h) = info.health() {
+        rows.push((tr("Battery health").to_string(), format!("{:.0}%", h)));
+    }
+    let wh = |mwh: u64| format!("{:.1} Wh", mwh as f32 / 1000.0);
+    if let Some(m) = info.design_mwh {
+        rows.push((tr("Design capacity").to_string(), wh(m)));
+    }
+    if let Some(m) = info.full_mwh {
+        rows.push((tr("Full charge capacity").to_string(), wh(m)));
+    }
+    if let Some(n) = info.cycle_count {
+        rows.push((tr("Cycle count").to_string(), n.to_string()));
+    }
+    for (name, value) in [(tr("Manufacturer"), &info.manufacturer), (tr("Model"), &info.model), (tr("Chemistry"), &info.chemistry)] {
+        if !value.is_empty() {
+            rows.push((name.to_string(), value.clone()));
+        }
+    }
+    rows
 }
 
 fn choice(ui: &mut Ui, r: Rect, label: &str, on: bool, act: Act) {
@@ -1110,6 +1181,21 @@ pub fn body(ui: &mut Ui, q: Quick) {
         Quick::Power => {
             for p in &st.plans {
                 choice(ui, a.cut_top(42.0).inset(0.0, 2.0), &p.name, p.active, Act::Plan(p.id));
+            }
+        }
+        Quick::Battery => {
+            if st.battery_info_loading && st.battery_info.is_none() {
+                ui.center(tr("Reading battery details…"), a.cut_top(34.0), 12.5, 400, c.dim);
+            } else if st.battery_info.is_none() {
+                ui.center(tr("Battery details are not available"), a.cut_top(34.0), 12.5, 400, c.dim);
+            }
+            for (name, value) in battery_detail_rows(st) {
+                let r = a.cut_top(40.0).inset(0.0, 2.0);
+                ui.plate(r, 12.0, c.card);
+                let mut q = r.inset(14.0, 0.0);
+                let w = ui.p.measure(&value, 12.5, 600) + 4.0;
+                ui.right(&value, q.cut_right(w), 12.5, 600, c.text);
+                ui.text(&name, q, 12.5, 400, c.dim);
             }
         }
         Quick::Main if st.mixer => sessions(ui, a),

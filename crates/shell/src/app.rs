@@ -2452,6 +2452,12 @@ impl App {
                     self.dirty |= topic::TRAFFIC;
                 }
             }
+            Msg::BatteryInfo(info) => {
+                self.st.battery_info_loading = false;
+                self.st.battery_info = info;
+                self.st.battery_info_at = Some(Instant::now());
+                self.dirty |= topic::POWER;
+            }
             Msg::Site(key, site) => {
                 if self.st.site_key.as_deref() == Some(key.as_str()) {
                     self.st.site_now = site;
@@ -3424,12 +3430,27 @@ impl App {
         if b != before {
             self.st.battery = b;
             self.dirty |= topic::POWER;
+            if b.is_some_and(|x| power::slow_charge(&x)) && !before.is_some_and(|x| power::slow_charge(&x)) {
+                self.say(tr("Slow charger connected"), tr("Charging is slower than usual for this battery"));
+            }
         }
         power_source_changed(before, b)
     }
     fn refresh_power(&mut self) {
         let _ = self.to.power.send(power::Pick::Refresh);
         let _ = self.to.light.send(power::Cmd::Refresh);
+    }
+    /// Ask for the battery report when it is missing or old, never more than once at a time and only on a worker.
+    fn battery_details(&mut self) {
+        if self.st.battery.is_none() || self.st.battery_info_loading {
+            return;
+        }
+        let stale = self.st.battery_info_at.is_none_or(|t| t.elapsed() > Duration::from_secs(600));
+        if stale {
+            self.st.battery_info_loading = true;
+            self.dirty |= topic::POWER;
+            jobs::battery_info(&self.link);
+        }
     }
     /// How late it is in the other time zones. Summer time begins and ends there on days of their own.
     fn look_elsewhere(&mut self) {
@@ -3558,6 +3579,9 @@ impl App {
         self.st.monitor = monitor;
         self.show_focus(None);
         self.set_field(None);
+        if matches!(what, What::Quick(Quick::Battery)) {
+            self.battery_details();
+        }
         if fresh {
             if what == What::Start {
                 self.theirs.opened();
