@@ -241,6 +241,22 @@ fn items(st: &State, ctx: Ctx, m: &Menu) -> Vec<Option<Item>> {
             let does = Act::Set(std::rc::Rc::new(move |c| *c = c.reset(&keys)));
             vec![says(QUESTION, what.into()), says(NOTE, tr("What you pinned, hid or named stays").into()), None, bad(g::RESTART, tr("Reset"), does), i(g::CLOSE, tr("Cancel"), Act::None)]
         }
+        Menu::LoadSettings => {
+            vec![
+                says(QUESTION, tr("Settings from a file").into()),
+                says(NOTE, tr("Takes the place of what is set now").into()),
+                None,
+                i(g::SETTINGS, tr("Load…"), Act::LoadSettings),
+                i(g::CLOSE, tr("Cancel"), Act::None),
+            ]
+        }
+        Menu::ResetLayout => vec![
+            says(QUESTION, tr("Reset the layout").into()),
+            says(NOTE, tr("The islands you see at the start come back to their places").into()),
+            None,
+            bad(g::RESTART, tr("Reset"), Act::Set(std::rc::Rc::new(|c| c.bar.reset_layout()))),
+            i(g::CLOSE, tr("Cancel"), Act::None),
+        ],
         Menu::End(p) => {
             let lost = says(NOTE, tr("What is not saved in it is lost").into());
             vec![says(QUESTION, ending(st, p)), lost, None, bad(g::STOP, tr("End task"), Act::EndProgram(p.clone())), i(g::CLOSE, tr("Cancel"), Act::None)]
@@ -268,9 +284,21 @@ fn items(st: &State, ctx: Ctx, m: &Menu) -> Vec<Option<Item>> {
                 i(g::ISLANDS, tr("What is on the bar"), Act::Open(What::Settings(Page::Islands))),
             ]);
             let screen = st.key(ctx.monitor).to_owned();
+            let main = st.key(st.main).to_owned();
+            let to = if st.hide_on(ctx.monitor) == Hide::Never { Hide::Always } else { Hide::Never };
             let hides = st.hide_on(ctx.monitor) != Hide::Never;
             v.extend([
-                i(if hides { g::CHECK } else { NONE }, tr("Hide by itself"), Act::Set(std::rc::Rc::new(move |c: &mut Config| c.bar.toggle_hide(&screen)))),
+                i(
+                    if hides { g::CHECK } else { NONE },
+                    tr("Hide by itself"),
+                    Act::Set(std::rc::Rc::new(move |c: &mut Config| {
+                        if c.bar.all_screens && screen != main {
+                            c.bar.on_screen(&screen, |s| s.hide = Some(to));
+                        } else {
+                            c.bar.toggle_hide(&screen);
+                        }
+                    })),
+                ),
                 i(if st.focus_active() { g::CHECK } else { g::FOCUS }, tr("Focus mode"), Act::ToggleFocusMode),
                 None,
                 i(g::SPEED, tr("Task Manager"), Act::Url(ardor_platform::util::system("taskmgr.exe"))),
@@ -377,7 +405,7 @@ fn items(st: &State, ctx: Ctx, m: &Menu) -> Vec<Option<Item>> {
             }
             v.push(None);
             // The newest first. The tick says which are on the desktop.
-            v.extend(notes.0.iter().rev().take(12).map(|n| {
+            v.extend(notes.0.iter().rev().map(|n| {
                 let title = n.title().unwrap_or(tr("Empty note").into());
                 i(if n.shown { g::CHECK } else { NONE }, &title, Act::Sticky(crate::sticky::Ask::Show(n.id)))
             }));
@@ -507,8 +535,10 @@ fn items(st: &State, ctx: Ctx, m: &Menu) -> Vec<Option<Item>> {
                 StashKind::Text(_) if x.link().is_some() => v.extend(x.link().map(|l| i(g::GLOBE, tr("Open link"), Act::Url(l.into())))),
                 StashKind::Image(p) => {
                     v.extend([i(g::WINDOW, tr("Open"), Act::Url(p.clone())), i(g::EDIT, tr("Draw on it"), Act::Edit(p.clone())), i(g::FOLDER, tr("Show in folder"), Act::Reveal(p.clone()))]);
-                    if st.reads == Some(true) {
+                    if st.reads != Some(false) {
                         v.push(i(g::TEXT, tr("Copy the text in it"), Act::Words(p.clone())));
+                    } else {
+                        v.push(says(NOTE, tr("Text recognition needs a language installed in Windows").into()));
                     }
                     v.push(i(g::QR, tr("Read the QR code"), Act::ReadCode(p.clone())));
                 }
@@ -543,7 +573,7 @@ fn letters(ui: &mut Ui) {
 /// So much of a list without end is seen at once. The half row says that there is more.
 const SEEN: f32 = 10.5 * ROW;
 fn scrolls(m: &Menu) -> bool {
-    matches!(m, Menu::Fonts | Menu::Zones)
+    matches!(m, Menu::Fonts | Menu::Zones | Menu::Stickies)
 }
 /// The languages are read down one column after the other, so that all of them are seen at once.
 fn columns(m: &Menu) -> usize {
@@ -763,6 +793,95 @@ mod tests {
         assert_eq!(v[2].0, tr("Unpin"), "a pinned folder is taken back from the same menu");
         assert!(matches!(&v[2].1, Act::AppsFolderPin(name, false) if name == "Tools"));
     }
+    #[test]
+    fn sticky_menu_lists_and_scrolls_every_note() {
+        use crate::ui::tests::{screen, state, Easel};
+        let st = state();
+        crate::sticky::lock(&st.stickies).0 = (1..=15).map(|i| ardor_core::sticky::Sticky { id: i, text: format!("Note {i}"), ..Default::default() }).collect();
+        let ctx = screen(1080.0);
+        let all = items(&st, ctx, &Menu::Stickies);
+        let shown: Vec<_> = all
+            .iter()
+            .flatten()
+            .filter_map(|i| match i.act {
+                Act::Sticky(crate::sticky::Ask::Show(id)) => Some((id, i.label.as_str())),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(shown.len(), 15);
+        assert_eq!(shown.first(), Some(&(15, "Note 15")), "newest first");
+        assert_eq!(shown.last(), Some(&(1, "Note 1")));
+        assert!(scrolls(&Menu::Stickies));
+
+        let easel = Easel::new();
+        let mut dims = (0.0, 0.0);
+        easel.draw(&st, ctx, (400.0, 700.0), |ui| {
+            dims = super::size(&st, ui.p.shared(), ctx, &Menu::Stickies);
+            draw(ui, &Menu::Stickies);
+        });
+        let out = easel.draw(&st, ctx, dims, |ui| draw(ui, &Menu::Stickies));
+        let (area, whole) = out.body.expect("the sticky menu scrolls");
+        assert!(area.h < whole, "{area:?} {whole:?}");
+        assert_eq!(dims.1, area.h + 14.0);
+        let list = easel.draw(&st, ctx, (area.w, whole), |ui| body(ui, &Menu::Stickies));
+        assert_eq!(list.spots.iter().filter(|s| matches!(s.act, Act::Sticky(crate::sticky::Ask::Show(_)))).count(), 15);
+    }
+
+    #[test]
+    fn hide_by_itself_on_another_screen_changes_only_that_screen() {
+        let mut st = crate::ui::tests::state();
+        let (here, there): (isize, isize) = (0, 1);
+        (st.main, st.bars) = (here, vec![here, there]);
+        st.displays = [(here, "Desk"), (there, "TV")].map(|(monitor, key)| Display { monitor, key: key.into(), name: key.into() }).to_vec();
+        st.cfg.bar.all_screens = true;
+        let act = |st: &State, monitor: isize| {
+            let ctx = Ctx { monitor, ..crate::ui::tests::screen(1080.0) };
+            items(st, ctx, &Menu::Bar).into_iter().flatten().find(|i| i.label == tr("Hide by itself")).expect("the bar menu toggles hiding").act
+        };
+        let change = |base: &Config, act: &Act| {
+            let Act::Set(f) = act else { panic!("not a setting") };
+            let mut c = base.clone();
+            f(&mut c);
+            c
+        };
+        let on_tv = change(&st.cfg, &act(&st, there));
+        assert_eq!(on_tv.bar.hide_on("TV"), Hide::Always);
+        assert_eq!(on_tv.bar.hide, Hide::Never, "other screens are unchanged");
+        st.cfg = on_tv;
+        let off_tv = change(&st.cfg, &act(&st, there));
+        assert_eq!(off_tv.bar.hide_on("TV"), Hide::Never);
+        assert_eq!(off_tv.bar.hide, Hide::Never);
+        st.cfg = off_tv;
+        let again_tv = change(&st.cfg, &act(&st, there));
+        assert_eq!((again_tv.bar.hide_on("TV"), again_tv.bar.hide), (Hide::Always, Hide::Never));
+        // The main screen still changes the setting for all of them.
+        let mut base = st.cfg.clone();
+        base.bar.screens.clear();
+        let on_main = change(&base, &act(&st, here));
+        assert_eq!(on_main.bar.hide, Hide::Always);
+        assert!(on_main.bar.screens.is_empty());
+    }
+
+    #[test]
+    fn text_recognition_explains_when_no_language_is_installed() {
+        let mut st = crate::ui::tests::state();
+        let _ = st.stash.push(StashKind::Image("shot.png".into()), 0, None);
+        let id = st.stash.items[0].id;
+        let ctx = crate::ui::tests::screen(1080.0);
+        let menu = |st: &State| items(st, ctx, &Menu::Stash(id)).into_iter().flatten().map(|i| (i.glyph, i.label, i.act)).collect::<Vec<_>>();
+        let words = tr("Copy the text in it");
+        let says = tr("Text recognition needs a language installed in Windows");
+        st.reads = Some(true);
+        assert!(menu(&st).iter().any(|(_, l, act)| *l == words && matches!(act, Act::Words(p) if p == "shot.png")));
+        st.reads = None;
+        assert!(menu(&st).iter().any(|(_, l, _)| *l == words));
+        st.reads = Some(false);
+        let v = menu(&st);
+        assert!(!v.iter().any(|(_, _, act)| matches!(act, Act::Words(_))));
+        let note = v.iter().find(|(g, l, _)| *g == NOTE && *l == says).expect("the missing action is explained");
+        assert!(matches!(note.2, Act::None));
+    }
+
     #[test]
     fn letters_choose_an_entry_of_the_system_menus() {
         let mut st = crate::ui::tests::state();

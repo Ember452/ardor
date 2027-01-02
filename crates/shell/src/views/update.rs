@@ -51,7 +51,11 @@ pub fn draw(ui: &mut Ui) {
     let mut a = ui.p.area().inset(PAD, PAD);
     a.h += 4.0;
     let mut head = a.cut_top(HEAD);
-    ui.icon_button(rect(head.right() - 26.0, head.y - 4.0, 30.0, 30.0), g::CLOSE, tr("Close"), Act::Close);
+    // Opened from the settings, the way out leads back to the page it came from.
+    let back = st.return_page.map(|p| Act::Open(What::Settings(p)));
+    let close = back.clone().unwrap_or(Act::Close);
+    let (glyph, label) = if back.is_some() { (g::BACK, tr("Back")) } else { (g::CLOSE, tr("Close")) };
+    ui.icon_button(rect(head.right() - 26.0, head.y - 4.0, 30.0, 30.0), glyph, label, close.clone());
     head.cut_right(34.0);
     mark(ui, head.cut_left(40.0).center(38.0, 38.0));
     head.cut_left(14.0);
@@ -113,9 +117,9 @@ pub fn draw(ui: &mut Ui) {
     };
     if newer {
         last(if matches!(u.stage, Stage::Failed(_)) { tr("Try again") } else { tr("Update now") }, Kind::Primary, Act::Update);
-        last(tr("Not now"), Kind::Quiet, Act::Close);
+        last(tr("Not now"), Kind::Quiet, close);
     } else {
-        last(tr("Close"), Kind::Normal, Act::Close);
+        last(if back.is_some() { tr("Back") } else { tr("Close") }, Kind::Normal, close);
     }
 }
 
@@ -132,5 +136,26 @@ pub fn body(ui: &mut Ui) {
                 ui.para(t, at, 13.0, c.text);
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ui::tests::{screen, state, Easel};
+
+    #[test]
+    fn opened_from_the_settings_the_panel_leads_back_there() {
+        let mut st = state();
+        let easel = Easel::new();
+        let ctx = screen(1080.0);
+        st.return_page = Some(Page::About);
+        let out = easel.draw(&st, ctx, (440.0, 640.0), draw);
+        let back = out.spots.iter().find(|s| s.label == tr("Back")).expect("a way back to the settings");
+        assert!(matches!(&back.act, Act::Open(What::Settings(Page::About))));
+        assert!(!out.spots.iter().any(|s| matches!(&s.act, Act::Close)));
+        st.return_page = None;
+        let out = easel.draw(&st, ctx, (440.0, 640.0), draw);
+        assert!(out.spots.iter().any(|s| s.label == tr("Close") && matches!(s.act, Act::Close)));
     }
 }

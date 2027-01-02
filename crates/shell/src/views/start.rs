@@ -648,7 +648,11 @@ fn list(ui: &mut Ui, mut a: Rect) {
                 ui.text(&l.to_string(), r.inset(18.0, 0.0), 12.5, 600, c.dim);
             }
             Row::Folder { name, count, open } => {
-                ui.spot(r, &name, 12.0, Act::AppFolder(name.clone())).role = Role::Toggle(open);
+                let s = ui.spot(r, &name, 12.0, Act::AppFolder(name.clone()));
+                s.role = Role::Toggle(open);
+                if let Some(f) = st.start_pins().folders().find(|f| f.name == name) {
+                    s.alt = Act::Open(What::Menu(if f.windows { Menu::AppsFolder(f.name.clone()) } else { Menu::StartFolder(f.id) }));
+                }
                 ui.p.icon(g::FOLDER, pic, 20.0, c.accent);
                 ui.p.icon(if open { g::UP } else { g::DOWN }, rect(r.right() - 34.0, r.y, 24.0, r.h), 11.0, c.dim);
                 ui.right(&count.to_string(), rect(r.right() - 84.0, r.y, 46.0, r.h), 12.0, 400, c.faint);
@@ -977,6 +981,29 @@ mod tests {
         let list_out = easel.draw(&st, crate::ui::tests::screen(1080.0), (200.0, 400.0), body);
         let long_row = list_out.spots.iter().find(|s| matches!(&s.act, Act::Launch(id) if id == "long"));
         assert_eq!(long_row.and_then(|s| s.tip.as_deref()), Some(long));
+    }
+
+    #[test]
+    fn list_folder_rows_have_a_menu_when_the_folder_is_pinned() {
+        use crate::ui::tests::{screen, Easel};
+        let easel = Easel::new();
+        let app = |name: &str| ardor_platform::apps::App { id: name.into(), name: name.into(), folder: "Tools".into(), ..Default::default() };
+        let mut st = state(Config::default());
+        st.apps = vec![app("Alpha"), app("Beta")];
+        (st.cfg.search.pinned, st.cfg.search.recent, st.cfg.search.folders, st.cfg.search.apps_as) = (false, false, true, AppsAs::List);
+        let alt = |st: &State| {
+            let out = easel.draw(st, screen(1080.0), (400.0, 400.0), body);
+            out.spots.iter().find(|s| matches!(&s.act, Act::AppFolder(name) if name == "Tools")).map(|s| s.alt.clone()).unwrap()
+        };
+        assert!(matches!(alt(&st), Act::None), "no pinned folder, no menu");
+        let mut pins = ardor_core::start::StartPins::default();
+        assert!(pins.set_windows_folder("Tools", &["Alpha".into(), "Beta".into()], true));
+        st.cfg.bar.start_pins = Some(pins);
+        assert!(matches!(&alt(&st), Act::Open(What::Menu(Menu::AppsFolder(name))) if name == "Tools"));
+        let pins =
+            ardor_core::start::StartPins(vec![ardor_core::start::Pin::Folder(ardor_core::start::Folder { id: 1, name: "Tools".into(), apps: vec!["Alpha".into(), "Beta".into()], windows: false })]);
+        st.cfg.bar.start_pins = Some(pins);
+        assert!(matches!(&alt(&st), Act::Open(What::Menu(Menu::StartFolder(1)))));
     }
 
     #[test]

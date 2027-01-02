@@ -927,6 +927,8 @@ impl App {
         self.grab = match (&spot.act, button) {
             (Act::Slide(s), Button::Left) => {
                 let thick = spot.r.h > 26.0;
+                // Moving a slider leaves the setting field that had the caret, as clicking any other control does.
+                self.commit_setting_field();
                 self.slide(s, r, thick, x);
                 Grab::Slide(s.clone(), r, thick)
             }
@@ -1238,11 +1240,7 @@ impl App {
                 let b = &mut c.bar;
                 b.icon_size = (Bar::ICON_SIZE_MIN + (b.widest_icon() - Bar::ICON_SIZE_MIN) * v).round();
             }),
-            Slide::IconGap => self.set(|c| {
-                // The first step keeps the automatic spacing, the rest go through the range in whole pixels.
-                let at = (v.clamp(0.0, 1.0) * 100.0).round();
-                c.bar.icon_gap = if at <= 4.0 { 0.0 } else { Bar::ICON_GAP_MIN + ((at - 4.0) / 96.0 * (Bar::ICON_GAP_MAX - Bar::ICON_GAP_MIN)).round() };
-            }),
+            Slide::IconGap => self.set(|c| c.bar.icon_gap = Bar::icon_gap_from(v)),
             Slide::AlertVolume => self.set(|c| c.alerts.sound_volume = v.clamp(0.0, 1.0)),
             Slide::FullscreenReveal => self.set(|c| {
                 let span = (Bar::FULLSCREEN_REVEAL_MAX - Bar::FULLSCREEN_REVEAL_MIN) as f32;
@@ -1632,20 +1630,16 @@ impl App {
             }
             return;
         }
-        let shift_light = matches!(island, Some(Island::Pill | Island::Status)) && !keyboard && win::held(VK_SHIFT);
-        if island == Some(Island::Desktops) || island.is_some() && !keyboard && !shift_light && self.st.cfg.bar.scrolling == Scrolling::Desktops {
-            // Down is on to the next one, as in a list.
-            let steps = self.steps.turn(turn.delta, turn.fine, Instant::now());
-            return self.next_desk(-steps as isize);
-        }
+        let shift_light = matches!(island, Some(Island::Pill | Island::Status)) && win::held(VK_SHIFT);
         let volume_here = match self.st.cfg.bar.volume_wheel {
             VolumeWheel::PillAndStatus => matches!(island, Some(Island::Pill | Island::Status)),
             VolumeWheel::AllIslands | VolumeWheel::WholeEdge => island.is_some(),
         };
-        if self.st.cfg.bar.scrolling == Scrolling::Volume && (volume_here || keyboard) {
-            // Fine wheels send many small steps.
-            self.turned += turn.delta;
-            if keyboard {
+        match wheel_on(keyboard, island, self.st.cfg.bar.scrolling, shift_light, volume_here) {
+            WheelOn::Layout => {
+                // Over the language of the keyboard the wheel switches layouts, whatever it does elsewhere.
+                // Fine wheels send many small steps.
+                self.turned += turn.delta;
                 let steps = self.turned / 120;
                 if steps != 0 {
                     self.turned -= steps * 120;
@@ -1653,16 +1647,26 @@ impl App {
                 }
                 return;
             }
-            let steps = self.turned / 60;
-            if steps != 0 {
-                self.turned -= steps * 60;
-                if shift_light {
-                    self.brightness_step(self.screens[n].m.id, steps);
-                } else {
-                    self.volume(steps);
-                }
+            WheelOn::Desktops => {
+                // Down is on to the next one, as in a list.
+                let steps = self.steps.turn(turn.delta, turn.fine, Instant::now());
+                return self.next_desk(-steps as isize);
             }
-            return;
+            WheelOn::Volume => {
+                // Fine wheels send many small steps.
+                self.turned += turn.delta;
+                let steps = self.turned / 60;
+                if steps != 0 {
+                    self.turned -= steps * 60;
+                    if shift_light {
+                        self.brightness_step(self.screens[n].m.id, steps);
+                    } else {
+                        self.volume(steps);
+                    }
+                }
+                return;
+            }
+            WheelOn::Other => {}
         }
         let leaves = self.screens[n].surface(slot).filter(|s| s.page.out.leaves.zip(s.local(x, y)).is_some_and(|(r, (x, y))| r.contains(x, y)));
         if let Some(whole) = leaves.map(|s| s.what == What::Calendar || self.st.month) {
@@ -2001,6 +2005,8 @@ impl App {
             Field::Town => self.later(Tick::Towns, 350),
             Field::Filter => self.filter_switcher(),
             Field::Clips => self.first_clip(),
+            // The settings page shows the results of its search as it is typed, preedit included.
+            Field::Find => self.dirty |= topic::EDIT,
             _ => {}
         }
     }
@@ -3125,6 +3131,29 @@ fn live_field(f: Field) -> bool {
     matches!(f, Field::Search)
 }
 
+/// What the wheel does over the bar, apart from apps and sliders.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum WheelOn {
+    Layout,
+    Desktops,
+    Volume,
+    Other,
+}
+
+/// The keyboard language comes first, so that switching layouts works whichever way scrolling is set.
+fn wheel_on(keyboard: bool, island: Option<Island>, scrolling: Scrolling, shift_light: bool, volume_here: bool) -> WheelOn {
+    if keyboard {
+        return WheelOn::Layout;
+    }
+    if island == Some(Island::Desktops) || island.is_some() && !shift_light && scrolling == Scrolling::Desktops {
+        return WheelOn::Desktops;
+    }
+    if scrolling == Scrolling::Volume && volume_here {
+        return WheelOn::Volume;
+    }
+    WheelOn::Other
+}
+
 /// The result and the button that opens it have the same action, but different roles.
 fn opens_result(act: &Act, role: Role, selected: usize) -> bool {
     role == Role::Button && matches!(act, Act::Result(i) if *i == selected)
@@ -3318,6 +3347,25 @@ mod tests {
         assert!(pointer_moved(&mut origin, (505, 300)));
         assert_eq!(origin, None);
         assert!(pointer_moved(&mut origin, (500, 300)));
+    }
+    #[test]
+    fn wheel_over_the_keyboard_switches_layouts_whatever_scrolling_is() {
+        let status = Some(Island::Status);
+        let pill = Some(Island::Pill);
+        let desk = Some(Island::Desktops);
+        // Over the language chunk, both with the default scrolling and with scrolling set to desktops.
+        assert_eq!(wheel_on(true, status, Scrolling::Volume, false, true), WheelOn::Layout);
+        assert_eq!(wheel_on(true, status, Scrolling::Desktops, false, true), WheelOn::Layout);
+        assert_eq!(wheel_on(true, pill, Scrolling::Volume, true, true), WheelOn::Layout);
+        assert_eq!(wheel_on(true, None, Scrolling::Desktops, false, false), WheelOn::Layout);
+        // Elsewhere the scrolling setting still decides; the desktops island always switches desktops.
+        assert_eq!(wheel_on(false, status, Scrolling::Desktops, false, true), WheelOn::Desktops);
+        assert_eq!(wheel_on(false, desk, Scrolling::Volume, false, false), WheelOn::Desktops);
+        assert_eq!(wheel_on(false, status, Scrolling::Volume, false, true), WheelOn::Volume);
+        assert_eq!(wheel_on(false, status, Scrolling::Volume, true, true), WheelOn::Volume);
+        assert_eq!(wheel_on(false, status, Scrolling::Volume, false, false), WheelOn::Other);
+        assert_eq!(wheel_on(false, status, Scrolling::Desktops, true, false), WheelOn::Other, "Shift over the pill keeps its own job");
+        assert_eq!(wheel_on(false, None, Scrolling::Desktops, false, false), WheelOn::Other);
     }
     #[test]
     fn light_target_prefers_active_pill_then_screen_then_panel() {

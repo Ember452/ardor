@@ -516,10 +516,6 @@ pub fn open(target: &str) -> bool {
 pub fn run(target: &str, args: &str, admin: bool) -> bool {
     start(target, args, admin, SW_SHOWNORMAL)
 }
-/// Run a program of the console with more rights, without its window.
-pub fn run_unseen(target: &str, args: &str) -> bool {
-    start(target, args, true, SW_HIDE)
-}
 /// Run a program with more rights, unseen, and wait until it has finished. `false` when Windows refused the
 /// rights, the program failed, or it did not end within `wait_ms`.
 pub fn run_unseen_wait(target: &str, args: &str, wait_ms: u32) -> bool {

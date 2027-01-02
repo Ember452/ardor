@@ -135,6 +135,10 @@ pub enum Menu {
     RecycleBin,
     /// The question before a page of the settings starts over, or with About all of them.
     Reset(Page),
+    /// The question before settings from a file take the place of what is set now.
+    LoadSettings,
+    /// The question before the islands go back to their places.
+    ResetLayout,
     /// How much of the limits is on the bar.
     Limits,
     Stash(u64),
@@ -173,8 +177,8 @@ pub enum Page {
     About,
 }
 impl Page {
-    /// In the order of the navigation, where About stands apart at the bottom.
-    pub const ALL: [Page; 13] = [Page::Look, Page::Bar, Page::Islands, Page::Pill, Page::Apps, Page::Search, Page::Home, Page::Quick, Page::Alerts, Page::Keys, Page::Ai, Page::General, Page::About];
+    /// In the order of the navigation, where General comes first and About stands apart at the bottom.
+    pub const ALL: [Page; 13] = [Page::General, Page::Look, Page::Bar, Page::Islands, Page::Pill, Page::Apps, Page::Search, Page::Home, Page::Quick, Page::Alerts, Page::Keys, Page::Ai, Page::About];
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -210,6 +214,8 @@ pub enum Field {
     Clips,
     /// The search in the settings.
     Find,
+    /// The process name of a game that leaves the bar to.
+    Game,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -316,6 +322,8 @@ pub struct Playing {
 pub enum Act {
     None,
     Open(What),
+    /// Open a page of the settings at the row with that title, scrolled to and lit.
+    SettingsHit(Page, String),
     Toggle(What),
     Close,
     App(String),
@@ -1144,6 +1152,10 @@ pub struct State {
     pub settings_at: (f32, f32),
     /// The settings page shown last, so reopening returns to it.
     pub settings_page: Page,
+    /// The title of a row of the settings that was chosen in a search: it is scrolled to and lit while it is set.
+    pub settings_anchor: Option<String>,
+    /// The settings page a panel opened from there returns to, such as the tray icons or the update notes.
+    pub return_page: Option<Page>,
     /// Whether a folded part of the settings is open or closed, as somebody last left it, by its name. A part that is not in
     /// here is open while something in it is not as it was at first, or while something is looked for, and closed otherwise.
     pub folds: BTreeMap<&'static str, bool>,
@@ -1368,7 +1380,9 @@ impl State {
             installed: false,
             settings_at: (0.0, 0.0),
             // The first page of the navigation, so that the first look starts at the top of it.
-            settings_page: Page::Look,
+            settings_page: Page::General,
+            settings_anchor: None,
+            return_page: None,
             folds: BTreeMap::new(),
         }
     }

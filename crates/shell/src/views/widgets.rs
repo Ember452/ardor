@@ -76,7 +76,13 @@ pub fn size(st: &State, ctx: Ctx, w: &What) -> (f32, f32) {
             (width + 2.0 * MARGIN, (rows as f32 * 176.0 + 20.0 + keys).min(max))
         }
         What::Widget(i) => match i {
-            Island::System => (396.0, (PAD * 2.0 + 30.0 + 78.0 + 12.0 + 286.0).min(max)),
+            Island::System => {
+                if st.space.is_some() {
+                    (350.0, (PAD * 2.0 + 34.0 + 150.0 + 8.0 + 7.0 * 38.0 + 40.0).min(max))
+                } else {
+                    (396.0, (PAD * 2.0 + 30.0 + 78.0 + 12.0 + 286.0).min(max))
+                }
+            }
             Island::Memory | Island::Cpu => (340.0, (PAD * 2.0 + 30.0 + 92.0 + 34.0 + TOP as f32 * PROGRAM).min(max)),
             Island::Gpu => (340.0, (PAD * 2.0 + 30.0 + 92.0 + CARD + st.stats.gpus.len().saturating_sub(1) as f32 * LINE + 34.0 + TOP as f32 * 38.0).min(max)),
             Island::Network => (340.0, PAD * 2.0 + 30.0 + 150.0 + 66.0 + SPEED_H),
@@ -141,7 +147,13 @@ pub fn draw(ui: &mut Ui, w: &What) {
         _ => return,
     };
     match i {
-        Island::System => system_panel(ui, a),
+        Island::System => {
+            if let Some(space) = &st.space {
+                space_panel(ui, a, space);
+            } else {
+                system_panel(ui, a);
+            }
+        }
         Island::Memory => {
             let s = &st.stats;
             meter_title(ui, &mut a, tr("Memory"), &format!("{} / {}", bytes(s.mem_used), bytes(s.mem_total)));
@@ -364,12 +376,23 @@ fn system_panel(ui: &mut Ui, mut a: Rect) {
                 ui.card(r);
                 let mut q = r.inset(13.0, 10.0);
                 let name = d.name();
+                let pie_r = rect(q.right() - 34.0, r.cy() - 17.0, 34.0, 34.0);
                 let mut t = q.cut_top(19.0);
+                t.cut_right(38.0);
                 ui.right(&format!("{} · {}", tr("{} active").replace("{}", &percent(d.busy)), tr("{} free").replace("{}", &bytes(d.free))), t.cut_right(190.0), 11.5, 400, c.dim);
                 ui.text(&name, t, 13.0, 600, c.text);
-                let b = rect(q.x, q.bottom() - 9.0, q.w, 6.5);
+                let b = rect(q.x, q.bottom() - 9.0, q.w - 38.0, 6.5);
                 level(ui, b, 1.0 - part(d.free, d.total));
                 ui.spot(r, &name, 14.0, Act::Url(format!("{}:\\", d.letter)));
+                // The pie beside the disk opens what takes up its space.
+                let used = if d.total > 0 { 1.0 - part(d.free, d.total) } else { 0.0 };
+                ui.p.arc(pie_r.cx(), pie_r.cy(), 13.0, 5.0, 0.0, 1.0, c.track);
+                if used > 0.0 {
+                    ui.p.arc(pie_r.cx(), pie_r.cy(), 13.0, 5.0, 0.0, used, c.accent);
+                }
+                let s = ui.spot(pie_r, tr("What takes up space"), 9.0, Act::DiskScan(d.letter));
+                s.tip = Some(tr("What takes up space").into());
+                s.glow = Some(17.0);
             }
             ui.button(foot, None, tr("Free up space"), Kind::Normal, Act::FreeSpace);
         }
@@ -1180,6 +1203,9 @@ pub fn body(ui: &mut Ui, w: &What) {
         What::Widget(Island::Cpu) => return top_body(ui, By::Cpu),
         What::Widget(Island::Gpu) => return top_body(ui, By::Gpu),
         What::Widget(Island::System) => {
+            if st.space.is_some() {
+                return;
+            }
             match st.system_tab {
                 0 => top_body(ui, By::Cpu),
                 1 => top_body(ui, By::Memory),
@@ -1446,6 +1472,41 @@ mod tests {
         st.track.as_mut().unwrap().title = " ".into();
         st.away.clear();
         assert_eq!(shown(&st), [1, 2], "nobody knows which one it is");
+    }
+
+    #[test]
+    fn system_panel_disk_pie_opens_the_space_scan() {
+        let easel = Easel::new();
+        let mut st = example();
+        st.stats.disks = vec![ardor_platform::stats::Disk { letter: 'C', label: "Windows".into(), free: 40 << 30, total: 100 << 30, ..Default::default() }];
+        st.system_tab = 2;
+        let ctx = Ctx { apps: 10, monitor: 1, w: 1920.0, h: 1080.0 };
+        let what = What::Widget(Island::System);
+        let out = easel.draw(&st, ctx, size(&st, ctx, &what), |ui| draw(ui, &what));
+        let pie = out.spots.iter().find(|s| matches!(s.act, Act::DiskScan('C'))).expect("the pie starts a scan");
+        assert_eq!(pie.label, tr("What takes up space"));
+        assert!(pie.tip.is_some());
+        assert!(out.spots.iter().any(|s| matches!(&s.act, Act::Url(url) if url == "C:\\")));
+        assert!(out.spots.iter().any(|s| matches!(s.act, Act::FreeSpace)));
+
+        st.space = Some(SpaceState {
+            token: 1,
+            drive: 'C',
+            root: "C:\\".into(),
+            title: "C:\\".into(),
+            scanning: true,
+            cancel: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            summary: None,
+            scanned: 0,
+            error: None,
+            back: vec![],
+        });
+        let disk = What::Widget(Island::Disk);
+        assert_eq!(size(&st, ctx, &what), size(&st, ctx, &disk));
+        assert_eq!(size(&st, ctx, &what), (350.0, (PAD * 2.0 + 34.0 + 150.0 + 8.0 + 7.0 * 38.0 + 40.0).min(ctx.h - 90.0)));
+        let out = easel.draw(&st, ctx, size(&st, ctx, &what), |ui| draw(ui, &what));
+        assert!(out.spots.iter().any(|s| matches!(s.act, Act::SpaceBack)));
+        assert!(!out.spots.iter().any(|s| matches!(s.act, Act::SystemTab(_))));
     }
 
     #[test]

@@ -1331,6 +1331,10 @@ impl App {
                 let q = self.st.draft(Field::Town).trim().to_string();
                 if q.chars().count() >= 2 {
                     jobs::towns(&self.link, &q);
+                } else if !self.st.towns.is_empty() {
+                    self.st.towns.clear();
+                    // The settings page, where the town is chosen, listens to these.
+                    self.dirty |= topic::VIEW;
                 }
             }
             Tick::Rescan => {
@@ -1621,11 +1625,19 @@ impl App {
                 }
             }
             Ev::Ending => {
+                // Windows may end the session before the next tick or the end of the loop.
+                self.commit_field();
+                if let Some(size) = self.st.size.take() {
+                    self.set(|c| c.general.size = size);
+                }
                 self.screen_time();
                 self.save_now();
             }
             Ev::Call(Call::Quit) => self.quit(),
-            Ev::Call(Call::Show) => self.open(What::Settings(self.st.settings_page), None, None),
+            Ev::Call(Call::Show) => {
+                self.st.settings_anchor = None;
+                self.open(What::Settings(self.st.settings_page), None, None)
+            }
             Ev::Drop(h, load, at, files, pictures, text) => self.dropped(h, load, at, files, pictures, text),
             Ev::Drag(h, load, at) => self.dragged(h, load, at),
             Ev::Ask(h, n, a) => self.asked(h, n, a),
@@ -2336,7 +2348,12 @@ impl App {
             }
             Msg::Here(..) => self.say(tr("Windows does not tell where you are"), tr("Allow location access for desktop apps")),
             Msg::Towns(_, v) => {
-                st.towns = v;
+                // A short or emptied field has no results, even when an answer arrives late.
+                if st.draft(Field::Town).trim().chars().count() >= 2 {
+                    st.towns = v;
+                } else {
+                    st.towns.clear();
+                }
                 self.dirty |= topic::VIEW;
             }
             Msg::Events(_, v) => {
@@ -2423,6 +2440,8 @@ impl App {
             Msg::Kept(Err(e)) => self.say(tr("That did not work"), &e),
             Msg::Loaded(None) => self.say(tr("That did not work"), tr("This file does not hold settings of Ardor")),
             Msg::Loaded(Some(new)) => {
+                // Keep the settings as they were before, in case a wrong file was chosen.
+                let _ = self.st.cfg.save(&util::data_dir().join("settings-before-load.toml"));
                 // Which programs start is not for a file to say that may come from somebody else.
                 self.set(|c| {
                     let general = ardor_core::config::General { welcomed: c.general.welcomed, ..new.general.clone() };
@@ -3598,10 +3617,16 @@ impl App {
         if self.panel() == Some(&What::Widget(Island::Disk)) && what != What::Widget(Island::Disk) {
             self.end_space();
         }
+        // A scan begun from the merged system monitor belongs to that panel as well.
+        if self.panel() == Some(&What::Widget(Island::System)) && self.st.space.is_some() && what != What::Widget(Island::System) {
+            self.end_space();
+        }
         if matches!(what, What::Windows(_)) {
             self.st.snaps = wins::snaps(&self.st.wins, &self.st.snaps);
         }
         let was = std::mem::take(&mut self.soft);
+        // Panels reached from the settings keep the page they came from, so that their way back leads there.
+        self.st.return_page = return_page(self.shown.panel.as_ref().map(|p| &p.what), &what);
         self.shown.panel = Some(Panel { what: what.clone(), monitor, from: from.unwrap_or(rect(0.0, 0.0, 0.0, 0.0)) });
         self.cover();
         if self.screen(monitor).is_some_and(|s| !s.has_bar) {
@@ -3837,10 +3862,12 @@ impl App {
         if self.screen(p.monitor).is_some_and(|s| !s.has_bar) {
             self.aside();
         }
+        self.st.return_page = None;
         match p.what {
             What::Switcher => self.clear_switch(),
             What::Start => self.theirs.closed(),
-            What::Widget(Island::Disk) => self.end_space(),
+            What::Widget(Island::Disk | Island::System) => self.end_space(),
+            What::Settings(_) => self.st.settings_anchor = None,
             _ => {}
         }
         self.commit_field();
@@ -4195,6 +4222,10 @@ impl App {
     }
     /// The screen that tells about what has just come; none if all of them do.
     fn teller(&self) -> Option<isize> {
+        // With a bar only on the main screen, the setting for which screen is hidden and every bar tells.
+        if !self.st.cfg.bar.all_screens {
+            return None;
+        }
         let on = match self.st.cfg.alerts.screen {
             TellOn::All => return None,
             TellOn::Main => self.st.main,
@@ -4686,7 +4717,7 @@ impl App {
         if g(&was) != g(&now) {
             self.take_over();
             self.look_around();
-        } else if was.pill.changes != now.pill.changes {
+        } else if was.pill.changes != now.pill.changes || was.switcher.same_app != now.switcher.same_app {
             self.take_keys();
         }
         if !now.alerts.shots || !now.feeds.clipboard {
@@ -4936,6 +4967,15 @@ impl App {
         // From now on nobody is told that this copy is running, so another one can take its place.
         win::destroy(self.host);
         self.screen_time();
+        // A draft still in a setting field, and a size whose tick has not come yet, are saved too.
+        self.commit_field();
+        if let Some(size) = self.st.size.take() {
+            if self.st.cfg.general.size != size {
+                self.st.cfg.general.size = size;
+                self.st.cfg.repair();
+                self.unsaved.config = true;
+            }
+        }
         self.save_now();
         self.stickies.end();
         audio::stop_listening();
@@ -5449,4 +5489,25 @@ fn an_app_menu_needs_exactly_one_matching_icon() {
     assert_eq!(unique_icon([false, false].into_iter()), None);
     assert_eq!(unique_icon([false, true].into_iter()), Some(1));
     assert_eq!(unique_icon([true, true].into_iter()), None);
+}
+
+/// The settings page a panel opened from there leads back to, if any.
+fn return_page(from: Option<&What>, to: &What) -> Option<Page> {
+    match to {
+        What::Quick(Quick::Tray) | What::Update => match from {
+            Some(What::Settings(page)) => Some(*page),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+#[test]
+fn tray_and_update_panels_opened_from_the_settings_lead_back_there() {
+    let settings = What::Settings(Page::Islands);
+    assert_eq!(return_page(Some(&settings), &What::Quick(Quick::Tray)), Some(Page::Islands));
+    assert_eq!(return_page(Some(&settings), &What::Update), Some(Page::Islands));
+    assert_eq!(return_page(Some(&What::Quick(Quick::Main)), &What::Quick(Quick::Tray)), None);
+    assert_eq!(return_page(Some(&settings), &What::Home), None);
+    assert_eq!(return_page(None, &What::Update), None);
 }

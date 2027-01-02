@@ -949,6 +949,14 @@ impl Bar {
     pub fn has_tray(&self) -> bool {
         self.tray_arrow || !self.tray_pins.is_empty()
     }
+    /// Without a pinned icon or an arrow there is nothing for the island to show, so it leaves the bar.
+    fn drop_orphan_tray(&mut self) {
+        if !self.has_tray() {
+            for z in Self::ZONES {
+                self.row_mut(z).retain(|i| *i != Island::Tray);
+            }
+        }
+    }
     /// What is pinned needs an island. It starts next to the clock, wherever that is.
     pub fn place_tray(&mut self) {
         if self.zone(Island::Tray).is_none() && self.has_tray() {
@@ -960,6 +968,7 @@ impl Bar {
     pub fn toggle_tray_pin(&mut self, key: &str) {
         if self.tray_pins.iter().any(|k| k == key) {
             self.tray_pins.retain(|k| k != key);
+            self.drop_orphan_tray();
         } else {
             self.drop_tray(key, &TrayDrop::Pin(None));
         }
@@ -970,6 +979,7 @@ impl Bar {
         } else {
             self.tray_pins.retain(|k| k != key);
             self.tray_hidden.push(key.to_owned());
+            self.drop_orphan_tray();
         }
     }
     /// Whether what a tray icon says stands next to it. There is only room for that on the bar.
@@ -994,6 +1004,7 @@ impl Bar {
             if !self.tray_hidden.iter().any(|k| k == key) {
                 self.tray_hidden.push(key.to_owned());
             }
+            self.drop_orphan_tray();
             return;
         }
         if let TrayDrop::Swap(other) = to {
@@ -1017,6 +1028,8 @@ impl Bar {
             self.tray_pins.insert(at, key.to_owned());
             self.tray_hidden.retain(|k| k != key);
             self.place_tray();
+        } else {
+            self.drop_orphan_tray();
         }
     }
     fn repair(&mut self) {
@@ -1049,12 +1062,15 @@ impl Bar {
             ids.retain(|id| seen.insert(id.clone()));
         }
         self.tray_hidden.retain(|k| !self.tray_pins.contains(k));
+        self.drop_orphan_tray();
         self.hide_delay_seconds = self.hide_delay_seconds.min(Bar::HIDE_DELAY_MAX);
+        self.edge_glow_seconds = self.edge_glow_seconds.clamp(1, 5);
         self.distance = if self.distance.is_finite() { self.distance.clamp(0.0, Bar::DISTANCE_MAX).round() } else { 8.0 };
         self.height = if self.height.is_finite() { self.height.clamp(Bar::HEIGHT_MIN, Bar::HEIGHT_MAX).round() } else { Bar::HEIGHT };
         self.growth = if self.growth.is_finite() { self.growth.clamp(Bar::GROWTH_MIN, Bar::GROWTH_MAX) } else { 1.4 };
         self.recent = self.recent.min(Bar::RECENT_MAX);
-        self.icon_size = if self.icon_size.is_finite() { self.icon_size.clamp(Bar::ICON_SIZE_MIN, Bar::ICON_SIZE_MAX).round() } else { 26.0 };
+        let widest = self.widest_icon();
+        self.icon_size = if self.icon_size.is_finite() { self.icon_size.clamp(Bar::ICON_SIZE_MIN, widest).round() } else { 26.0_f32.min(widest) };
         self.icon_gap = if !self.icon_gap.is_finite() || self.icon_gap <= 0.0 { 0.0 } else { self.icon_gap.clamp(Bar::ICON_GAP_MIN, Bar::ICON_GAP_MAX).round() };
         self.item_sizes.retain(|k, v| *v != ItemSize::Normal && Island::ALL.iter().any(|i| i.key() == k));
         self.fullscreen_reveal_ms = self.fullscreen_reveal_ms.clamp(Bar::FULLSCREEN_REVEAL_MIN, Bar::FULLSCREEN_REVEAL_MAX);
@@ -1141,6 +1157,23 @@ impl Bar {
     /// What a slider says at `v`, from 0 to 1.
     pub fn recent_at(v: f32) -> u8 {
         (Self::RECENT_MAX as f32 * v).round() as u8
+    }
+    /// Where a spacing stands on its slider, from 0 to 1. The automatic spacing is at the start.
+    pub fn icon_gap_at(gap: f32) -> f32 {
+        if gap > 0.0 {
+            0.04 + (gap - Bar::ICON_GAP_MIN) / (Bar::ICON_GAP_MAX - Bar::ICON_GAP_MIN) * 0.96
+        } else {
+            0.0
+        }
+    }
+    /// The spacing a place on its slider sets, in whole pixels; zero for the automatic spacing.
+    pub fn icon_gap_from(v: f32) -> f32 {
+        let at = (v.clamp(0.0, 1.0) * 100.0).round();
+        if at < 4.0 {
+            0.0
+        } else {
+            Bar::ICON_GAP_MIN + ((at - 4.0) / 96.0 * (Bar::ICON_GAP_MAX - Bar::ICON_GAP_MIN)).round()
+        }
     }
     pub const FULLSCREEN_REVEAL_MIN: u16 = 150;
     pub const FULLSCREEN_REVEAL_MAX: u16 = 1000;
@@ -1903,6 +1936,9 @@ impl Config {
         }
         let size = &mut self.general.size;
         *size = if size.is_finite() { size.clamp(General::SIZE_MIN, General::SIZE_MAX).round() } else { 100.0 };
+        if !self.general.win_key && self.bar.start_button == StartButton::Hidden {
+            self.bar.start_button = StartButton::Ardor;
+        }
         self.bar.repair();
         let mut seen = std::collections::HashSet::new();
         self.quick.tiles.retain(|t| seen.insert(*t));
@@ -1922,6 +1958,9 @@ impl Config {
             let mut seen = std::collections::HashSet::new();
             ids.retain(|id| seen.insert(id.clone()));
         }
+        if !self.alerts.in_pill {
+            self.alerts.card = Corner::Off;
+        }
         self.alerts.seconds = self.alerts.seconds.clamp(2, 60);
         self.alerts.sound_volume = if self.alerts.sound_volume.is_finite() { self.alerts.sound_volume.clamp(0.0, 1.0) } else { 0.7 };
         self.home.focus_minutes = self.home.focus_minutes.clamp(1, 240);
@@ -1934,6 +1973,16 @@ impl Config {
         self.home.break_minutes = self.home.break_minutes.clamp(0, 60);
         self.home.remind_minutes = self.home.remind_minutes.clamp(0, 24 * 60);
         self.home.timers = self.home.timers.map(|m| m.clamp(1, 180));
+        let mut seen = std::collections::HashSet::new();
+        self.games.exes.retain_mut(|exe| {
+            let trimmed = exe.trim().to_owned();
+            if trimmed.is_empty() || !seen.insert(trimmed.to_lowercase()) {
+                return false;
+            }
+            *exe = trimmed;
+            true
+        });
+        self.feeds.forget_days = self.feeds.forget_days.min(30);
         self.feeds.remember = self.feeds.remember.clamp(10, 1000);
     }
     /// The settings after somebody else changed the file. `None` while it is not whole: an editor may be halfway through, and a slip
@@ -1947,6 +1996,24 @@ impl Config {
         let t: toml::Table = text.trim_start_matches('\u{feff}').parse().ok()?;
         let ours = toml::Table::try_from(Config::default()).ok()?;
         t.iter().any(|(k, v)| v.is_table() && ours.contains_key(k)).then(|| Config::parse(text.trim_start_matches('\u{feff}')))
+    }
+    /// Settings from a file that the user picked, over these. Sections the file leaves out stay as they are, and of a
+    /// section it names only the keys it has change. `None` if the file has no section of ours.
+    pub fn given_over(&self, text: &str) -> Option<Config> {
+        let text = text.trim_start_matches('\u{feff}');
+        let given: toml::Table = text.parse().ok()?;
+        let ours = toml::Table::try_from(Config::default()).ok()?;
+        if !given.iter().any(|(k, v)| v.is_table() && ours.contains_key(k)) {
+            return None;
+        }
+        let mut merged = toml::Table::try_from(self).ok()?;
+        for (section, value) in given {
+            let (Some(theirs), Some(ours)) = (value.as_table(), merged.get_mut(&section).and_then(|s| s.as_table_mut())) else { continue };
+            for (key, value) in theirs {
+                ours.insert(key.clone(), value.clone());
+            }
+        }
+        Some(Config::parse(&merged.to_string()))
     }
     /// The same with one thing changed, written like `status.date="full"`.
     pub fn with(&self, change: &str) -> Option<Config> {
@@ -1962,12 +2029,26 @@ impl Config {
         let (Ok(mut t), Ok(first)) = (toml::Table::try_from(self), toml::Table::try_from(Config::default())) else { return self.clone() };
         for (section, key) in keys.iter().filter_map(|k| k.split_once('.')) {
             let Some(part) = t.get_mut(section).and_then(|s| s.as_table_mut()) else { continue };
+            // What one screen differs in belongs to the page that sets it: where it stands and hides, or what it leaves out.
+            if let Some(field) = key.strip_prefix("screens.").filter(|_| section == "bar") {
+                if let Some(screens) = part.get_mut("screens").and_then(|s| s.as_table_mut()) {
+                    for (_, s) in screens.iter_mut() {
+                        if let Some(s) = s.as_table_mut() {
+                            s.remove(field);
+                        }
+                    }
+                }
+                continue;
+            }
             match first.get(section).and_then(|s| s.get(key)) {
                 Some(v) => part.insert(key.into(), v.clone()),
                 None => part.remove(key),
             };
         }
         let mut c = Config::parse(&t.to_string());
+        if keys.contains(&"bar.order") || keys.contains(&"bar.saved_middle") {
+            c.bar.saved_middle = None;
+        }
         if keys.contains(&"bar.order") {
             // What is pinned stays, and has to be somewhere.
             c.bar.place_tray();
@@ -2038,6 +2119,13 @@ mod tests {
         assert_eq!(Config::parse("[bar]\nicon_gap = -3").bar.icon_gap, 0.0);
         let reset = chosen.reset(&["bar.icon_gap"]);
         assert_eq!(reset.bar.icon_gap, 0.0);
+        // Every spacing the slider can show comes back from where it stands, including the smallest.
+        assert_eq!((Bar::icon_gap_at(0.0), Bar::icon_gap_from(0.0)), (0.0, 0.0));
+        assert_eq!(Bar::icon_gap_from(0.04), Bar::ICON_GAP_MIN);
+        for gap in Bar::ICON_GAP_MIN as u32..=Bar::ICON_GAP_MAX as u32 {
+            let at = Bar::icon_gap_at(gap as f32);
+            assert_eq!(Bar::icon_gap_from(at), gap as f32, "{gap} at {at}");
+        }
     }
     #[test]
     fn a_time_zone_has_one_clock() {
@@ -2467,14 +2555,15 @@ mod tests {
         assert_eq!(c.bar.tray_pins, ["guid:2222"]);
         c.bar.order.rotate_left(1);
         c.bar.toggle_tray_pin("guid:2222");
+        assert_eq!(c.bar.zone(Island::Tray), None, "the island goes with the last pin");
         c.bar.toggle_tray_pin("app:chat:1");
-        assert_eq!(c.bar.order.last(), Some(&Island::Tray));
+        assert!(c.bar.order.windows(2).any(|pair| pair == [Island::Tray, Island::Status]));
         assert_eq!(c.bar.order.iter().filter(|i| **i == Island::Tray).count(), 1);
     }
     #[test]
     fn an_island_is_in_one_row_only() {
         use Island::*;
-        let mut c = Config::parse("[bar]\nleft = ['disk', 'disk', 'tray']\nright = ['tray', 'status']\norder = ['disk', 'pill', 'status', 'apps', 'cpu']").bar;
+        let mut c = Config::parse("[bar]\ntray_arrow = true\nleft = ['disk', 'disk', 'tray']\nright = ['tray', 'status']\norder = ['disk', 'pill', 'status', 'apps', 'cpu']").bar;
         assert_eq!((&c.left[..], &c.order[..], &c.right[..]), (&[Disk, Tray][..], &[Pill, Apps, Cpu][..], &[Status][..]));
         assert_eq!(c.islands().collect::<Vec<_>>(), [Disk, Tray, Pill, Apps, Cpu, Status]);
         c.put(Github, Some(Zone::Right));
@@ -2748,7 +2837,7 @@ mod tests {
     #[test]
     fn one_unknown_entry_does_not_cost_the_list() {
         // An island of a newer version, after going back to this one.
-        let c = Config::parse("[bar]\norder = [\"tray\", \"status\", \"from-tomorrow\", \"apps\", \"pill\"]\npins = [\"a\", 7, \"b\"]\n");
+        let c = Config::parse("[bar]\ntray_arrow = true\norder = [\"tray\", \"status\", \"from-tomorrow\", \"apps\", \"pill\"]\npins = [\"a\", 7, \"b\"]\n");
         assert_eq!(c.bar.order, [Island::Tray, Island::Status, Island::Apps, Island::Pill]);
         assert_eq!(c.bar.pins, Some(vec!["a".into(), "b".into()]));
         let c = Config::parse("[ai.accounts]\nclaude = \"hidden\"\ncodex = \"somewhere\"\n");
@@ -2841,5 +2930,128 @@ mod tests {
         assert_eq!(c.bar.zone(Island::Pill), None);
         let reparsed = Config::parse(&toml::to_string_pretty(&c).unwrap());
         assert_eq!(reparsed.bar.zone(Island::Pill), None);
+    }
+    #[test]
+    fn alerts_without_the_pill_have_no_card() {
+        let c = Config::parse("[alerts]\nin_pill = false\ncard = \"top-left\"");
+        assert_eq!((c.alerts.in_pill, c.alerts.card), (false, Corner::Off));
+        let c = Config::parse("[alerts]\nin_pill = true\ncard = \"top-left\"");
+        assert_eq!(c.alerts.card, Corner::TopLeft);
+        let mut c = Config::parse("[alerts]\ncard = \"bottom-right\"");
+        c.alerts.in_pill = false;
+        c.repair();
+        assert_eq!(c.alerts.card, Corner::Off);
+    }
+    #[test]
+    fn the_start_button_shows_when_the_windows_key_is_off() {
+        let c = Config::parse("[general]\nwin_key = false\n[bar]\nstart_button = \"hidden\"");
+        assert_eq!(c.bar.start_button, StartButton::Ardor);
+        let c = Config::parse("[general]\nwin_key = true\n[bar]\nstart_button = \"hidden\"");
+        assert_eq!(c.bar.start_button, StartButton::Hidden);
+        let c = Config::parse("[general]\nwin_key = false\n[bar]\nstart_button = \"picture\"");
+        assert_eq!(c.bar.start_button, StartButton::Picture);
+    }
+    #[test]
+    fn stored_app_icon_size_fits_the_bar_height() {
+        let b = Config::parse("[bar]\nheight = 32\nicon_size = 30").bar;
+        assert_eq!((b.icon_size, b.icon()), (24.0, 24.0));
+        let b = Config::parse("[bar]\nheight = 32").bar;
+        assert_eq!((b.icon_size, b.icon()), (24.0, 24.0));
+        let b = Config::parse("[bar]\nheight = 64\nicon_size = 30").bar;
+        assert_eq!((b.icon_size, b.icon()), (30.0, 30.0));
+        let b = Config::parse("[bar]\nheight = 40\nicon_size = 999").bar;
+        assert_eq!((b.icon_size, b.icon()), (32.0, 32.0));
+    }
+    #[test]
+    fn edge_glow_and_forget_days_stay_in_range() {
+        let edge = |v: &str| Config::parse(&format!("[bar]\nedge_glow_seconds = {v}")).bar.edge_glow_seconds;
+        assert_eq!(["0", "1", "2", "5", "9", "255"].map(edge), [1, 1, 2, 5, 5, 5]);
+        let days = |v: &str| Config::parse(&format!("[feeds]\nforget_days = {v}")).feeds.forget_days;
+        assert_eq!(["0", "1", "7", "30", "31", "365"].map(days), [0, 1, 7, 30, 30, 30]);
+    }
+    #[test]
+    fn the_tray_island_follows_its_pins() {
+        use Island::*;
+        let mut b = Config::parse("[bar]\norder = [\"status\", \"pill\", \"apps\"]").bar;
+        b.toggle_tray_pin("app:chat:1");
+        assert!(b.zone(Tray).is_some());
+        b.toggle_tray_pin("app:chat:1");
+        assert_eq!(b.zone(Tray), None);
+        // The arrow is reason enough to keep it.
+        b.tray_arrow = true;
+        b.toggle_tray_pin("app:chat:1");
+        b.toggle_tray_pin("app:chat:1");
+        assert!(b.zone(Tray).is_some());
+        // Hiding and dropping the last pin take it away as well.
+        b.tray_arrow = false;
+        b.toggle_tray_pin("app:mail:1");
+        b.toggle_tray_hidden("app:mail:1");
+        assert_eq!(b.zone(Tray), None);
+        b.toggle_tray_pin("app:chat:1");
+        b.drop_tray("app:chat:1", &TrayDrop::Out);
+        assert_eq!(b.zone(Tray), None);
+        b.toggle_tray_pin("app:chat:1");
+        b.drop_tray("app:chat:1", &TrayDrop::Hide);
+        assert_eq!(b.zone(Tray), None);
+        // Repair removes an island that has nothing behind it, but not one the arrow uses.
+        let b = Config::parse("[bar]\norder = [\"status\", \"tray\", \"pill\", \"apps\"]").bar;
+        assert_eq!(b.zone(Tray), None);
+        let b = Config::parse("[bar]\nleft = [\"tray\"]\nright = [\"status\", \"tray\"]\norder = [\"pill\", \"apps\"]").bar;
+        assert_eq!(b.zone(Tray), None);
+        let b = Config::parse("[bar]\ntray_arrow = true\norder = [\"status\", \"tray\", \"pill\", \"apps\"]").bar;
+        assert_eq!(b.zone(Tray), Some(Zone::Middle));
+    }
+    #[test]
+    fn resetting_the_bar_layout_drops_the_saved_middle_layout() {
+        let mut c = Config::default();
+        c.bar.arrange(Layout::Windows);
+        assert!(c.bar.saved_middle.is_some());
+        assert!(c.reset(&["bar.order"]).bar.saved_middle.is_none());
+        let mut c = Config::default();
+        c.bar.arrange(Layout::Windows);
+        assert!(c.reset(&["bar.saved_middle"]).bar.saved_middle.is_none());
+        let mut c = Config::default();
+        c.bar.arrange(Layout::Windows);
+        assert!(c.reset(&["look.tint"]).bar.saved_middle.is_some(), "an unrelated reset keeps it");
+    }
+    #[test]
+    fn per_screen_settings_are_reset_only_by_the_page_that_sets_them() {
+        let mut c = Config::default();
+        c.bar.on_screen("tv", |s| {
+            s.edge = Some(Edge::Top);
+            s.hide = Some(Hide::Always);
+            s.without = vec![Island::Network];
+        });
+        let bar = c.reset(&["bar.screens.edge", "bar.screens.hide"]);
+        let tv = bar.bar.screens.get("tv").unwrap();
+        assert_eq!((tv.edge, tv.hide, tv.without.as_slice()), (None, None, &[Island::Network][..]));
+        let islands = c.reset(&["bar.screens.without"]);
+        let tv = islands.bar.screens.get("tv").unwrap();
+        assert_eq!((tv.edge, tv.hide, tv.without.len()), (Some(Edge::Top), Some(Hide::Always), 0));
+        let all = c.reset(&["bar.screens.edge", "bar.screens.hide", "bar.screens.without"]);
+        assert!(all.bar.screens.is_empty(), "a screen like all the others is not kept");
+    }
+    #[test]
+    fn settings_from_a_partial_file_keep_the_rest() {
+        let base = Config::parse("[bar]\nheight = 48.0\n[look]\ntint = 0.9\n");
+        let merged = base.given_over("[bar]\nhide = \"always\"").unwrap();
+        assert_eq!((merged.bar.height, merged.look.tint, merged.bar.hide), (48.0, 0.9, Hide::Always));
+        assert_eq!(merged.bar.edge, base.bar.edge);
+        // What a section does not name keeps its value too.
+        let merged = base.given_over("[bar]\nheight = 40.0\n").unwrap();
+        assert_eq!((merged.bar.height, merged.bar.hide, merged.look.tint), (40.0, base.bar.hide, 0.9));
+        for bad in ["", "not toml [", "[package]\nname = \"ardor\"", "bar = 3", "[bar"] {
+            assert_eq!(base.given_over(bad), None, "{bad:?}");
+        }
+        let full = base.text().unwrap();
+        assert_eq!(Config::given(&full), Some(base.clone()));
+        assert_eq!(base.given_over(&full), Some(base));
+        assert_eq!(Config::given("[bar]\nhide = \"always\"").unwrap().bar.hide, Hide::Always);
+    }
+    #[test]
+    fn game_programs_are_trimmed_and_unique() {
+        let c = Config::parse("[games]\nexes = [\" Game.exe \", \"\", \"game.exe\", \"Other.exe\", \"OTHER.EXE\", \"  \"]");
+        assert_eq!(c.games.exes, ["Game.exe", "Other.exe"]);
+        assert_eq!(Config::parse(&toml::to_string_pretty(&c).unwrap()).games.exes, ["Game.exe", "Other.exe"]);
     }
 }

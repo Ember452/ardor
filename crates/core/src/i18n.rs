@@ -467,9 +467,16 @@ pub fn together(s: String) -> String {
 pub fn tr(en: &'static str) -> &'static str {
     current().texts().one.get(en).copied().unwrap_or(en)
 }
-/// The English text behind one that `tr` gave out, or nothing if it is English already.
+/// Every English text behind one that `tr` gave out, in alphabetical order. Several may share a translation.
+pub fn english_all(shown: &str) -> Vec<&'static str> {
+    let mut all: Vec<&'static str> = current().texts().one.iter().filter(|(_, t)| **t == shown).map(|(en, _)| *en).collect();
+    all.sort_unstable();
+    all
+}
+/// The English text behind one that `tr` gave out, or nothing if it is English already. Of several, the first in
+/// alphabetical order.
 pub fn english(shown: &str) -> Option<&'static str> {
-    current().texts().one.iter().find(|(_, t)| **t == shown).map(|(en, _)| *en)
+    english_all(shown).into_iter().next()
 }
 /// Whether a text is translated anywhere: Chinese has it. A new text goes there first, so one without it is nowhere yet.
 pub fn translated(en: &str) -> bool {
@@ -752,6 +759,31 @@ pub(crate) mod tests {
         assert_eq!((long_date(crate::date::Date::new(2027, 1, 1)), pair("Wi-Fi", 1)), ("vendredi 1er janvier".into(), "Wi-Fi\u{a0}: 1".into()));
         assert_eq!(crate::calendars::Day::read("1|rajab|rajab|1448|1 rajab|1/7/1448").unwrap().full, "1er rajab");
         assert_eq!(weekday_and_day(4, "1", "farvardin"), "vendredi 1er farvardin");
+        set_language("en");
+    }
+    #[test]
+    fn reverse_lookup_finds_every_english_text_and_is_stable() {
+        let _g = alone();
+        set_language("en");
+        assert_eq!(english_all("Fonts"), Vec::<&'static str>::new());
+        assert_eq!(english("Fonts"), None);
+        set_language("zh-cn");
+        // Chinese uses the same word for several English texts.
+        for (shown, all) in [
+            ("字体", &["Fonts", "Typeface"][..]),
+            ("任务栏", &["Bar", "On the bar", "Taskbar"][..]),
+            ("速度", &["Speed", "Speeds"][..]),
+            ("磁盘", &["Disk", "Disks"][..]),
+            ("下载", &["Download", "Downloads"][..]),
+            ("胶囊", &["Capsule", "Pill"][..]),
+        ] {
+            assert_eq!(english_all(shown), all, "{shown}");
+            assert_eq!(english(shown), Some(all[0]), "{shown}");
+            let first = english(shown);
+            assert!((0..20).all(|_| english(shown) == first), "{shown}: not stable");
+        }
+        assert!(english_all("not translated at all").is_empty());
+        assert_eq!(english("not translated at all"), None);
         set_language("en");
     }
     #[test]

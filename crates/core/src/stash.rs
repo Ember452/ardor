@@ -314,6 +314,7 @@ fn lasting<S: Serializer>(items: &[StashItem], s: S) -> Result<S::Ok, S::Error> 
 
 impl Stash {
     /// How many are kept unless something else is wanted, not counting pinned ones: pictures, and everything else.
+    #[cfg(test)]
     pub const PICTURES: usize = Self::pictures(Self::OTHERS);
     pub const OTHERS: usize = 150;
     /// How much all of them may take.

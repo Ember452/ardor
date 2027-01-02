@@ -963,12 +963,12 @@ pub fn keep_settings(link: &Link, cfg: Config) {
         }
     });
 }
-/// Read them from such a file.
-pub fn load_settings(link: &Link) {
+/// Read them from such a file, keeping everything the file leaves out.
+pub fn load_settings(link: &Link, cfg: Config) {
     let link = link.clone();
     thread("settings", move || {
         if let Some(p) = crate::pick::settings(false) {
-            link.send(Msg::Loaded(std::fs::read_to_string(p).ok().and_then(|t| Config::given(&t)).map(Box::new)));
+            link.send(Msg::Loaded(std::fs::read_to_string(p).ok().and_then(|t| cfg.given_over(&t)).map(Box::new)));
         }
     });
 }

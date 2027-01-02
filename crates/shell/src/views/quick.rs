@@ -206,7 +206,7 @@ pub fn tile(t: Tile) -> (char, &'static str) {
         Tile::Power => (g::SPEED, tr("Power")),
         Tile::Vpn => (g::VPN, "VPN"),
         Tile::Quiet => (g::BELL, tr("Do not disturb")),
-        Tile::Focus => (g::FOCUS, tr("Focus")),
+        Tile::Focus => (g::FOCUS, tr("Focus timer")),
         Tile::Theme => (g::BRUSH, tr("Theme")),
         Tile::Screenshot => (g::PICTURE, tr("Screenshot")),
         Tile::ColourPicker => (g::PICKER, tr("Colour picker")),
@@ -356,7 +356,12 @@ pub fn draw(ui: &mut Ui, q: Quick) {
 fn head(ui: &mut Ui, a: &mut Rect, title: &str, switch: Option<(bool, Act)>) {
     let mut h = a.cut_top(36.0);
     a.cut_top(12.0);
-    ui.icon_button(h.cut_left(34.0).center(32.0, 32.0), g::BACK, tr("Back"), Act::Open(What::Quick(Quick::Main)));
+    // A page reached from the settings leads back there; otherwise to the list of quick settings.
+    let back = match ui.st.return_page {
+        Some(p) => Act::Open(What::Settings(p)),
+        None => Act::Open(What::Quick(Quick::Main)),
+    };
+    ui.icon_button(h.cut_left(34.0).center(32.0, 32.0), g::BACK, tr("Back"), back);
     h.cut_left(8.0);
     if let Some((on, act)) = switch {
         ui.toggle(h.cut_right(46.0), 0.0, 12.0, on, title, act);
@@ -428,7 +433,7 @@ fn small(ui: &mut Ui, r: Rect, t: Tile, glyph: char, label: &str, on: Option<boo
     let s = ui.spot(r, label, 15.0, act);
     s.alt = page(t);
     if let Some(v) = on {
-        if !matches!(s.act, Act::Open(_)) {
+        if !matches!(s.act, Act::Open(_) | Act::Url(_)) {
             s.role = Role::Toggle(v);
         }
     }
@@ -560,7 +565,7 @@ fn wide_tile(ui: &mut Ui, r: Rect, t: Tile) {
         }
         Tile::Cast => wide(ui, r, t, glyph, name, "", false, Act::Url("ms-settings-connectabledevices:devicediscovery".into()), None),
         Tile::Project => wide(ui, r, t, glyph, name, "", false, Act::Url(ardor_platform::util::system("DisplaySwitch.exe")), None),
-        Tile::Accessibility => wide(ui, r, t, glyph, name, "", false, page(t), None),
+        Tile::Accessibility => wide(ui, r, t, glyph, name, "", false, open(Quick::Aids), Some(page(t))),
     }
 }
 
@@ -1631,6 +1636,52 @@ mod tests {
             let below = out.spots.iter().filter(|s| s.r.y >= slider.bottom() && s.r.h == SMALL.1).count();
             assert_eq!((above, below), (wide.len(), Tile::ALL.len() - wide.len()));
         }
+    }
+    #[test]
+    fn wide_accessibility_opens_aids_and_keeps_windows_settings_as_more() {
+        use crate::ui::tests::{screen, state, Easel};
+        let mut st = state();
+        st.cfg.quick.tiles = vec![Tile::Accessibility];
+        st.cfg.quick.wide = vec![Tile::Accessibility];
+        let ctx = screen(1080.0);
+        let out = Easel::new().draw(&st, ctx, size(&st, ctx, Quick::Main), |ui| draw(ui, Quick::Main));
+        let spot = out.spots.iter().find(|s| matches!(s.act, Act::Open(What::Quick(Quick::Aids)))).expect("the tile opens Accessibility");
+        assert!(matches!(spot.role, Role::Button));
+        assert!(matches!(&spot.alt, Act::Url(url) if url == "ms-settings:easeofaccess"));
+        assert_eq!(out.spots.iter().filter(|s| matches!(&s.act, Act::Url(url) if url == "ms-settings:easeofaccess")).count(), 1, "the arrow keeps Windows settings");
+    }
+    #[test]
+    fn battery_saver_small_tile_is_a_button_not_a_toggle() {
+        use crate::ui::tests::{screen, state, Easel};
+        let mut st = state();
+        st.battery = Some(ardor_platform::power::Battery { percent: 78, charging: false, plugged: false, saver: false, minutes: None });
+        st.cfg.quick.tiles = vec![Tile::BatterySaver, Tile::Quiet];
+        st.cfg.quick.wide = vec![];
+        let ctx = screen(1080.0);
+        let out = Easel::new().draw(&st, ctx, size(&st, ctx, Quick::Main), |ui| draw(ui, Quick::Main));
+        let saver = out.spots.iter().find(|s| matches!(&s.act, Act::Url(url) if url == "ms-settings:batterysaver")).expect("the battery saver tile");
+        assert!(matches!(saver.role, Role::Button), "it only opens Windows settings");
+        let quiet = out.spots.iter().find(|s| s.label == tr("Do not disturb")).expect("the quiet tile");
+        assert!(matches!(quiet.role, Role::Toggle(_)), "a switch is still a switch");
+    }
+    #[test]
+    fn a_quick_page_reached_from_the_settings_returns_there() {
+        use crate::ui::tests::{screen, state, Easel};
+        let easel = Easel::new();
+        let mut st = state();
+        let ctx = screen(1080.0);
+        st.return_page = Some(Page::Islands);
+        let out = easel.draw(&st, ctx, size(&st, ctx, Quick::Aids), |ui| draw(ui, Quick::Aids));
+        let back = out.spots.iter().find(|s| s.label == tr("Back")).expect("the page has a way back");
+        assert!(matches!(&back.act, Act::Open(What::Settings(Page::Islands))));
+        st.return_page = None;
+        let out = easel.draw(&st, ctx, size(&st, ctx, Quick::Aids), |ui| draw(ui, Quick::Aids));
+        let back = out.spots.iter().find(|s| s.label == tr("Back")).unwrap();
+        assert!(matches!(&back.act, Act::Open(What::Quick(Quick::Main))));
+    }
+    #[test]
+    fn the_focus_tile_says_what_it_starts() {
+        assert_eq!(tile(Tile::Focus).1, tr("Focus timer"));
     }
     #[test]
     fn wide_tile_labels_stop_before_the_arrow_button() {

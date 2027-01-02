@@ -404,10 +404,6 @@ fn consent_class(h: HWND) -> bool {
 pub fn is_consent(h: isize) -> bool {
     h != 0 && minimized(h) && consent_class(hwnd(h))
 }
-/// That window, wherever it is. It never joins the task list, so it is looked up on its own, by its class.
-pub fn consent_window() -> Option<isize> {
-    unsafe { FindWindowW(w!("$$$Secure UAP Dummy Window Class For Interim Dialog"), PCWSTR::null()).ok().filter(|h| !h.is_invalid()).map(id) }
-}
 pub fn activate(h: isize) {
     unsafe {
         let w = hwnd(h);

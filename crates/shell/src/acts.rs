@@ -148,6 +148,14 @@ impl App {
         if chosen {
             self.close_menu();
         }
+        // Using another control on the settings page takes the draft of the setting field that had the caret.
+        if !matches!(a, Act::Field(_) | Act::Submit(_) | Act::None | Act::Slide(_)) {
+            self.commit_setting_field();
+        }
+        // A mark of a search result is left as soon as anything else is chosen, unless that is the result itself.
+        if !matches!(&a, Act::SettingsHit(..)) {
+            self.st.settings_anchor = None;
+        }
         let done = chosen && brings_nothing(&a);
         match a {
             Act::None | Act::Slide(_) => {}
@@ -170,6 +178,10 @@ impl App {
             }
             // It must not take the keyboard from whatever the screenshot is for.
             Act::Open(What::Shot) => self.open_soft(What::Shot, at.monitor, at.from),
+            Act::SettingsHit(p, title) => {
+                self.st.settings_anchor = Some(title);
+                self.open(What::Settings(p), Some(at.monitor), None)
+            }
             Act::Open(w) => {
                 let from = matches!(w, What::Windows(_)).then_some(at.from);
                 self.open(w, Some(at.monitor), from)
@@ -1013,7 +1025,7 @@ impl App {
             }
             Act::LoadSettings => {
                 self.close(false);
-                jobs::load_settings(&self.link);
+                jobs::load_settings(&self.link, self.st.cfg.clone());
             }
             Act::Claude(to) => {
                 let done = if to == Claude::Code { crate::install::claude_setup() } else { crate::install::claude_undo() };
@@ -1450,6 +1462,19 @@ impl App {
                     self.say(tr("There is no such file"), &from);
                 }
             }
+            Field::Game => {
+                // Explorer copies paths in quotes.
+                let name = text.trim_matches('"').trim().to_string();
+                if !name.is_empty() {
+                    clear(self);
+                    self.set_field(None);
+                    self.set(|c| {
+                        if !c.games.exes.iter().any(|e| e.eq_ignore_ascii_case(&name)) {
+                            c.games.exes.push(name);
+                        }
+                    });
+                }
+            }
             Field::Name | Field::Words | Field::Engine | Field::Github => self.set_field(None),
         }
     }
@@ -1482,6 +1507,13 @@ impl App {
                 self.set(|c| c.feeds.github = name)
             }
             _ => {}
+        }
+    }
+    /// Leave a setting text field whose draft takes effect when it is left, as clicking another control does.
+    pub(crate) fn commit_setting_field(&mut self) {
+        if self.st.field.is_some_and(setting_field) {
+            self.commit_field();
+            self.set_field(None);
         }
     }
 
@@ -1550,6 +1582,11 @@ fn uses_windows_start(windows_start: bool, win_key: bool) -> bool {
     windows_start || !win_key
 }
 
+/// Setting fields whose draft takes effect when they are left, and never the searches and other live fields.
+fn setting_field(f: Field) -> bool {
+    matches!(f, Field::Name | Field::Words | Field::Engine | Field::Github)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1587,5 +1624,28 @@ mod tests {
         assert!(uses_windows_start(true, true));
         assert!(uses_windows_start(false, false));
         assert!(uses_windows_start(true, false));
+    }
+    #[test]
+    fn only_setting_fields_are_committed_by_another_control() {
+        for f in [Field::Name, Field::Words, Field::Engine, Field::Github] {
+            assert!(setting_field(f), "{f:?} takes effect when left");
+        }
+        for f in [
+            Field::Search,
+            Field::Find,
+            Field::Filter,
+            Field::Clips,
+            Field::Town,
+            Field::Game,
+            Field::FolderName,
+            Field::Todo,
+            Field::Agenda,
+            Field::Timer,
+            Field::WifiPassword,
+            Field::Calendar,
+            Field::Limits,
+        ] {
+            assert!(!setting_field(f), "{f:?} is not committed by clicking elsewhere");
+        }
     }
 }
