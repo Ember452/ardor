@@ -3444,6 +3444,10 @@ impl App {
                             self.st.night = os::night::get();
                         }
                         let _ = self.to.net.send(net::Cmd::Refresh);
+                        // Have the list ready before anybody goes on to the Wi-Fi page.
+                        if self.st.net.wifi == Some(true) {
+                            let _ = self.to.net.send(net::Cmd::Scan);
+                        }
                         // The tile names the one that is connected.
                         let _ = self.to.net.send(net::Cmd::Devices);
                     }
