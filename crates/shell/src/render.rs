@@ -540,6 +540,10 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
             What::Quick(Quick::Wifi)
         }
         "bluetooth" => What::Quick(Quick::Bluetooth),
+        "bluetooth-forget" => {
+            st.unpair_ask = Some(st.net.devices[1].ids.clone());
+            What::Quick(Quick::Bluetooth)
+        }
         "bluetooth-asked" => {
             st.net.asked = [(1, false, false), (2, true, false), (3, true, true)].map(|(n, connect, failed)| os::net::Asked { device: n, connect, failed }).into();
             What::Quick(Quick::Bluetooth)
@@ -1268,7 +1272,7 @@ pub fn demo(dark: bool, wall: Option<&str>, accent: Option<Color>) -> State {
         stepped: None,
     };
     let wifi = |s: &str, signal, secure, known, connected| os::net::Wifi { ssid: s.into(), signal, secure, known, connected, profile: String::new() };
-    let bt = |n: u128, name: &str, kind, connected, battery| os::net::Bluetooth { name: name.into(), connected, battery, kind, container: n, audio: n < 4 };
+    let bt = |n: u128, name: &str, kind, connected, battery| os::net::Bluetooth { name: name.into(), connected, battery, kind, container: n, audio: n < 4, ids: vec![name.into()] };
     // The filters are not ours to switch here, and one has not worked.
     let aid = |aid| Switch { aid, on: aid == Aid::Magnifier, ours: aid != Aid::ColourFilters, busy: false, failed: aid == Aid::StickyKeys };
     st.aids.found(Aid::ALL.map(aid).into());

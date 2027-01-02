@@ -67,6 +67,7 @@ Disconnecting… = 正在断开连接…
 Disconnect = 断开连接
 Forget = 忘记
 Forget this network? = 忘记此网络？
+Forget this device? = 忘记此设备？
 Not connected = 未连接
 No internet = 无 Internet
 Sign-in needed = 需要登录
