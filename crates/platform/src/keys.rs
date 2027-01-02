@@ -2,7 +2,8 @@
 //! rest of the program does, typing stays immediate.
 use crate::Post;
 use std::cell::RefCell;
-use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicU8, Ordering::Relaxed};
+use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU32, AtomicU64, AtomicU8, Ordering::Relaxed};
+use windows::core::w;
 use windows::Win32::Foundation::*;
 use windows::Win32::System::SystemInformation::GetTickCount64;
 use windows::Win32::System::Threading::*;
@@ -61,6 +62,8 @@ pub static ALT_TAB: AtomicBool = AtomicBool::new(false);
 pub static SAME_APP: AtomicBool = AtomicBool::new(false);
 pub static VOLUME: AtomicBool = AtomicBool::new(false);
 pub static CLIPS: AtomicBool = AtomicBool::new(false);
+/// Win+1…9, with and without Shift.
+pub static NUMBERS: AtomicBool = AtomicBool::new(false);
 pub static SEARCH: AtomicBool = AtomicBool::new(false);
 pub static NOTES: AtomicBool = AtomicBool::new(false);
 /// Whether anybody wants to know of `Key::Language`: 1 for another language, 2 also for another way to write the same one.
@@ -74,6 +77,100 @@ pub static SWITCHING: AtomicBool = AtomicBool::new(false);
 static THREAD: AtomicU32 = AtomicU32::new(0);
 /// When keys for a screenshot were pressed last, in milliseconds since the start of Windows; 0 for never.
 static SNIP: AtomicU64 = AtomicU64::new(0);
+/// Invisible window that briefly takes focus when Win is pressed over an elevated window, so the
+/// hook can see the release and combinations before Windows opens Start.
+static DECOY: AtomicIsize = AtomicIsize::new(0);
+/// Window that had focus before `DECOY` stepped in.
+static BEHIND: AtomicIsize = AtomicIsize::new(0);
+const HOTKEY_LWIN: i32 = 10;
+const HOTKEY_RWIN: i32 = 11;
+const WM_SYNC_HOTKEYS: u32 = WM_APP + 1;
+
+/// Whom the keyboard really belongs to, if `front` is the invisible decoy window.
+pub fn behind(front: isize) -> isize {
+    if front != 0 && front == DECOY.load(Relaxed) {
+        BEHIND.load(Relaxed)
+    } else {
+        front
+    }
+}
+fn stepped_in() -> bool {
+    let d = DECOY.load(Relaxed);
+    d != 0 && unsafe { GetForegroundWindow() }.0 as isize == d
+}
+/// Register or unregister the Win-key hotkeys on the hook thread to match `WIN && !THEIR_START`.
+pub fn sync_win_hotkeys() {
+    let t = THREAD.load(Relaxed);
+    if t != 0 {
+        unsafe {
+            let _ = PostThreadMessageW(t, WM_SYNC_HOTKEYS, WPARAM(0), LPARAM(0));
+        }
+    }
+}
+fn apply_win_hotkeys(registered: &mut bool) {
+    let want = WIN.load(Relaxed) && !THEIR_START.load(Relaxed) && DECOY.load(Relaxed) != 0;
+    if want == *registered {
+        return;
+    }
+    if want {
+        let mut ok = true;
+        for (id, v) in [(HOTKEY_LWIN, VK_LWIN), (HOTKEY_RWIN, VK_RWIN)] {
+            ok &= unsafe { RegisterHotKey(None, id, MOD_WIN | MOD_NOREPEAT, v.0 as u32) }.is_ok();
+        }
+        if !ok {
+            // Another program may hold one of them. Leave neither registered so the next sync retries.
+            for id in [HOTKEY_LWIN, HOTKEY_RWIN] {
+                let _ = unsafe { UnregisterHotKey(None, id) };
+            }
+        }
+        *registered = ok;
+    } else {
+        for id in [HOTKEY_LWIN, HOTKEY_RWIN] {
+            let _ = unsafe { UnregisterHotKey(None, id) };
+        }
+        *registered = false;
+    }
+}
+/// `WM_HOTKEY` fires even when an elevated window blocks `WH_KEYBOARD_LL`. If the hook has not
+/// already seen Win go down, briefly focus `DECOY` so the hook receives the rest of the sequence.
+fn step_in(vk: u16) {
+    if !WIN.load(Relaxed) || THEIR_START.load(Relaxed) || STATE.with_borrow(|s| s.0.win) {
+        return;
+    }
+    let d = DECOY.load(Relaxed);
+    if d == 0 {
+        return;
+    }
+    let prev = unsafe { GetForegroundWindow() }.0 as isize;
+    BEHIND.store(prev, Relaxed);
+    let _ = unsafe { SetForegroundWindow(HWND(d as _)) };
+    if !stepped_in() {
+        return;
+    }
+    let still_down = unsafe { GetAsyncKeyState(vk as i32) } < 0;
+    if still_down {
+        let on = On { win: true, ..Default::default() };
+        let now = unsafe { GetTickCount64() } as u32;
+        STATE.with_borrow_mut(|(m, _)| m.step(vk, true, &on, now, false));
+    } else {
+        // Quick tap: Win was released before focus moved. Keep Windows from opening its Start and
+        // open ours; the decoy stays in front for a moment so our Start inherits foreground rights.
+        mask_key();
+        STATE.with_borrow(|(_, post)| {
+            if let Some(p) = post {
+                p(Key::Win);
+            }
+        });
+    }
+}
+fn step_back() {
+    if stepped_in() {
+        let prev = BEHIND.load(Relaxed);
+        if prev != 0 {
+            let _ = unsafe { SetForegroundWindow(HWND(prev as _)) };
+        }
+    }
+}
 
 /// Seconds since keys for a screenshot were pressed: Print Screen or Win+Shift+S.
 pub fn since_snip() -> Option<u64> {
@@ -153,6 +250,7 @@ struct Verdict {
     mask: bool,
     key: Option<Key>,
 }
+#[derive(Default)]
 struct On {
     win_only: bool,
     win: bool,
@@ -161,6 +259,7 @@ struct On {
     alt_tab: bool,
     volume: bool,
     clips: bool,
+    numbers: bool,
     search: bool,
     notes: bool,
     switching: bool,
@@ -378,7 +477,7 @@ impl Machine {
             if !self.alt && ctrl && on.win {
                 let k = match vk {
                     0x56 if !self.shift => Some(Key::Sound),
-                    0x31..=0x39 if self.shift => Some(Key::AppAdmin(vk as usize - 0x31)),
+                    0x31..=0x39 if self.shift && on.numbers => Some(Key::AppAdmin(vk as usize - 0x31)),
                     _ => None,
                 };
                 if let Some(k) = k {
@@ -387,7 +486,7 @@ impl Machine {
                 }
             }
             // Alt is not AltGr here: Ctrl with it types, and is left alone above.
-            if self.alt && !ctrl && !self.shift && on.win && (0x31..=0x39).contains(&vk) {
+            if self.alt && !ctrl && !self.shift && on.win && on.numbers && (0x31..=0x39).contains(&vk) {
                 self.kept = true;
                 return Verdict { swallow: true, mask: down && !was, key: (down && !was).then_some(Key::AppMenu(vk as usize - 0x31)) };
             }
@@ -395,7 +494,7 @@ impl Machine {
                 let k = match vk {
                     0x56 if on.clips && !self.shift => Some(Key::Clips),
                     _ if !on.win => None,
-                    0x31..=0x39 => Some(Key::App(vk as usize - 0x31, self.shift)),
+                    0x31..=0x39 if on.numbers => Some(Key::App(vk as usize - 0x31, self.shift)),
                     0x41 if !self.shift => Some(Key::Quick),
                     0x42 if !self.shift => Some(Key::Tray),
                     0x58 if !self.shift => Some(Key::System),
@@ -569,6 +668,7 @@ unsafe extern "system" fn hook(code: i32, w: WPARAM, l: LPARAM) -> LRESULT {
                     alt_tab: ALT_TAB.load(Relaxed),
                     volume: VOLUME.load(Relaxed),
                     clips: CLIPS.load(Relaxed),
+                    numbers: NUMBERS.load(Relaxed),
                     search: SEARCH.load(Relaxed),
                     notes: NOTES.load(Relaxed),
                     switching: SWITCHING.load(Relaxed),
@@ -652,6 +752,13 @@ unsafe extern "system" fn hook(code: i32, w: WPARAM, l: LPARAM) -> LRESULT {
                     });
                 }
                 let owed = STATE.with_borrow_mut(|(m, _)| m.owed(vk, down, passed.is_some()));
+                const HELD: [VIRTUAL_KEY; 9] = [VK_SHIFT, VK_LSHIFT, VK_RSHIFT, VK_CONTROL, VK_LCONTROL, VK_RCONTROL, VK_MENU, VK_LMENU, VK_RMENU];
+                let pressed = VIRTUAL_KEY(vk);
+                let win = matches!(pressed, VK_LWIN | VK_RWIN);
+                // Win+E and the like belong to the window that was in front.
+                if if win { !down && v.key.is_none() } else { down && !v.swallow && !HELD.contains(&pressed) } {
+                    step_back();
+                }
                 if v.swallow {
                     if owed {
                         CallNextHookEx(None, code, w, l);
@@ -675,9 +782,37 @@ pub fn start(post: Post<Key>) {
         STATE.set((Machine::default(), Some(post)));
         let Ok(h) = SetWindowsHookExW(WH_KEYBOARD_LL, Some(hook), None, 0) else { return };
         THREAD.store(GetCurrentThreadId(), Relaxed);
+        let decoy = CreateWindowExW(WS_EX_TOOLWINDOW, w!("STATIC"), None, WS_POPUP, -32000, -32000, 1, 1, None, None, None, None);
+        let mut registered = false;
+        if let Ok(d) = decoy {
+            let _ = ShowWindow(d, SW_SHOWNOACTIVATE);
+            DECOY.store(d.0 as isize, Relaxed);
+            apply_win_hotkeys(&mut registered);
+        }
         let _ = tx.send(());
         let mut m = MSG::default();
-        while GetMessageW(&mut m, None, 0, 0).as_bool() {}
+        while GetMessageW(&mut m, None, 0, 0).as_bool() {
+            match m.message {
+                WM_HOTKEY => {
+                    let id = m.wParam.0 as i32;
+                    if id == HOTKEY_LWIN || id == HOTKEY_RWIN {
+                        step_in((m.lParam.0 >> 16) as u16);
+                    }
+                }
+                WM_SYNC_HOTKEYS => apply_win_hotkeys(&mut registered),
+                _ => {}
+            }
+        }
+        step_back();
+        if registered {
+            for id in [HOTKEY_LWIN, HOTKEY_RWIN] {
+                let _ = UnregisterHotKey(None, id);
+            }
+        }
+        DECOY.store(0, Relaxed);
+        if let Ok(d) = decoy {
+            let _ = DestroyWindow(d);
+        }
         let _ = UnhookWindowsHookEx(h);
         THREAD.store(0, Relaxed);
     });
@@ -711,6 +846,7 @@ mod tests {
         alt_tab: true,
         volume: true,
         clips: true,
+        numbers: true,
         search: true,
         notes: true,
         switching: false,
@@ -915,6 +1051,19 @@ mod tests {
         assert_eq!(v[1], Verdict { swallow: true, mask: true, key: Some(Key::System) });
         assert!(v[2].swallow && v[3].swallow && v[2..].iter().all(|v| v.key.is_none()));
         assert_eq!(run(&mut Machine::default(), &On { win: false, ..ALL }, &[(LWIN, true), (VK_X.0, true)])[1], Verdict::default());
+    }
+    #[test]
+    fn numbers_left_to_others() {
+        let on = On { numbers: false, ..ALL };
+        for v in [
+            run(&mut Machine::default(), &on, &[(LWIN, true), (0x31, true), (0x31, false), (LWIN, false)]),
+            run(&mut Machine::default(), &on, &[(LWIN, true), (VK_LSHIFT.0, true), (0x39, true), (0x39, false), (VK_LSHIFT.0, false), (LWIN, false)]),
+        ] {
+            assert!(v.iter().all(|v| *v == Verdict::default()), "nor does Start open");
+        }
+        // Start and the other keys stay here.
+        assert_eq!(run(&mut Machine::default(), &on, &[(LWIN, true), (LWIN, false)])[1].key, Some(Key::Win));
+        assert_eq!(run(&mut Machine::default(), &on, &[(LWIN, true), (0x41, true)])[1].key, Some(Key::Quick));
     }
     #[test]
     fn win_n_opens_notifications() {

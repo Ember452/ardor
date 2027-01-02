@@ -292,6 +292,8 @@ impl Island {
         matches!(self, Island::System | Island::Memory | Island::Cpu | Island::Gpu | Island::Disk | Island::Network)
     }
     /// The pill, the apps and the clock are the bar itself; the rest can be switched off.
+    /// The pill may be taken off the bar by hand, but stays here: focus mode and narrow screens
+    /// never hide it on their own.
     pub fn fixed(self) -> bool {
         matches!(self, Island::Pill | Island::Apps | Island::Status)
     }
@@ -467,6 +469,8 @@ pub struct General {
     pub media_keys: bool,
     /// Win+V opens our list of copied things.
     pub clips_key: bool,
+    /// Win+1–9 opens the apps on our bar. Otherwise Windows gets these keys, or a program that asks for them.
+    pub number_keys: bool,
     /// Where Win+V opens: at the pill, or next to the text cursor / pointer.
     pub clips_at: ClipsAt,
     /// Win+S opens our search, not that of Windows.
@@ -501,7 +505,7 @@ pub struct Look {
     pub theme: Theme,
     pub preset: Preset,
     pub glass: Glass,
-    /// 0.3 (clear) – 0.95 (nearly solid).
+    /// 0.1 (clear) – 0.95 (nearly solid).
     pub tint: f32,
     /// How dark the shadows are, in per cent. At 0 there are none.
     pub shadows: f32,
@@ -585,6 +589,8 @@ pub struct Bar {
     /// Show only the apps that have a window on the bar. Minimized windows count.
     pub running_only: bool,
     pub middle_click_closes: bool,
+    /// The item that ends Ardor stays out of the menu of the bar.
+    pub hide_quit: bool,
     pub several: Several,
     pub wheel: Wheel,
     pub marks: Marks,
@@ -726,6 +732,15 @@ impl Bar {
     }
     pub fn hide_on(&self, screen: &str) -> Hide {
         self.screens.get(screen).and_then(|s| s.hide).unwrap_or(self.hide)
+    }
+    /// Let the bar of a screen hide by itself, or keep it there. A screen with a choice of its own changes only that one.
+    pub fn toggle_hide(&mut self, screen: &str) {
+        let to = if self.hide_on(screen) == Hide::Never { Hide::Always } else { Hide::Never };
+        if self.screens.get(screen).is_some_and(|s| s.hide.is_some()) {
+            self.on_screen(screen, |s| s.hide = Some(to));
+        } else {
+            self.hide = to;
+        }
     }
     /// Whether an island that is on the bar is on that of this screen too.
     pub fn is_on(&self, i: Island, screen: &str) -> bool {
@@ -939,14 +954,10 @@ impl Bar {
         for z in [Zone::Left, Zone::Right, Zone::Middle] {
             self.row_mut(z).retain(|i| seen.insert(*i));
         }
-        for (must, at) in [(Island::Pill, self.order.len() / 2), (Island::Status, 0), (Island::Apps, usize::MAX)] {
+        for (must, at) in [(Island::Status, 0), (Island::Apps, usize::MAX)] {
             if !seen.contains(&must) {
                 self.order.insert(at.min(self.order.len()), must);
             }
-        }
-        for s in self.screens.values_mut() {
-            // The pill is what comes out when the rest of the bar is hidden.
-            s.without.retain(|i| *i != Island::Pill);
         }
         self.screens.retain(|_, s| *s != OnScreen::default());
         crate::folders::repair(&mut self.folders, self.pins.as_deref().unwrap_or_default());
@@ -1050,6 +1061,10 @@ impl Bar {
     pub const GROWTH_MIN: f32 = 1.1;
     pub const GROWTH_MAX: f32 = 1.8;
     pub const RECENT_MAX: u8 = 5;
+    /// What a slider says at `v`, from 0 to 1.
+    pub fn recent_at(v: f32) -> u8 {
+        (Self::RECENT_MAX as f32 * v).round() as u8
+    }
     pub const FULLSCREEN_REVEAL_MIN: u16 = 150;
     pub const FULLSCREEN_REVEAL_MAX: u16 = 1000;
     pub const FULLSCREEN_REVEAL_DEFAULT: u16 = 350;
@@ -1415,6 +1430,7 @@ impl Default for General {
             alt_tab: true,
             media_keys: true,
             clips_key: true,
+            number_keys: true,
             clips_at: ClipsAt::Bar,
             search_key: true,
             clock: Clock::Auto,
@@ -1485,6 +1501,7 @@ impl Default for Bar {
             recycle_bin: false,
             running_only: false,
             middle_click_closes: false,
+            hide_quit: false,
             several: Several::Next,
             wheel: Wheel::Nothing,
             marks: Marks::Dots,
@@ -1791,7 +1808,7 @@ impl Config {
         if let Some(pins) = &mut self.bar.start_pins {
             pins.repair();
         }
-        self.look.tint = if self.look.tint.is_finite() { self.look.tint.clamp(0.3, 0.95) } else { 0.62 };
+        self.look.tint = if self.look.tint.is_finite() { self.look.tint.clamp(0.1, 0.95) } else { 0.62 };
         for part in [&mut self.look.shadows, &mut self.look.corners] {
             *part = if part.is_finite() { part.clamp(0.0, 100.0).round() } else { 100.0 };
         }
@@ -2323,7 +2340,7 @@ mod tests {
         // What the bar cannot do without comes back into the middle.
         c.left.clear();
         c.repair();
-        assert_eq!(c.order, [Pill, Disk, Apps]);
+        assert_eq!(c.order, [Disk, Apps]);
         let all = Config { bar: c, ..Default::default() };
         assert_eq!(Config::parse(&toml::to_string_pretty(&all).unwrap()), all);
     }
@@ -2515,7 +2532,7 @@ mod tests {
         let mut c = Config::parse(&toml::to_string_pretty(&c).unwrap());
         c.bar.hide = Hide::Never;
         assert_eq!((c.bar.hide_on("tv"), c.bar.hide_on("desk"), c.bar.hide_on("new")), (Hide::Always, Hide::Never, Hide::Never));
-        assert_eq!((c.bar.is_on(Island::Disk, "desk"), c.bar.is_on(Island::Pill, "desk"), c.bar.is_on(Island::Disk, "tv")), (false, true, true));
+        assert_eq!((c.bar.is_on(Island::Disk, "desk"), c.bar.is_on(Island::Pill, "desk"), c.bar.is_on(Island::Disk, "tv")), (false, false, true));
         c.bar.on_screen("tv", |s| s.hide = None);
         assert!(!c.bar.screens.contains_key("tv"));
         c.bar.reset_layout();
@@ -2572,7 +2589,7 @@ mod tests {
     fn one_bad_value_costs_one_value() {
         let c = Config::parse("[look]\ntint = \"lots\"\nglass = \"solid\"\n[general]\nname = \"Ola\"\nsize = \"gigantic\"\n[bar]\norder = [\"cpu\", \"cpu\"]\n");
         assert_eq!((c.look.glass, c.look.tint, c.general.name.as_str(), c.general.size), (Glass::Solid, 0.62, "Ola", 100.0));
-        for must in [Island::Pill, Island::Apps, Island::Status] {
+        for must in [Island::Apps, Island::Status] {
             assert_eq!(c.bar.order.iter().filter(|i| **i == must).count(), 1);
         }
         assert_eq!(Config::parse("not toml ["), Config::default());
@@ -2649,5 +2666,29 @@ mod tests {
         let parsed = Config::parse(&saved);
         assert_eq!(parsed.bar.zone(Island::Notifications), Some(Zone::Right));
         assert!(parsed.reads_notifications());
+    }
+    #[test]
+    fn the_bar_hides_where_it_was_told_to() {
+        let mut b = Bar::default();
+        b.toggle_hide("desk");
+        assert_eq!((b.hide, b.screens.len()), (Hide::Always, 0));
+        b.hide = Hide::Covered;
+        b.toggle_hide("desk");
+        assert_eq!(b.hide, Hide::Never, "either way of hiding is switched off");
+        // One screen goes its own way, and the others stay as they are.
+        b.on_screen("tv", |s| s.hide = Some(Hide::Always));
+        b.toggle_hide("tv");
+        assert_eq!((b.hide, b.hide_on("tv")), (Hide::Never, Hide::Never));
+        b.toggle_hide("tv");
+        assert_eq!((b.hide, b.hide_on("tv"), b.hide_on("desk")), (Hide::Never, Hide::Always, Hide::Never));
+    }
+    #[test]
+    fn the_pill_can_be_turned_off() {
+        let mut c = Config::default();
+        c.bar.put(Island::Pill, None);
+        c.repair();
+        assert_eq!(c.bar.zone(Island::Pill), None);
+        let reparsed = Config::parse(&toml::to_string_pretty(&c).unwrap());
+        assert_eq!(reparsed.bar.zone(Island::Pill), None);
     }
 }

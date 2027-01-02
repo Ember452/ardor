@@ -1,4 +1,5 @@
 //! Live pictures of other windows, drawn by the window manager on top of everything else in ours.
+use crate::beacon::Beacon;
 use ardor_shapes::{rect, Rect};
 use std::ffi::c_void;
 use windows::core::*;
@@ -55,6 +56,8 @@ pub struct Thumbs {
     shown: Vec<Pic>,
     /// The last list applied on the current tree, including windows DWM refused to register.
     wanted: Vec<(isize, Rect)>,
+    /// While there are pictures, so that what they show keeps painting.
+    beacon: Option<Beacon>,
 }
 
 struct Pic {
@@ -93,7 +96,7 @@ fn settled(tree_valid: bool, wanted: &[(isize, Rect)], list: &[(isize, Rect)]) -
 
 impl Thumbs {
     pub fn new(win: isize) -> Thumbs {
-        Thumbs { win: HWND(win as _), tree: None, shown: vec![], wanted: vec![] }
+        Thumbs { win: HWND(win as _), tree: None, shown: vec![], wanted: vec![], beacon: None }
     }
     /// Whether the composition device, if created, is still valid.
     pub fn healthy(&self) -> bool {
@@ -117,10 +120,20 @@ impl Thumbs {
         self.clear();
         self.tree = None;
     }
+    /// Drop the composition device, but let the windows go on painting: their pictures are about to
+    /// come back on a new one.
+    pub fn reset_device(&mut self) {
+        self.clear_visuals();
+        self.tree = None;
+    }
     /// Show exactly these windows at these places, in pixels of our window. Each is fitted inside its place.
     pub fn show(&mut self, list: &[(isize, Rect)], radius: f32) {
+        if list.is_empty() {
+            self.clear();
+            return;
+        }
         if !self.healthy() {
-            self.recover();
+            self.reset_device();
         }
         if self.wanted == list {
             return;
@@ -133,11 +146,11 @@ impl Thumbs {
                 Recovery::Done => break,
                 Recovery::Rebuild => {
                     rebuilt = true;
-                    self.recover();
+                    self.reset_device();
                     self.apply(list, radius, true);
                 }
                 Recovery::Plain => {
-                    self.recover();
+                    self.reset_device();
                     self.apply(list, radius, false);
                     break;
                 }
@@ -145,6 +158,11 @@ impl Thumbs {
         }
         self.wanted.clear();
         self.wanted.extend_from_slice(list);
+        if self.shown.is_empty() {
+            self.beacon = None;
+        } else if self.beacon.is_none() {
+            self.beacon = Beacon::hold();
+        }
     }
     fn apply(&mut self, list: &[(isize, Rect)], radius: f32, rounded: bool) {
         let mut old = std::mem::take(&mut self.shown);
@@ -166,7 +184,7 @@ impl Thumbs {
     pub fn any(&self, list: &[(isize, Rect)]) -> bool {
         self.shown.iter().any(|p| list.iter().any(|l| l.0 == p.source))
     }
-    pub fn clear(&mut self) {
+    fn clear_visuals(&mut self) {
         self.wanted.clear();
         if self.shown.is_empty() {
             if !self.healthy() {
@@ -182,6 +200,10 @@ impl Thumbs {
                 self.tree = None;
             }
         }
+    }
+    pub fn clear(&mut self) {
+        self.clear_visuals();
+        self.beacon = None;
     }
     fn drop_pic(&self, p: Pic) {
         unsafe {

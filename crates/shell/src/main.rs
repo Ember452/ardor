@@ -35,7 +35,9 @@ const HELP: &str = "ardor [option]
   --try         start beside the Windows taskbar: nothing is hidden, no keys are taken
   --quit        end the running copy
   --restore     bring the Windows taskbar back
-  --install     copy to your programs, with a shortcut
+  --install [folder]
+                copy to your programs (or folder), with a shortcut, starting with Windows
+                ARDOR_HOME sets the data folder (portable mode)
   --uninstall   remove that copy
   --version";
 
@@ -87,7 +89,7 @@ fn main() {
                 guard::ended(pid, Duration::from_secs(10));
             }
         }
-        "--install" => end(install::install()),
+        "--install" => end(install::install_at((!arg(1).is_empty()).then_some(arg(1)))),
         "--uninstall" => end(install::uninstall()),
         "--claude-statusline" => install::claude_line(),
         "--version" => println!("{} {}", ardor_core::APP, env!("CARGO_PKG_VERSION")),
@@ -116,6 +118,7 @@ fn run(trial: bool, at_logon: bool) {
         }
         std::thread::sleep(Duration::from_millis(50));
     }
+    update::track_program();
     let var = |k: &str| std::env::var(k).ok();
     let screens = var("ARDOR_SCREEN").map_or(0, |s| s.split(',').filter_map(|n| n.trim().parse::<u32>().ok()).filter(|n| *n < 32).fold(0, |bits, n| bits | 1 << n));
     let how = app::Run { crashes: guard::crashes(), trial, hands_off: var("ARDOR_TEST").is_some(), screens };

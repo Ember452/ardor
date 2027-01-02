@@ -91,6 +91,13 @@ pub fn played_area(area: Rect, position: f64, duration: f64, upright: bool) -> O
     Some(if upright { rect(area.x, area.y, area.w, area.h * fraction) } else { rect(area.x, area.y, area.w * fraction, area.h) })
 }
 
+/// How far a point is from a rectangle, in the direction that is further away. Zero inside it.
+pub fn gap(r: Rect, x: f32, y: f32) -> f32 {
+    let dx = (r.x - x).max(x - r.right()).max(0.0);
+    let dy = (r.y - y).max(y - r.bottom()).max(0.0);
+    dx.max(dy)
+}
+
 /// Left, top, right and bottom, in pixels.
 pub type Sides = [i32; 4];
 
@@ -357,6 +364,27 @@ pub fn still_a_group(members: &[(isize, Rect)], seen: impl Fn(isize) -> Seen) ->
     all && minimised
 }
 
+/// The left or right half of an area: the same halves `Win` and the arrow keys give a window.
+pub fn half(area: Rect, left: bool) -> Rect {
+    let w = (area.w / 2.0).floor().max(1.0);
+    rect(if left { area.x } else { area.x + area.w - w }, area.y, w, area.h)
+}
+
+/// The half of `work` a window dropped at `at` goes to, when that is within `edge` of its left
+/// or right side: thrown at the edge, it takes that side, as with `Win+Left` and `Win+Right`.
+pub fn half_at(work: Rect, at: (f32, f32), edge: f32) -> Option<Rect> {
+    if !(at.1 >= work.y && at.1 < work.bottom()) {
+        return None;
+    }
+    if at.0 - work.x < edge {
+        Some(half(work, true))
+    } else if work.right() - 1.0 - at.0 < edge {
+        Some(half(work, false))
+    } else {
+        None
+    }
+}
+
 /// Tight bounding box `(x, y, w, h)` covering `boxes`, clamped to `0..w` and `0..h`.
 /// Empty input yields `(0, 0, 1, 1)` so an input window stays tiny and never spans the screen.
 pub fn input_bounds(boxes: &[(i32, i32, i32, i32, i32)], w: i32, h: i32) -> (i32, i32, i32, i32) {
@@ -477,6 +505,26 @@ mod tests {
         assert_eq!(bar_hit(Some((1.0, 2.0)), || Some((3.0, 4.0)), blocked, allowed), Some(Some(1)));
         assert_eq!(bar_hit(Some((1.0, 2.0)), || Some((3.0, 4.0)), blocked, blocked), Some(None));
         assert_eq!(bar_hit(None, || Some((3.0, 4.0)), allowed, blocked), Some(Some(1)));
+    }
+    #[test]
+    fn the_gap_between_a_button_and_its_neighbour_is_known() {
+        let button = rect(10.0, 20.0, 30.0, 40.0);
+        assert_eq!(gap(button, 25.0, 40.0), 0.0);
+        assert_eq!(gap(button, 7.0, 40.0), 3.0);
+        assert_eq!(gap(button, 25.0, 63.0), 3.0);
+        assert_eq!(gap(button, 7.0, 63.0), 3.0);
+    }
+    #[test]
+    fn a_window_dropped_at_an_edge_takes_that_half() {
+        let work = rect(-1920.0, 360.0, 1920.0, 1040.0);
+        assert_eq!(half_at(work, (-1919.0, 880.0), 14.0), Some(rect(-1920.0, 360.0, 960.0, 1040.0)));
+        assert_eq!(half_at(work, (-1.0, 880.0), 14.0), Some(rect(-960.0, 360.0, 960.0, 1040.0)));
+        // An odd width leaves the spare pixel to the left half, as `Win+Left` does.
+        assert_eq!(half(rect(0.0, 0.0, 1921.0, 100.0), false), rect(961.0, 0.0, 960.0, 100.0));
+        // In the middle, or past the top or bottom of the screen: no half.
+        assert_eq!(half_at(work, (-960.0, 880.0), 14.0), None);
+        assert_eq!(half_at(work, (-1919.0, 300.0), 14.0), None);
+        assert_eq!(half_at(work, (-1919.0, 1400.0), 14.0), None);
     }
     #[test]
     fn a_place_is_the_same_seen_from_every_edge() {

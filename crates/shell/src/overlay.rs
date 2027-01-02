@@ -10,7 +10,7 @@ use ardor_compose::painter::Shared;
 use ardor_compose::parts::{Frame, Lens};
 use ardor_compose::play::{Away, Carrier, Held, Touch};
 use ardor_compose::{Backdrop, Bitmap, Gfx, Glass, GlassStyle, Layer, Shape, Thumbs};
-use ardor_core::color::Color;
+use ardor_core::color::{Color, Palette};
 use ardor_core::config::{Backing, ClipsAt, Corner, Edge, Island, StartAt, SwitcherAt, TrayDrop};
 use ardor_core::layout::Seat;
 use ardor_core::{rect, Rect};
@@ -286,6 +286,7 @@ pub struct Overlay {
     bars: ContainerVisual,
     panels: ContainerVisual,
     touch: Touch,
+    glow_color: Color,
     style: GlassStyle,
     wall: Option<Layer>,
     lens: Lens,
@@ -359,7 +360,8 @@ impl Overlay {
         root.Children()?.InsertAtTop(&desk)?;
         pin(&desk, edge, m)?;
         let (bars, panels) = (c.CreateContainerVisual()?, c.CreateContainerVisual()?);
-        let touch = Touch::new(gfx, edge.turn((620.0 * scale, 150.0 * scale)), Self::glow(st))?;
+        let glow_color = Self::glow(st);
+        let touch = Touch::new(gfx, edge.turn((620.0 * scale, 150.0 * scale)), glow_color)?;
         let feeler = c.CreateSpriteVisual()?;
         feeler.SetSize(Vector2 { X: 1.0, Y: 1.0 })?;
         desk.Children()?.InsertAtTop(&feeler)?;
@@ -386,6 +388,7 @@ impl Overlay {
             bars,
             panels,
             touch,
+            glow_color,
             style: GlassStyle::new(gfx, Backdrop::Solid, scale, Self::shadow(st), edge.inward(-1.0))?,
             wall: None,
             lens: Lens::new(gfx)?,
@@ -444,6 +447,24 @@ impl Overlay {
     }
     fn glow(st: &State) -> Color {
         st.pal.accent.alpha(0.55)
+    }
+    /// Soft neutral colour for the hidden edge line (or amber on alerts, full text in contrast themes).
+    fn line_color(pal: &Palette, alert: bool) -> Color {
+        if alert {
+            pal.warn
+        } else if pal.edge.is_some() {
+            pal.text
+        } else {
+            pal.faint.alpha(if pal.dark { 0.42 } else { 0.36 })
+        }
+    }
+    fn sync_glow(&mut self, st: &State) -> Result<()> {
+        let glow = Self::glow(st);
+        if self.glow_color != glow {
+            self.touch.tint(glow)?;
+            self.glow_color = glow;
+        }
+        Ok(())
     }
     /// Pixels of the window as units of the interface.
     pub fn point(&self, x: i32, y: i32) -> (f32, f32) {
@@ -511,10 +532,18 @@ impl Overlay {
             b.style(&self.style, &st.pal)?;
         }
         self.target = None;
-        if let Some((l, _)) = self.line.take() {
-            self.bars.Children()?.Remove(&l.visual)?;
+        if let Some((line, was)) = &mut self.line {
+            let color = Self::line_color(&st.pal, st.alerts(self.m.id));
+            if *was != color {
+                if line.color(&self.gfx, color).is_ok() {
+                    *was = color;
+                } else if let Some((l, _)) = self.line.take() {
+                    let _ = self.bars.Children().and_then(|c| c.Remove(&l.visual));
+                }
+            }
         }
-        done.and(self.touch.tint(Self::glow(st)))
+        self.glow_color = Self::glow(st);
+        done.and(self.touch.tint(self.glow_color))
     }
 
     /// Keep maximised windows off the bar.
@@ -639,8 +668,8 @@ impl Overlay {
         if !wanted || self.side == Side::Here {
             return self.line.as_ref().map_or(Ok(()), |l| l.0.hide(time));
         }
-        // The island that would turn amber is away, so the line does.
-        let color = if st.alerts(self.m.id) { st.pal.warn } else { st.pal.accent.alpha(0.8) };
+        // The island that would turn amber is away, so the line does; otherwise keep a subtle theme neutral.
+        let color = Self::line_color(&st.pal, st.alerts(self.m.id));
         if self.line.is_none() {
             let f = Frame::new(&self.gfx, (self.m.w as f32, self.m.h as f32), 0.0, color)?;
             self.bars.Children()?.InsertAtBottom(&f.visual)?;
@@ -818,6 +847,7 @@ impl Overlay {
 
         self.unite(st, motion, held.map(|h| h.0))?;
         self.trace(st, motion)?;
+        self.sync_glow(st)?;
         self.feel(st)?;
         if first {
             self.carry(st, motion, None, |i| self.side.shows(i).then_some(true));
@@ -1058,12 +1088,13 @@ impl Overlay {
     }
     /// Drop the thumbnail composition device after a display or graphics reset and refresh any open preview.
     pub fn recover_thumbs(&mut self) {
-        self.thumbs.recover();
         self.thumbs_for.clear();
         let list = self.wanted_pictures();
         if list.is_empty() {
+            self.thumbs.recover();
             self.thumbs_at = None;
         } else {
+            self.thumbs.reset_device();
             self.thumbs_for = list;
             self.thumbs_at = Some(Instant::now());
         }
@@ -1327,8 +1358,9 @@ impl Overlay {
                 Some((r.x, r.y))
             };
             let close = |lx: f32, ly: f32| matches!(f.what, What::Island(_)).then(|| f.page.close_to(lx, ly)).flatten();
-            let direct = |lx: f32, ly: f32| f.page.hit(lx, ly).or_else(|| close(lx, ly));
-            let fixed = |lx: f32, ly: f32| f.page.hit(lx, ly).filter(|p| f.page.spot(*p).is_some_and(|s| s.drag.is_none() && s.take.is_none()));
+            let hit = |lx: f32, ly: f32| if matches!(f.what, What::Island(_)) { f.page.hit_near(lx, ly, 4.0) } else { f.page.hit(lx, ly) };
+            let direct = |lx: f32, ly: f32| hit(lx, ly).or_else(|| close(lx, ly));
+            let fixed = |lx: f32, ly: f32| hit(lx, ly).filter(|p| f.page.spot(*p).is_some_and(|s| s.drag.is_none() && s.take.is_none()));
             ardor_core::layout::bar_hit(f.local(x, y), below, direct, fixed).map(|place| (s, place))
         })
     }
@@ -2029,5 +2061,57 @@ mod tests {
         assert_eq!(Side::of(Scene { news: true, middle: true, ..away }), Side::Pill);
         assert_eq!(Side::of(Scene { middle: true, ..away }), Side::Panel);
         assert!(Side::Pill.shows(Island::Pill) && !Side::Pill.shows(Island::Apps));
+    }
+    #[test]
+    fn hidden_edge_line_uses_soft_theme_neutral_and_keeps_alert_and_contrast() {
+        use ardor_core::color::{rgb, Contrast, GlassMode, Scheme};
+        let schemes = [Scheme::Default, Scheme::Catppuccin, Scheme::TokyoNight, Scheme::Nord, Scheme::RosePine, Scheme::Oled];
+        for scheme in schemes {
+            for dark in [true, false] {
+                let accent = scheme.default_accent(dark).unwrap_or(rgb(0x7aa2f7));
+                let pal = Palette::styled(dark, accent, 0.7, scheme, GlassMode::Normal);
+                let idle = Overlay::line_color(&pal, false);
+                assert_eq!((idle.r, idle.g, idle.b), (pal.faint.r, pal.faint.g, pal.faint.b), "{scheme:?} dark={dark}");
+                assert_ne!((idle.r, idle.g, idle.b), (pal.accent.r, pal.accent.g, pal.accent.b), "never uses saturated accent");
+                if dark {
+                    assert!(idle.luminance() > 0.5 && idle.a > 0.3 && idle.a < 0.55, "{scheme:?} dark: {idle:?}");
+                } else {
+                    assert!(idle.luminance() < 0.25 && idle.a > 0.25 && idle.a < 0.5, "{scheme:?} light: {idle:?}");
+                }
+                assert_eq!(Overlay::line_color(&pal, true), pal.warn);
+            }
+        }
+        let contrast = Palette::contrast(Contrast { window: Color::BLACK, text: Color::WHITE, highlight: rgb(0x8080ff), highlight_text: Color::BLACK, link: rgb(0x70ebde) });
+        assert_eq!(Overlay::line_color(&contrast, false), contrast.text);
+        assert_eq!(Overlay::line_color(&contrast, true), contrast.warn);
+    }
+    #[test]
+    fn hidden_edge_line_and_glow_refresh_when_palette_changes() {
+        use ardor_core::color::rgb;
+        use ardor_core::config::Preset;
+        far_away(Edge::Bottom, |o, st| {
+            st.attention.clear();
+            st.blinking.clear();
+            st.cfg.bar.line = true;
+            let motion = Motion { style: ardor_motion::Style::Calm, speed: ardor_motion::Speed::Normal, reduced: true };
+            o.step_aside(st, motion, Side::Gone, None);
+            o.refresh(st, motion, &Shown::default(), views::topic::ALL).unwrap();
+            assert_eq!(o.line.as_ref().map(|l| l.1), Some(Overlay::line_color(&st.pal, false)));
+            assert_eq!(o.glow_color, st.pal.accent.alpha(0.55));
+
+            // Switch to light Rose Pine preset: refresh updates both hidden line and edge glow immediately.
+            st.cfg.look.preset = Preset::RosePine;
+            st.colour(false, Preset::RosePine.scheme().default_accent(false).unwrap());
+            o.refresh(st, motion, &Shown::default(), views::topic::ALL).unwrap();
+            assert_eq!(o.line.as_ref().map(|l| l.1), Some(Overlay::line_color(&st.pal, false)));
+            assert_eq!(o.glow_color, st.pal.accent.alpha(0.55));
+
+            // Switch to dark Catppuccin with custom accent: restyle updates both in place without dropping the line.
+            st.cfg.look.preset = Preset::Catppuccin;
+            st.colour(true, rgb(0x34d399));
+            o.restyle(st, motion, true, None).unwrap();
+            assert_eq!(o.line.as_ref().map(|l| l.1), Some(Overlay::line_color(&st.pal, false)));
+            assert_eq!(o.glow_color, st.pal.accent.alpha(0.55));
+        });
     }
 }

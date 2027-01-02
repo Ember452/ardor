@@ -1093,3 +1093,6 @@ Merge into one system monitor capsule = 合并为一个系统监视器胶囊
 Merge = 合并
 Disk cleanup = 磁盘清理
 CPU = CPU
+Hide Quit from the menu = 在菜单中隐藏退出
+The item that ends Ardor is left out of the menu of the bar = 关闭 Ardor 的选项不显示在栏菜单中
+This folder cannot be used = 无法使用此文件夹

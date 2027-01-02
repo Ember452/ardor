@@ -39,9 +39,10 @@ pub fn show_desktop(away: &mut Vec<isize>, open: &[isize]) -> Desktop {
 /// `windows` are `(window, app id)`, front to back.
 pub fn arrange(order: &mut Vec<String>, pins: &[String], windows: &[(isize, String)], hidden: &[String]) -> Vec<Task> {
     let mut seen = std::collections::HashSet::new();
-    order.retain(|id| (pins.contains(id) || windows.iter().any(|w| w.1 == *id)) && seen.insert(id.clone()));
+    // An empty id is never an app: a window Windows would not name must not become a task of its own.
+    order.retain(|id| !id.is_empty() && (pins.contains(id) || windows.iter().any(|w| w.1 == *id)) && seen.insert(id.clone()));
     for p in pins {
-        if !order.contains(p) {
+        if !p.is_empty() && !order.contains(p) {
             // After the pin before it, so that pins keep their order when nothing was moved.
             let i = pins.iter().position(|x| x == p).unwrap_or(0);
             let at = pins[..i].iter().rev().find_map(|q| order.iter().position(|o| o == q)).map_or(0, |x| x + 1);
@@ -50,11 +51,15 @@ pub fn arrange(order: &mut Vec<String>, pins: &[String], windows: &[(isize, Stri
     }
     // Older windows are at the back.
     for (_, id) in windows.iter().rev() {
-        if !order.contains(id) {
+        if !id.is_empty() && !order.contains(id) {
             order.push(id.clone());
         }
     }
-    order.iter().filter(|id| !hidden.contains(id)).map(|id| Task { id: id.clone(), windows: windows.iter().filter(|w| w.1 == *id).map(|w| w.0).collect(), pinned: pins.contains(id) }).collect()
+    order
+        .iter()
+        .filter(|id| !id.is_empty() && !hidden.contains(id))
+        .map(|id| Task { id: id.clone(), windows: windows.iter().filter(|w| w.1 == *id).map(|w| w.0).collect(), pinned: pins.contains(id) })
+        .collect()
 }
 
 /// Why a window that could have a place on the taskbar has none.
@@ -418,6 +423,9 @@ pub struct Shortcut {
 pub fn mend(pins: &[String], shortcuts: &[Shortcut], apps: &[(&str, &str)], shared: &[&str]) -> Vec<String> {
     let mut out: Vec<String> = vec![];
     for p in pins {
+        if p.trim().is_empty() {
+            continue;
+        }
         let id = mend_pin(p, shortcuts, apps, shared);
         if !out.contains(&id) {
             out.push(id);
@@ -702,6 +710,15 @@ mod tests {
         let t = arrange(&mut o, &s(&["a", "c", "b"]), &w[..2], &[]);
         assert_eq!(ids(&t), "xacb");
         assert_eq!(ids(&arrange(&mut o, &s(&["a"]), &w, &s(&["x"]))), "aby");
+    }
+    #[test]
+    fn an_unnamed_window_is_no_task() {
+        let mut o = vec![];
+        let w = [(5, "".to_string()), (6, "z".to_string())];
+        assert_eq!(ids(&arrange(&mut o, &s(&[""]), &w, &[])), "z");
+        let (shortcuts, apps): (Vec<Shortcut>, Vec<(&str, &str)>) = (vec![], vec![]);
+        assert_eq!(mend(&s(&["", "Steam", " "]), &shortcuts, &apps, &[]), s(&["Steam"]), "an empty id is dropped, not mended");
+        let _ = &mut o;
     }
     #[test]
     fn running_apps_include_open_pins_but_not_closed_pins_or_recent_apps() {

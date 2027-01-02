@@ -590,6 +590,7 @@ fn keys_of(p: Page) -> &'static [&'static str] {
             "bar.distance",
             "bar.backing",
             "bar.locked",
+            "bar.hide_quit",
             "bar.scrolling",
             "bar.volume_wheel",
         ],
@@ -726,9 +727,18 @@ fn keys_of(p: Page) -> &'static [&'static str] {
             "focus.selected_apps_only",
             "focus.apps",
         ],
-        Page::Keys => {
-            &["general.win_key", "general.media_keys", "general.clips_key", "general.clips_at", "general.search_key", "feeds.clipboard", "feeds.skip_secrets", "feeds.forget_days", "feeds.remember"]
-        }
+        Page::Keys => &[
+            "general.win_key",
+            "general.media_keys",
+            "general.clips_key",
+            "general.clips_at",
+            "general.number_keys",
+            "general.search_key",
+            "feeds.clipboard",
+            "feeds.skip_secrets",
+            "feeds.forget_days",
+            "feeds.remember",
+        ],
         Page::Ai => &["ai.t3", "ai.claude", "ai.codex", "ai.ask_claude", "ai.ask_codex", "ai.orca", "ai.number", "ai.both", "ai.count", "ai.detail", "ai.grouped", "ai.warn"],
         Page::About => &["general.updates"],
     }
@@ -861,7 +871,7 @@ fn look(l: &mut List) {
         }
         if let Some(q) = l.row(tr("Tint"), tr("How strongly the glass is coloured"), 230.0) {
             let r = rect(q.right() - 220.0, q.cy() - 15.0, 220.0, 30.0);
-            l.ui.slider(r, (cfg.look.tint - 0.3) / 0.65, None, tr("Tint"), Slide::Tint);
+            l.ui.slider(r, (cfg.look.tint - 0.1) / 0.85, None, tr("Tint"), Slide::Tint);
         }
         l.amount(tr("Shadows"), &percent(cfg.look.shadows), cfg.look.shadows / 100.0, Slide::Shadows);
     }
@@ -1011,6 +1021,7 @@ fn bar(l: &mut List) {
         picks!(cfg.bar.backing, bar.backing; tr("Off") => Backing::Off, tr("When maximised") => Backing::Filled, tr("Always") => Backing::Always),
     );
     l.toggle(tr("Lock the layout"), tr("Islands and apps stay where they are"), cfg.bar.locked, |c| c.bar.locked ^= true);
+    l.toggle(tr("Hide Quit from the menu"), tr("The item that ends Ardor is left out of the menu of the bar"), cfg.bar.hide_quit, |c| c.bar.hide_quit ^= true);
     l.button(tr("Reset the layout"), tr("The islands you see at the start come back to their places"), tr("Reset"), Act::Set(Rc::new(|c| c.bar.reset_layout())));
     if st.has_horizontal_bar() {
         l.toggle(tr("Floating panels"), tr("Open panels without moving the icons on the bar"), cfg.bar.floating_panels, |c| c.bar.floating_panels ^= true);
@@ -1040,7 +1051,7 @@ fn islands(l: &mut List) {
             return;
         }
         l.section(tr("On the bar of this screen"));
-        for i in cfg.bar.islands().filter(|i| *i != Island::Pill && (*i != Island::Tray || cfg.bar.has_tray())) {
+        for i in cfg.bar.islands().filter(|i| *i != Island::Tray || cfg.bar.has_tray()) {
             let (on, key) = (cfg.bar.is_on(i, &key), key.clone());
             let act = Act::Set(Rc::new(move |c: &mut Config| {
                 c.bar.on_screen(&key, |s| {
@@ -1068,7 +1079,7 @@ fn islands(l: &mut List) {
         let now = cfg.bar.zone(i);
         let places = [(tr("Off"), None), (ends[0], Some(Zone::Left)), (tr("Middle"), Some(Zone::Middle)), (ends[1], Some(Zone::Right))];
         // The tray is there as soon as something is pinned to it.
-        let places = places.iter().filter(|p| p.1.is_some() || !i.fixed() && i != Island::Tray);
+        let places = places.iter().filter(|p| p.1.is_some() || (!i.fixed() && i != Island::Tray) || i == Island::Pill);
         let places: Vec<_> = places
             .map(|(name, z)| {
                 (*name, now == *z, {
@@ -1763,7 +1774,10 @@ fn keys(l: &mut List) {
     let cfg = &st.cfg;
     l.section(tr("Taken over from Windows"));
     l.toggle(tr("Windows key"), tr("Start, Win+1–9, Win+A, Win+N, Win+B, Win+S, Win+X"), cfg.general.win_key, |c| c.general.win_key ^= true);
-    l.under(cfg.general.win_key, tr("Windows key"), |l| l.toggle("Win+S", tr("Opens this search. Switched off, that of Windows"), cfg.general.search_key, |c| c.general.search_key ^= true));
+    l.under(cfg.general.win_key, tr("Windows key"), |l| {
+        l.toggle("Win+1–9", tr("Open or switch to an app on the bar"), cfg.general.number_keys, |c| c.general.number_keys ^= true);
+        l.toggle("Win+S", tr("Opens this search. Switched off, that of Windows"), cfg.general.search_key, |c| c.general.search_key ^= true);
+    });
     l.toggle(tr("Volume keys"), tr("The pill shows the volume instead of the Windows bubble"), cfg.general.media_keys, |c| c.general.media_keys ^= true);
     // What Win+V shows, and what of the clipboard is kept for it: all in one place, as it is one thing.
     l.section(tr("Clipboard"));

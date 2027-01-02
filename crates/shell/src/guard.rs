@@ -1,5 +1,6 @@
 //! A second, tiny process that waits for the first one to end. However that happens, the
 //! Windows taskbar comes back.
+use ardor_compose::beacon;
 use ardor_platform::{taskbar, util};
 use std::io::{self, Read, Write};
 use std::os::windows::process::CommandExt;
@@ -11,6 +12,8 @@ use windows::Win32::System::Threading::*;
 
 /// What a program that has panicked ends with.
 pub const PANIC: u32 = 101;
+/// Time for others to notice what has changed.
+const SETTLE: Duration = Duration::from_secs(2);
 
 /// Tells a copy that is started after a crash how many there were in a row.
 const CRASHES: &str = "ARDOR_CRASHES";
@@ -143,6 +146,8 @@ pub fn watch(pid: u32) {
         })
     };
     let Some((code, lived)) = end else { return };
+    // Explorer may never answer, so this does not wait for it. The taskbar comes back even if the thread cannot start.
+    let reset = std::thread::Builder::new().spawn(|| beacon::reset(SETTLE));
     let row = again(code, lived, before);
     if let (Some(row), false, Ok(exe)) = (row, running(), std::env::current_exe()) {
         if Command::new(exe).env(CRASHES, row.to_string()).spawn().is_ok() {
@@ -163,6 +168,7 @@ pub fn watch(pid: u32) {
         ardor_platform::wins::peek(None);
     }
     put_back();
+    let _ = reset.map(|r| r.join());
     // Explorer itself may be down, or just starting. Wait until there is a taskbar to give back.
     for _ in 0..300 {
         if !taskbar::hidden() || running() {

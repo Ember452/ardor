@@ -346,6 +346,23 @@ fn head(ui: &mut Ui, a: &mut Rect, title: &str, switch: Option<(bool, Act)>) {
     ui.text(title, h, 15.0, 600, ui.c.text);
 }
 
+/// Where the icon circle, labels, and optional trailing arrow button sit inside a wide tile.
+fn wide_parts(r: Rect, has_more: bool) -> (Rect, Rect, Option<Rect>) {
+    let mut a = r;
+    a.cut_left(11.0);
+    let icon = a.cut_left(36.0).center(36.0, 36.0);
+    a.cut_left(10.0);
+    let more = if has_more {
+        let b = a.cut_right(34.0);
+        a.cut_right(4.0);
+        Some(b)
+    } else {
+        a.cut_right(11.0);
+        None
+    };
+    (icon, a, more)
+}
+
 /// A wide tile: the left part switches, the arrow leads further.
 #[allow(clippy::too_many_arguments)]
 fn wide(ui: &mut Ui, r: Rect, t: Tile, glyph: char, title: &str, sub: &str, on: bool, act: Act, more: Option<Act>) {
@@ -360,15 +377,12 @@ fn wide(ui: &mut Ui, r: Rect, t: Tile, glyph: char, title: &str, sub: &str, on: 
     let s = ui.spot(r, &pair(title, sub), 17.0, act);
     s.role = role;
     s.alt = page(t);
-    let mut a = r.inset(11.0, 0.0);
-    let i = a.cut_left(36.0).center(36.0, 36.0);
+    let (i, a, arrow) = wide_parts(r, more.is_some());
     ui.p.circle(i.cx(), i.cy(), 18.0, if on { c.accent } else { c.track });
     ui.p.icon(glyph, i, 16.0, if on { c.on_accent } else { c.text });
-    a.cut_left(10.0);
-    if let Some(m) = more {
-        let b = a.cut_right(22.0);
+    if let (Some(m), Some(b)) = (more, arrow) {
         ui.p.icon(g::RIGHT, b, 11.0, c.dim);
-        ui.spot(rect(b.x - 6.0, r.y, r.right() - b.x + 6.0, r.h), &pair(title, tr("more")), 17.0, m);
+        ui.spot(b, &pair(title, tr("more")), 17.0, m);
     }
     if sub.is_empty() {
         ui.text(title, rect(a.x, a.cy() - 9.0, a.w, 18.0), 13.0, 600, c.text);
@@ -1477,5 +1491,16 @@ mod tests {
             let below = out.spots.iter().filter(|s| s.r.y >= slider.bottom() && s.r.h == SMALL.1).count();
             assert_eq!((above, below), (wide.len(), Tile::ALL.len() - wide.len()));
         }
+    }
+    #[test]
+    fn wide_tile_labels_stop_before_the_arrow_button() {
+        let r = rect(0.0, 0.0, 172.0, WIDE.1);
+        let (icon, labels, arrow) = wide_parts(r, true);
+        let arrow = arrow.unwrap();
+        assert!(icon.right() < labels.x && labels.right() < arrow.x);
+        assert_eq!((arrow.y, arrow.h, arrow.right()), (r.y, r.h, r.right()));
+        assert!(arrow.w >= 34.0);
+        let (_, plain, none) = wide_parts(r, false);
+        assert!(none.is_none() && plain.right() == r.right() - 11.0);
     }
 }
