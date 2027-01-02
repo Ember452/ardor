@@ -492,10 +492,10 @@ fn wide_tile(ui: &mut Ui, r: Rect, t: Tile) {
             wide(ui, r, t, glyph, name, state_sub(Some(on)), on, Act::Set(Rc::new(|c| c.alerts.do_not_disturb ^= true)), None);
         }
         Tile::Focus => {
-            let focus = st.timer.as_ref().filter(|t| t.focus);
+            let focus = st.timers.focus();
             let left = focus.map(|t| t.shown().0);
             let sub = left.as_deref().unwrap_or(tr("Off"));
-            wide(ui, r, t, glyph, name, sub, focus.is_some(), if focus.is_some() { Act::TimerStop } else { Act::Focus }, None);
+            wide(ui, r, t, glyph, name, sub, focus.is_some(), focus.map_or(Act::Focus, |t| Act::TimerStop(t.id)), None);
         }
         Tile::Theme => {
             let sub = if dark { tr("Dark") } else { tr("Light") };
@@ -568,8 +568,8 @@ fn small_tile(ui: &mut Ui, r: Rect, t: Tile) {
         Tile::Vpn => (Some(n.vpns.iter().any(|v| v.connected)), open(Quick::Vpn)),
         Tile::Quiet => (Some(st.cfg.alerts.do_not_disturb), Act::Set(Rc::new(|c| c.alerts.do_not_disturb ^= true))),
         Tile::Focus => {
-            let on = st.timer.as_ref().is_some_and(|t| t.focus);
-            (Some(on), if on { Act::TimerStop } else { Act::Focus })
+            let on = st.timers.focus();
+            (Some(on.is_some()), on.map_or(Act::Focus, |t| Act::TimerStop(t.id)))
         }
         Tile::Theme => {
             name = if dark { tr("Dark") } else { tr("Light") };

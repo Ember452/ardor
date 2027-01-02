@@ -991,20 +991,9 @@ impl App {
         // The second hand: a running timer, or a song that is being looked at.
         let card = self.music_card();
         let playing = self.st.track.as_ref().is_some_and(|t| t.playing);
-        let running = self.st.timer.as_ref().filter(|t| t.paused.is_none()).map(|t| t.left());
-        if let Some(left) = running {
-            let ms = left.subsec_millis() as u64;
-            let up = self.st.timer.as_ref().is_some_and(|t| t.counts_up());
-            self.after(
-                Tick::Second,
-                if up {
-                    1002 - ms
-                } else if ms > 988 || left.is_zero() {
-                    1
-                } else {
-                    ms + 2
-                },
-            );
+        let running = self.st.timers.next();
+        if let Some(ms) = running {
+            self.after(Tick::Second, ms);
         } else if (card || self.progress()) && self.st.track.as_ref().is_some_and(|t| progress_moves(t.playing, t.now(), t.duration)) {
             self.after(Tick::Second, 1000);
         }
@@ -1081,7 +1070,7 @@ impl App {
                 self.after(Tick::Clock, 1005 - into as u64);
             }
             Tick::Second => {
-                if self.st.timer.as_ref().is_some_and(|t| t.over()) {
+                if self.st.timers.iter().any(|t| t.over()) {
                     self.timer_done();
                 }
                 // Include the final tick that draws the completed line, even when no further tick is due.
@@ -3495,6 +3484,7 @@ impl App {
                 }
                 self.st.day = self.st.today();
                 self.st.unfolded = None;
+                self.st.timer_more = false;
                 self.st.now = util::local_now();
             }
             What::Quick(q) => {
@@ -3769,7 +3759,7 @@ impl App {
         let _ = self.to.audio.send(audio::Cmd::Alert(self.st.cfg.alerts.sound, self.st.cfg.alerts.sound_volume));
     }
     pub fn quiet(&self) -> bool {
-        self.st.cfg.alerts.do_not_disturb || self.st.timer.as_ref().is_some_and(|t| t.focus && t.paused.is_none()) || self.shared() || self.st.focus_active()
+        self.st.cfg.alerts.do_not_disturb || self.st.timers.focus().is_some_and(|t| t.paused.is_none()) || self.shared() || self.st.focus_active()
     }
     /// Keep motion and the screen in step with focus mode.
     fn sync_focus(&mut self, was_active: bool) {
@@ -4162,15 +4152,17 @@ impl App {
     fn arrived(&mut self) {
         let kept = file("timer.json");
         if kept.exists() {
-            let t: KeptTimer = store::load(&kept);
-            if let Some(ms) = t.now(util::now()) {
-                let left = Duration::from_millis(ms as u64);
-                let mut timer = Timer { total: t.total, ends: Instant::now(), paused: Some(left), focus: t.focus };
+            let mut first: KeptTimer = store::load(&kept);
+            let more = std::mem::take(&mut first.more);
+            for t in std::iter::once(first).chain(more).take(64) {
+                let Some(ms) = t.now(util::now()) else { continue };
+                let mut timer = Timer { paused: Some(Duration::from_millis(ms.max(0) as u64)), rest: t.rest, ..Timer::new(t.total, t.focus) };
                 if !t.paused {
                     timer.go_on();
                 }
-                self.st.timer = Some(timer);
-            } else {
+                self.st.timers.start(timer);
+            }
+            if self.st.timers.is_empty() {
                 let _ = std::fs::remove_file(kept);
             }
         }
@@ -4247,8 +4239,10 @@ impl App {
         self.cancel(Tick::Second);
         self.dirty |= topic::TIMER;
         let kept = file("timer.json");
-        if let Some(t) = &self.st.timer {
-            let t = KeptTimer { total: t.total, left: t.left().as_millis() as i64, at: util::now(), paused: t.paused.is_some(), focus: t.focus };
+        let mut all =
+            self.st.timers.iter().map(|t| KeptTimer { total: t.total, left: t.left().as_millis() as i64, at: util::now(), paused: t.paused.is_some(), focus: t.focus, rest: t.rest, more: vec![] });
+        if let Some(first) = all.next() {
+            let t = KeptTimer { more: all.collect(), ..first };
             let _ = store::save(&kept, &t);
         } else {
             let _ = std::fs::remove_file(kept);
@@ -4284,7 +4278,9 @@ impl App {
         }
     }
     fn timer_done(&mut self) {
-        let Some(t) = self.st.timer.take() else { return };
+        let over = self.st.timers.take_over();
+        // Focus has the most to tell.
+        let Some(t) = over.iter().find(|t| t.focus).or(over.first()) else { return };
         self.st.reset_timer_focus_choice();
         if self.st.cfg.home.ring {
             audio::ring(true);
@@ -4292,9 +4288,9 @@ impl App {
             let _ = unsafe { windows::Win32::System::Diagnostics::Debug::MessageBeep(MB_ICONASTERISK) };
         }
         let rest = if t.focus { self.st.cfg.home.break_minutes * 60 } else { 0 };
-        let mut body = ardor_core::i18n::exact(t.total);
+        let mut body = over.iter().map(|t| ardor_core::i18n::exact(t.total)).collect::<Vec<_>>().join(" · ");
         if rest > 0 {
-            self.st.timer = Some(Timer::new(rest, false));
+            self.st.timers.start(Timer { rest: true, ..Timer::new(rest, false) });
             body = pair(tr("Break"), ardor_core::i18n::exact(rest));
         }
         // Nothing was said of them while they came.

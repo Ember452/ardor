@@ -168,7 +168,7 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
             st.cfg.focus.selected_apps_only = true;
             st.cfg.focus.apps = st.tasks.iter().take(3).map(|task| task.id.clone()).collect();
             st.code = None;
-            st.timer = Some(Timer { total: 1500, ends: Instant::now() + std::time::Duration::from_secs(1112), paused: None, focus: true });
+            st.timers.start(Timer { ends: Instant::now() + Duration::from_secs(1112), ..Timer::new(1500, true) });
             return Some(vec![]);
         }
         "settings-focus" => What::Settings(Page::Alerts),
@@ -256,8 +256,14 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
                 What::Home
             }
         }
+        "home-timers" => {
+            let end = |secs, t| Timer { ends: Instant::now() + Duration::from_secs(secs), ..t };
+            let _ = [end(1112, Timer::new(1500, true)), end(203, Timer::new(600, false)), Timer::up(Duration::from_secs(754))].map(|t| st.timers.start(t));
+            st.timer_more = true;
+            What::Home
+        }
         "players" | "home-players" | "pill-stack" | "pill-stack-three" => {
-            (st.code, st.timer) = (None, None);
+            (st.code, st.timers) = (None, Timers::default());
             let front = st.track.clone().unwrap();
             let paint = |b: [u8; 3]| Arc::new(ardor_platform::image::Pixels { w: 64, h: 64, bgra: (0..64 * 64).flat_map(|i| [b[0], b[1], (b[2] as i32 - i / 64) as u8, 255]).collect() });
             let rest = [("Harbour lights, a very long film about boats", "Slow Television", true, paint([70, 90, 220])), ("Morning news", "", name.ends_with("three"), paint([90, 190, 90]))];
@@ -737,8 +743,9 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
                             _ => AtRest::Greeting,
                         };
                     }
-                    "stopwatch" => st.timer = Some(Timer::up(Duration::from_secs(754))),
-                    "timer" => st.timer = Some(Timer { total: 1500, ends: Instant::now() + Duration::from_secs(1112), paused: None, focus: true }),
+                    "stopwatch" => st.timers.start(Timer::up(Duration::from_secs(754))),
+                    "timers" => [600, 1500].map(|s| st.timers.start(Timer { ends: Instant::now() + Duration::from_secs(s - 388), ..Timer::new(s as i64, false) })).into_iter().collect(),
+                    "timer" => st.timers.start(Timer { ends: Instant::now() + Duration::from_secs(1112), ..Timer::new(1500, true) }),
                     _ => {}
                 }
                 (st.cfg.alerts.agents, st.cfg.alerts.copilot) = (Agents::All, Agents::All);
@@ -840,7 +847,7 @@ fn layers(gfx: &Rc<Gfx>, demo: impl Fn() -> State, mut icons: std::collections::
         let number = value.parse::<f32>().ok();
         match (name, number) {
             ("pill-volume", Some(v)) => st.sound.volume = v,
-            ("pill-timer", Some(v)) => st.timer = Some(Timer { total: 600, ends: Instant::now(), paused: None, focus: false }).map(|t| Timer { ends: t.ends + Duration::from_secs_f32(v), ..t }),
+            ("pill-timer", Some(v)) => st.timers.start(Timer { ends: Instant::now() + Duration::from_secs_f32(v), ..Timer::new(600, false) }),
             ("switcher", Some(v)) => {
                 st.selected = v as usize;
                 st.switch.truncate(6);

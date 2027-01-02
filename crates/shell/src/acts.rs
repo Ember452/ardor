@@ -427,20 +427,19 @@ impl App {
                 self.dirty |= crate::views::topic::VIEW;
             }
             Act::Stopwatch => self.timer(Timer::up(Duration::ZERO)),
-            Act::TimerPause => {
-                if let Some(t) = &mut self.st.timer {
-                    if t.paused.is_some() {
-                        t.go_on();
-                    } else {
-                        t.paused = Some(t.left());
-                    }
-                }
+            Act::TimerPause(id) => {
+                self.st.timers.pause(id);
                 self.timer_changed();
             }
-            Act::TimerStop => {
+            Act::TimerStop(id) => {
                 self.st.reset_timer_focus_choice();
-                self.st.timer = None;
+                self.st.timers.stop(id);
                 self.timer_changed();
+            }
+            Act::TimerMore => {
+                self.set_field(None);
+                self.st.timer_more ^= true;
+                self.dirty |= topic::TIMER;
             }
 
             Act::Join(link) => {
@@ -1069,7 +1068,8 @@ impl App {
     }
     fn timer(&mut self, t: Timer) {
         self.st.reset_timer_focus_choice();
-        self.st.timer = Some(t);
+        self.st.timers.start(t);
+        self.st.timer_more = false;
         self.timer_changed();
         if self.panel() == Some(&What::Start) {
             self.close(true);
