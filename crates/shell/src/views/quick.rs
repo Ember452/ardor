@@ -377,7 +377,7 @@ fn wide(ui: &mut Ui, r: Rect, t: Tile, glyph: char, title: &str, sub: &str, on: 
     let s = ui.spot(r, &pair(title, sub), 17.0, act);
     s.role = role;
     s.alt = page(t);
-    let (i, mut a, arrow) = wide_parts(r, more.is_some());
+    let (i, a, arrow) = wide_parts(r, more.is_some());
     ui.p.circle(i.cx(), i.cy(), 18.0, if on { c.accent } else { c.track });
     ui.p.icon(glyph, i, 16.0, if on { c.on_accent } else { c.text });
     if let (Some(m), Some(b)) = (more, arrow) {
