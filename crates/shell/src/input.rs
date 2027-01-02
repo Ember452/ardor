@@ -621,7 +621,7 @@ impl App {
         }
         if self.soft {
             let players = self.panel() == Some(&What::Players);
-            let over_it = matches!(hit, Some((_, s, _)) if s == Slot::Pop || players && s == Slot::Bar(Island::Pill) || matches!(s, Slot::Bar(i) if self.panel().and_then(crate::overlay::panel_owner) == Some(i)));
+            let over_it = matches!(hit, Some((_, s, _)) if s == Slot::Pop || players && s == Slot::Bar(Island::Pill) || matches!(s, Slot::Bar(i) if self.panel().and_then(|w| crate::overlay::panel_owner(&self.st, w)) == Some(i)));
             match (&windows, self.panel()) {
                 (Some(a), Some(What::Windows(b))) if a == b => self.cancel(Tick::Unhover),
                 // From one app to the next without waiting.

@@ -674,7 +674,7 @@ fn keys_of(p: Page) -> &'static [&'static str] {
             "home.timers",
             "home.ring",
         ],
-        Page::Quick => &["quick.tiles", "quick.wide", "quick.percent", "quick.all_screens", "quick.chime", "quick.drives"],
+        Page::Quick => &["quick.tiles", "quick.wide", "quick.percent", "quick.all_screens", "quick.chime", "quick.drives", "quick.at_pill"],
         Page::Search => &[
             "search.engine",
             "search.files",
@@ -1505,6 +1505,7 @@ fn focus_rows(l: &mut List) {
 fn quick(l: &mut List) {
     let st = l.ui.st;
     let there = |t: &Tile, wide| st.cfg.quick.is_wide(*t) == wide && super::quick::useful(st, *t);
+    l.pick(tr("Quick settings"), "", picks!(st.cfg.quick.at_pill, quick.at_pill; tr("At its button") => false, tr("At the pill") => true));
     for (wide, title) in [(true, tr("Wide tiles")), (false, tr("Small tiles"))] {
         l.section(title);
         let shown: Vec<Tile> = st.cfg.quick.tiles.iter().copied().filter(|t| there(t, wide)).collect();
