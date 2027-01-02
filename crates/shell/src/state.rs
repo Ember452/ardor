@@ -250,12 +250,35 @@ pub enum Claude {
     Code,
 }
 
+/// Modifier keys held when clicking an app or menu item.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Click {
+    Plain,
+    NewWindow,
+    Admin,
+}
+
 impl Act {
     /// The app that an icon stands for.
     pub fn app(&self) -> Option<&String> {
         match self {
             Act::App(id) | Act::One(id, _) => Some(id),
             _ => None,
+        }
+    }
+    /// What a left click becomes when Shift or Ctrl+Shift is held, as on the taskbar and Start of Windows.
+    pub fn with_click(self, click: Click) -> Self {
+        match click {
+            Click::Admin => match self {
+                Act::App(id) | Act::One(id, _) | Act::Launch(id) | Act::NewWindow(id) | Act::StartTile(Tile::App(id)) => Act::Admin(id),
+                Act::Jump(exe, args, _) => Act::Jump(exe, args, true),
+                other => other,
+            },
+            Click::NewWindow => match self {
+                Act::App(id) | Act::One(id, _) => Act::NewWindow(id),
+                other => other,
+            },
+            Click::Plain => self,
         }
     }
     /// What a button of the bar is in the arrangement: an app, or a folder with its key.
@@ -290,8 +313,8 @@ pub enum Act {
     Windows(String),
     Launch(String),
     Admin(String),
-    /// Something the app itself offers in its menu: a program and what it is given.
-    Jump(String, String),
+    /// Something the app itself offers in its menu: a program, what it is given, and whether as administrator.
+    Jump(String, String, bool),
     /// A file, to be opened by the app whose menu it was in.
     Document(String, String),
     NewWindow(String),
@@ -2643,5 +2666,20 @@ pub mod tests {
         assert_eq!(st.query(Field::Search), "zalo pc");
         st.drafts.get_mut(&Field::Search).unwrap().preedit = None;
         assert_eq!(st.query(Field::Search), "zalo ");
+    }
+    #[test]
+    fn click_modifiers_open_new_window_or_run_as_administrator() {
+        assert!(matches!(Act::App("a".into()).with_click(Click::Plain), Act::App(id) if id == "a"));
+        assert!(matches!(Act::App("a".into()).with_click(Click::NewWindow), Act::NewWindow(id) if id == "a"));
+        assert!(matches!(Act::App("a".into()).with_click(Click::Admin), Act::Admin(id) if id == "a"));
+        assert!(matches!(Act::One("a".into(), 7).with_click(Click::NewWindow), Act::NewWindow(id) if id == "a"));
+        assert!(matches!(Act::One("a".into(), 7).with_click(Click::Admin), Act::Admin(id) if id == "a"));
+        assert!(matches!(Act::Launch("a".into()).with_click(Click::Admin), Act::Admin(id) if id == "a"));
+        assert!(matches!(Act::NewWindow("a".into()).with_click(Click::Admin), Act::Admin(id) if id == "a"));
+        assert!(matches!(Act::StartTile(Tile::App("a".into())).with_click(Click::Admin), Act::Admin(id) if id == "a"));
+        assert!(matches!(Act::StartTile(Tile::Folder(3)).with_click(Click::Admin), Act::StartTile(Tile::Folder(3))));
+        assert!(matches!(Act::Jump("cmd.exe".into(), "/k".into(), false).with_click(Click::Admin), Act::Jump(exe, args, true) if exe == "cmd.exe" && args == "/k"));
+        assert!(matches!(Act::Jump("cmd.exe".into(), "/k".into(), false).with_click(Click::NewWindow), Act::Jump(exe, args, false) if exe == "cmd.exe" && args == "/k"));
+        assert!(matches!(Act::Close.with_click(Click::Admin), Act::Close));
     }
 }
