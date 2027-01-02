@@ -552,7 +552,9 @@ pub fn island_name(i: Island) -> &'static str {
 /// The keys whose settings are on a page.
 fn keys_of(p: Page) -> &'static [&'static str] {
     match p {
-        Page::General => &["general.language", "general.size", "general.replace_taskbar", "games.step_aside", "tools.task_manager", "tools.file_manager", "tools.settings", "tools.disk_cleaner"],
+        Page::General => {
+            &["general.language", "general.size", "general.replace_taskbar", "games.step_aside", "tools.task_manager", "tools.file_manager", "tools.settings", "tools.disk_cleaner", "feeds.websites"]
+        }
         Page::Look => &[
             "look.theme",
             "look.preset",
@@ -818,6 +820,12 @@ fn general(l: &mut List) {
     l.note(tr("There is no account and no tracking. Notes, clipboard and screen time live in one folder on this PC and are never sent anywhere."));
     l.note(tr("Login codes are forgotten when Ardor closes, unless you pin one. Notifications are only read while the home panel, the pill or login codes need them."));
     l.button(tr("Clipboard"), tr("What you copied, with pictures and a search"), tr("Settings"), Act::Open(What::Settings(Page::Keys)));
+    l.toggle(tr("Websites in screen time"), tr("Reads the local history of Chrome, Brave and Vivaldi; nothing leaves this PC and nothing is changed"), cfg.feeds.websites, |c| {
+        c.feeds.websites ^= true
+    });
+    l.under(cfg.feeds.websites, tr("Websites in screen time"), |l| {
+        l.button(tr("Forget website history"), tr("Removes the stored website names and times from screen.json"), tr("Forget"), Act::ForgetSites);
+    });
     if l.section_fold("general.data", tr("Your data"), "", &[]) {
         your_data(l);
     }

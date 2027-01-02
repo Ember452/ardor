@@ -2451,6 +2451,12 @@ impl App {
                     self.dirty |= topic::TRAFFIC;
                 }
             }
+            Msg::Site(key, site) => {
+                if self.st.site_key.as_deref() == Some(key.as_str()) {
+                    self.st.site_now = site;
+                    self.dirty |= topic::SCREEN;
+                }
+            }
             Msg::SpeedDone(result) => {
                 self.st.speed_run = None;
                 self.st.speed_done = Some(Instant::now());
@@ -2987,6 +2993,14 @@ impl App {
         // Windows on other desktops belong to their app as well, so that search finds them by its name.
         let (on_bar, _) = wins::all_desktops();
         let all = self.lister.list(true);
+        // A new title in the window in front is a new website to look up; credit the time until now first.
+        if self.st.cfg.feeds.websites {
+            let old = self.st.wins.iter().find(|w| w.hwnd == self.st.active).map(|w| w.title.as_str()).unwrap_or("");
+            let now = all.iter().find(|(w, _)| w.hwnd == self.st.active).map(|(w, _)| w.title.as_str()).unwrap_or("");
+            if old != now {
+                self.screen_time();
+            }
+        }
         let prev_hwnds: HashSet<isize> = if self.pending_opens.is_empty() { HashSet::new() } else { self.st.wins.iter().map(|w| w.hwnd).collect() };
         let st = &mut self.st;
         let apps: Vec<(&str, &str)> = st.apps.iter().map(|a| (a.id.as_str(), a.target.as_str())).collect();
@@ -3154,6 +3168,9 @@ impl App {
             if let Some(h) = h {
                 self.pass_to(h);
             }
+        }
+        if self.st.cfg.feeds.websites {
+            self.site_lookup();
         }
     }
 
@@ -3421,6 +3438,28 @@ impl App {
         }
         self.st.clocks = os::zones::clocks(&self.st.cfg.status.zones, util::now());
     }
+    /// The browser, title and lookup key of the window in front, when it is one of the browsers whose history is read.
+    fn site_target(&self) -> Option<(os::history::Browser, String, String)> {
+        if !self.st.cfg.feeds.websites {
+            return None;
+        }
+        let w = self.st.wins.iter().find(|w| w.hwnd == self.st.active)?;
+        let browser = os::history::Browser::from_exe(&w.exe)?;
+        let title = w.title.trim();
+        (!title.is_empty()).then(|| (browser, title.to_string(), format!("{}\n{}", browser.key(), title)))
+    }
+    /// Ask for the website of the title in front when it changed. Only on a title change or the minute tick.
+    fn site_lookup(&mut self) {
+        let key = self.site_target().map(|t| t.2);
+        if self.st.site_key == key {
+            return;
+        }
+        self.st.site_key = key.clone();
+        self.st.site_now = None;
+        if let (Some((browser, title, key)), Some(_)) = (self.site_target(), key) {
+            jobs::site(&self.link, browser, title, key);
+        }
+    }
     /// Give the time since the last look to the app that was in front, unless nobody was there.
     fn screen_time(&mut self) {
         let now = util::now();
@@ -3429,10 +3468,14 @@ impl App {
         if self.visible && (1..=300).contains(&secs) && util::idle_seconds() < 180 && !self.used.0.is_empty() {
             let id = self.used.0.clone();
             self.st.screen.add(self.st.today(), &id, secs);
+            if let Some(site) = self.st.site_now.as_ref().filter(|_| self.site_target().map(|t| t.2) == self.st.site_key) {
+                self.st.screen.add_site(self.st.today(), site, secs);
+            }
             self.unsaved.screen = true;
             self.after(Tick::Save, 60_000);
             self.dirty |= topic::SCREEN;
         }
+        self.site_lookup();
     }
 
     // Panels.
@@ -4590,6 +4633,15 @@ impl App {
         }
         if was.bar.round_windows != now.bar.round_windows {
             self.round_windows();
+        }
+        if was.feeds.websites != now.feeds.websites {
+            if !now.feeds.websites {
+                self.st.site_key = None;
+                self.st.site_now = None;
+            } else {
+                self.site_lookup();
+            }
+            self.dirty |= topic::SCREEN;
         }
         if was.pill.quiet != now.pill.quiet {
             media::quiet(&now.pill.quiet);

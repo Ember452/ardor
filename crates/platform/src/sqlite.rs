@@ -9,6 +9,8 @@ extern "system" {
     fn sqlite3_close(db: *mut c_void) -> c_int;
     fn sqlite3_prepare_v2(db: *mut c_void, sql: *const c_char, len: c_int, st: *mut *mut c_void, tail: *mut *const c_char) -> c_int;
     fn sqlite3_bind_int64(st: *mut c_void, i: c_int, v: i64) -> c_int;
+    fn sqlite3_bind_text(st: *mut c_void, i: c_int, text: *const c_char, n: c_int, destructor: *const c_void) -> c_int;
+    fn sqlite3_busy_timeout(db: *mut c_void, ms: c_int) -> c_int;
     fn sqlite3_step(st: *mut c_void) -> c_int;
     fn sqlite3_column_count(st: *mut c_void) -> c_int;
     fn sqlite3_column_blob(st: *mut c_void, i: c_int) -> *const c_void;
@@ -28,19 +30,35 @@ impl Db {
         // It has to be closed even when opening it failed.
         let mut db = Db(null_mut());
         let ok = unsafe { sqlite3_open_v2(path.as_ptr(), &mut db.0, READONLY, null()) } == 0;
+        if ok {
+            // A browser may be writing at that moment: wait a moment, then give up and fall back.
+            unsafe { sqlite3_busy_timeout(db.0, 150) };
+        }
         ok.then_some(db)
     }
     /// Every value as text, nothing as an empty one. `arg` stands for `?1`. `None` when the
     /// question makes no sense there, for example after an update of that program.
     pub fn rows(&self, sql: &CStr, arg: i64) -> Option<Vec<Vec<String>>> {
+        self.rows_with(sql, |st| unsafe {
+            sqlite3_bind_int64(st, 1, arg);
+        })
+    }
+    /// The same with the argument bound as text. The statement copies the string before stepping.
+    pub fn rows_text(&self, sql: &CStr, arg: &str) -> Option<Vec<Vec<String>>> {
+        let text = CString::new(arg.as_bytes()).ok()?;
+        self.rows_with(sql, |st| unsafe {
+            // -1: SQLITE_TRANSIENT, so SQLite copies the string before the statement is stepped.
+            sqlite3_bind_text(st, 1, text.as_ptr(), -1, -1isize as *const c_void);
+        })
+    }
+    fn rows_with(&self, sql: &CStr, bind: impl FnOnce(*mut c_void)) -> Option<Vec<Vec<String>>> {
         let mut st = null_mut();
         let mut out = vec![];
         unsafe {
             if sqlite3_prepare_v2(self.0, sql.as_ptr(), -1, &mut st, null_mut()) != 0 {
                 return None;
             }
-            // Refused when there is no `?1`, which is fine.
-            sqlite3_bind_int64(st, 1, arg);
+            bind(st);
             let end = loop {
                 match sqlite3_step(st) {
                     ROW => out.push((0..sqlite3_column_count(st)).map(|i| text(st, i)).collect()),
@@ -74,6 +92,8 @@ mod tests {
         let db = Db::open(Path::new(":memory:")).unwrap();
         assert_eq!(db.rows(c"SELECT 'zażółć', ?1 + 1, NULL UNION ALL SELECT x'41', 2.5, ''", 41).unwrap(), [["zażółć", "42", ""], ["A", "2.5", ""]]);
         assert!(db.rows(c"SELECT x FROM nothing", 0).is_none());
-        assert!(Db::open(Path::new(r"C:\no\such.db")).is_none());
+        assert!(Db::open(Path::new(r"C:/no/such.db")).is_none());
+        assert_eq!(db.rows_text(c"SELECT ?1 || '!'", "hi").unwrap(), [["hi!"]]);
+        assert!(db.rows_text(c"SELECT 1 WHERE 0", "x").unwrap().is_empty());
     }
 }

@@ -1473,6 +1473,8 @@ pub struct Feeds {
     pub forget_days: u32,
     /// How many texts and files are remembered; pictures are fewer, see `Stash::pictures`.
     pub remember: usize,
+    /// Count screen time of Chrome, Brave and Vivaldi by website, reading their local history. Off by default.
+    pub websites: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -1788,7 +1790,7 @@ impl Default for Games {
 }
 impl Default for Feeds {
     fn default() -> Self {
-        Self { github: String::new(), calendars: vec![], clipboard: true, skip_secrets: true, forget_days: 0, remember: Stash::OTHERS }
+        Self { github: String::new(), calendars: vec![], clipboard: true, skip_secrets: true, forget_days: 0, remember: Stash::OTHERS, websites: false }
     }
 }
 
@@ -1989,6 +1991,15 @@ impl Config {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn websites_in_screen_time_are_off_until_chosen() {
+        let c = Config::default();
+        assert!(!c.feeds.websites);
+        let on = Config::parse("[feeds]\nwebsites = true");
+        assert!(on.feeds.websites);
+        assert!(Config::parse(&on.text().unwrap()).feeds.websites);
+        assert!(!on.reset(&["feeds.websites"]).feeds.websites);
+    }
     #[test]
     fn backing_style_is_opt_in_and_round_trips() {
         let c = Config::default();

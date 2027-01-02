@@ -675,6 +675,12 @@ impl App {
             }
             // Shown as it is until it has changed: Windows asks first, and the answer may be no.
             Act::Ethernet(on) => self.switch(net::Cmd::Ethernet(on)),
+            Act::ForgetSites => {
+                self.st.screen.clear_sites();
+                self.unsaved.screen = true;
+                self.after(Tick::Save, 0);
+                self.dirty |= topic::SCREEN;
+            }
             Act::SpeedTest => {
                 // Only a click starts it, one at a time, and not again immediately after the last one.
                 let cooling = self.st.speed_done.is_some_and(|t| t.elapsed() < Duration::from_secs(5));

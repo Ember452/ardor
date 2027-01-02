@@ -21,6 +21,7 @@ pub mod ethernet;
 pub mod files;
 mod gpu;
 mod headset;
+pub mod history;
 pub mod hotspot;
 pub mod image;
 pub mod indicator;

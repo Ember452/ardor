@@ -83,7 +83,7 @@ pub fn size(st: &State, ctx: Ctx, w: &What) -> (f32, f32) {
             Island::Disk => (330.0, PAD * 2.0 + 34.0 + st.stats.disks.len().max(1) as f32 * 84.0 + 40.0),
             Island::Ai => (404.0, (PAD * 2.0 + 34.0 + if plans(st).next().is_none() { 210.0 } else { plans_height(st) }).min(max)),
             Island::Github => (400.0, 260.0),
-            Island::ScreenTime => (350.0, PAD * 2.0 + 40.0 + 60.0 + 118.0 + 8.0 + 6.0 * 38.0),
+            Island::ScreenTime => (350.0, PAD * 2.0 + 40.0 + 60.0 + 118.0 + 8.0 + 6.0 * 38.0 + sites_height(st)),
             Island::Wallpaper => (440.0, 460.0f32.min(max)),
             Island::Notifications => {
                 let rows = st.note_rows().len();
@@ -867,6 +867,18 @@ fn streak(st: &State, today: Date) -> u64 {
     (start..400i64).take_while(|i| n(today.add(-i)) > 0).count() as u64
 }
 
+/// How much room the website rows of the screen time panel take on the selected day.
+fn sites_height(st: &State) -> f32 {
+    if !st.cfg.feeds.websites {
+        return 0.0;
+    }
+    let n = st.screen.top_sites(st.today().add(st.screen_day), 6).len();
+    if n == 0 {
+        0.0
+    } else {
+        34.0 + n as f32 * 34.0
+    }
+}
 fn screen(ui: &mut Ui, mut a: Rect) {
     let (st, c) = (ui.st, ui.c);
     let today = st.today();
@@ -922,6 +934,19 @@ fn screen(ui: &mut Ui, mut a: Rect) {
         r.cut_left(10.0);
         ui.right(&span(s), r.cut_right(74.0), 12.5, 600, c.text);
         ui.text(&st.app_name(&id), r, 13.0, 400, c.text);
+    }
+    if st.cfg.feeds.websites {
+        let sites = st.screen.top_sites(day, 6);
+        if !sites.is_empty() {
+            ui.text(tr("Websites"), a.cut_top(34.0), 12.5, 600, c.dim);
+            for (site, secs) in sites {
+                let mut r = a.cut_top(34.0);
+                ui.p.icon(g::GLOBE, r.cut_left(26.0).center(24.0, 24.0), 14.0, c.dim);
+                r.cut_left(10.0);
+                ui.right(&span(secs), r.cut_right(74.0), 12.5, 600, c.text);
+                ui.text(&site, r, 13.0, 400, c.text);
+            }
+        }
     }
 }
 

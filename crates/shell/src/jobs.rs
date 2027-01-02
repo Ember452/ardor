@@ -160,6 +160,8 @@ pub enum Msg {
     Speed(os::speed::Stage, f32),
     /// The speed test ended, with its result or why it did not.
     SpeedDone(Result<os::speed::Report, String>),
+    /// The website found for a browser window title, if the local history knows it.
+    Site(String, Option<String>),
 }
 
 /// A way back to the interface's thread, which it wakes up.
@@ -463,6 +465,14 @@ pub fn describe(link: &Link, exe: String) {
 pub fn start_pins(link: &Link) {
     let link = link.clone();
     thread("start-pins", move || link.send(Msg::StartPins(os::apps::start_pins())));
+}
+/// Look up a browser window title in its local history, on a short-lived thread of its own. Nothing is written or sent.
+pub fn site(link: &Link, browser: os::history::Browser, title: String, key: String) {
+    let link = link.clone();
+    thread("site", move || {
+        let found = os::history::lookup(browser, &title);
+        link.send(Msg::Site(key, found));
+    });
 }
 pub fn recent(link: &Link) {
     let link = link.clone();

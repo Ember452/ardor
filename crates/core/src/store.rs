@@ -276,6 +276,9 @@ pub struct OwnEvent {
 pub struct ScreenTime {
     /// Day → app → seconds.
     pub days: BTreeMap<String, BTreeMap<String, i64>>,
+    /// Day → website host → seconds. Kept apart from the total, which stays by app.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub sites: BTreeMap<String, BTreeMap<String, i64>>,
     /// Only for the optional recent order in Start. No window titles or timestamps.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub recent: Vec<String>,
@@ -316,6 +319,25 @@ impl ScreenTime {
     pub fn total(&self, day: Date) -> i64 {
         self.days.get(&day.key()).map_or(0, |d| d.values().sum())
     }
+    /// How many days website names and their times are kept.
+    pub const SITE_DAYS: i64 = 60;
+    pub fn add_site(&mut self, day: Date, site: &str, secs: i64) {
+        if site.is_empty() || secs <= 0 {
+            return;
+        }
+        *self.sites.entry(day.key()).or_default().entry(site.to_string()).or_default() += secs;
+        let oldest = day.add(-Self::SITE_DAYS).key();
+        self.sites.retain(|k, _| *k > oldest);
+    }
+    pub fn top_sites(&self, day: Date, n: usize) -> Vec<(String, i64)> {
+        let mut v: Vec<_> = self.sites.get(&day.key()).into_iter().flatten().map(|(s, secs)| (s.clone(), *secs)).collect();
+        v.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
+        v.truncate(n);
+        v
+    }
+    pub fn clear_sites(&mut self) {
+        self.sites.clear();
+    }
     /// All apps, those of the last day first, and of each day the most used.
     pub fn lately(&self) -> impl Iterator<Item = &str> {
         self.days.values().rev().flat_map(|day| {
@@ -344,6 +366,21 @@ impl ScreenTime {
         }
         Used(out)
     }
+}
+
+/// The host of an http or https address, without `www.` and in lower case. Other schemes and malformed addresses give
+/// nothing. Used to group screen time by website without keeping the whole address.
+pub fn website(url: &str) -> Option<String> {
+    let rest = url.trim().strip_prefix("https://").or_else(|| url.trim().strip_prefix("http://"))?;
+    let host = rest.split(['/', '?', '#']).next()?.trim();
+    let host = host.rsplit_once('@').map_or(host, |(_, h)| h);
+    let host = host.split_once(':').map_or(host, |(h, _)| h);
+    let host = host.trim_start_matches("www.").to_lowercase();
+    let ok = !host.is_empty()
+        && !host.contains(|c: char| c.is_whitespace() || c.is_control() || c == '\\' || c == '%')
+        && host.split('.').all(|p| !p.is_empty())
+        && host.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_'));
+    ok.then_some(host)
 }
 
 /// What an app may be called in a list of apps. A program that is in none goes by its path, and there the names of its file and
@@ -658,6 +695,26 @@ mod tests {
         let mut bytes = utf16(&"[\"keep\"]".encode_utf16().collect::<Vec<_>>());
         bytes.push(0xff);
         blocked_backup("utf16", &bytes, &["keep".into()]);
+    }
+    #[test]
+    fn website_hosts_are_grouped_and_kept_for_sixty_days() {
+        assert_eq!(website("https://www.Example.com/watch?v=1").as_deref(), Some("example.com"));
+        assert_eq!(website("http://sub.example.org:8080/a").as_deref(), Some("sub.example.org"));
+        assert_eq!(website("chrome://settings"), None);
+        assert_eq!(website("https://"), None);
+        assert_eq!(website("https://a b/c"), None);
+        let mut s = ScreenTime::default();
+        let d = Date::new(2027, 1, 2);
+        s.add_site(d, "example.com", 30);
+        s.add_site(d, "example.com", 15);
+        s.add_site(d, "other.org", 10);
+        assert_eq!(s.top_sites(d, 2), [("example.com".into(), 45), ("other.org".into(), 10)]);
+        s.add_site(d.add(-ScreenTime::SITE_DAYS - 1), "old.net", 5);
+        s.add_site(d, "example.com", 1);
+        assert!(!s.sites.contains_key(&d.add(-ScreenTime::SITE_DAYS - 1).key()));
+        assert_eq!(s.sites.len(), 1);
+        s.clear_sites();
+        assert!(s.sites.is_empty());
     }
     #[test]
     fn screen_time() {

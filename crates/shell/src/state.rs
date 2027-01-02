@@ -460,6 +460,8 @@ pub enum Act {
     /// Measure the connection speed on demand, or stop the test.
     SpeedTest,
     SpeedCancel,
+    /// Forget the stored website names and times.
+    ForgetSites,
     Night(bool),
     /// Magnifier and the like: switch it on or off.
     Aid(Aid, bool),
@@ -1028,6 +1030,9 @@ pub struct State {
     /// They live on a thread of their own.
     pub stickies: crate::sticky::Shared,
     pub screen: ScreenTime,
+    /// The browser window title the last website lookup was for, and the website found for it.
+    pub site_key: Option<String>,
+    pub site_now: Option<String>,
     pub habits: Habits,
     pub accounts: Vec<Plan>,
     pub found: crate::jobs::Found,
@@ -1277,6 +1282,8 @@ impl State {
             todos: vec![],
             stash: Default::default(),
             screen: Default::default(),
+            site_key: None,
+            site_now: None,
             habits: Default::default(),
             accounts: vec![],
             found: Default::default(),
