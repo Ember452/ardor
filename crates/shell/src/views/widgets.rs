@@ -847,7 +847,7 @@ fn snap_preview(ui: &mut Ui, s: &Snap, h: isize, r: Rect) {
     for (w, at) in &s.windows {
         let at = rect(x + (at.x - s.work.x) * k, y + (at.y - s.work.y) * k, at.w * k, at.h * k).inset(1.5, 1.5);
         // The window manager keeps the last picture of a minimised one, which covers its icon. One that was never open has none.
-        if let Some(id) = st.owner.get(w).filter(|_| st.wins.iter().any(|x| x.hwnd == *w && x.minimized)) {
+        if let Some(id) = st.owner.get(w).filter(|_| st.wins.iter().any(|x| x.hwnd == *w && x.minimized) || st.away.contains(w)) {
             ui.p.fill(at, 6.0, ui.c.text.alpha(0.06));
             let side = (at.w.min(at.h) - 8.0).clamp(0.0, 32.0);
             ui.picture(&IconRef::App(id.clone()), at.center(side, side));
@@ -882,7 +882,9 @@ fn preview(ui: &mut Ui, w: &Win, r: Rect, closes: bool, player: Option<&Player>)
                 return;
             }
         }
-        // The window manager keeps the last picture of it, which covers this. One that was never open has none.
+    }
+    // Minimized or off-desktop windows have no live thumbnail, so their icon stands in.
+    if w.minimized || ui.st.away.contains(&w.hwnd) {
         if let Some(id) = ui.st.owner.get(&w.hwnd) {
             ui.picture(&IconRef::App(id.clone()), shot.center(40.0, 40.0));
         }
