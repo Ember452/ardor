@@ -4507,7 +4507,7 @@ impl App {
         if was.focus.with_timer != now.focus.with_timer {
             self.st.reset_timer_focus_choice();
         }
-        if was.look != now.look || was.general.language != now.general.language || was.bar.round_icons != now.bar.round_icons {
+        if was.look != now.look || was.general.language != now.general.language || was.bar.round_icons != now.bar.round_icons || was.bar.backing_style != now.bar.backing_style {
             if was.look.font != now.look.font {
                 self.gfx.shared.set_family(&now.look.font);
             }

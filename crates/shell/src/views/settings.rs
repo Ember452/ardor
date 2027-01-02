@@ -589,6 +589,7 @@ fn keys_of(p: Page) -> &'static [&'static str] {
             "bar.height",
             "bar.distance",
             "bar.backing",
+            "bar.backing_style",
             "bar.wide",
             "bar.locked",
             "bar.hide_quit",
@@ -1025,6 +1026,13 @@ fn bar(l: &mut List) {
         tr("One strip of glass from side to side"),
         picks!(cfg.bar.backing, bar.backing; tr("Off") => Backing::Off, tr("When maximised") => Backing::Filled, tr("Always") => Backing::Always),
     );
+    l.under_not(cfg.bar.backing == Backing::Off, tr("Background behind the bar"), tr("Off"), |l| {
+        l.pick(
+            tr("Backing style"),
+            "",
+            picks!(cfg.bar.backing_style, bar.backing_style; tr("Glass") => BackingStyle::Glass, tr("Blur") => BackingStyle::Blur, tr("Acrylic") => BackingStyle::Acrylic, tr("Opaque") => BackingStyle::Opaque),
+        );
+    });
     l.toggle(tr("Full width"), tr("The apps take the room the other islands leave"), cfg.bar.wide, |c| c.bar.wide ^= true);
     l.toggle(tr("Lock the layout"), tr("Islands and apps stay where they are"), cfg.bar.locked, |c| c.bar.locked ^= true);
     l.toggle(tr("Hide Quit from the menu"), tr("The item that ends Ardor is left out of the menu of the bar"), cfg.bar.hide_quit, |c| c.bar.hide_quit ^= true);

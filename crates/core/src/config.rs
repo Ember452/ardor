@@ -60,6 +60,10 @@ choice!(
     Backing { Off, Filled, Always }
 );
 choice!(
+    /// How the strip behind the bar is drawn.
+    BackingStyle { Glass, Blur, Acrylic, Opaque }
+);
+choice!(
     /// Where Alt+Tab opens.
     SwitcherAt { Middle, Bar }
 );
@@ -623,6 +627,7 @@ pub struct Bar {
     /// How high the islands are, or how wide on an upright bar. The pill is a little more.
     pub height: f32,
     pub backing: Backing,
+    pub backing_style: BackingStyle,
     /// The apps take the room the other islands leave, so that the bar reaches from one end of the screen to the other.
     pub wide: bool,
     /// The layout of each island by its name, as `Island::key` says. Those not named use the normal one.
@@ -1566,6 +1571,7 @@ impl Default for Bar {
             distance: 8.0,
             height: Bar::HEIGHT,
             backing: Backing::Off,
+            backing_style: BackingStyle::Glass,
             wide: false,
             item_sizes: BTreeMap::new(),
             icon_size: 26.0,
@@ -1970,6 +1976,15 @@ impl Config {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn backing_style_is_opt_in_and_round_trips() {
+        let c = Config::default();
+        assert_eq!(c.bar.backing_style, BackingStyle::Glass);
+        let chosen = Config::parse("[bar]\nbacking = 'always'\nbacking_style = 'acrylic'");
+        assert_eq!(chosen.bar.backing_style, BackingStyle::Acrylic);
+        assert_eq!(Config::parse(&chosen.text().unwrap()).bar.backing_style, BackingStyle::Acrylic);
+        assert_eq!(chosen.reset(&["bar.backing_style"]).bar.backing_style, BackingStyle::Glass);
+    }
     #[test]
     fn item_sizes_are_optional_and_keep_their_island() {
         let old = Config::parse("[bar]\norder = ['status', 'pill', 'apps']");

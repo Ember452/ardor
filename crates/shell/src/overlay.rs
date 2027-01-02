@@ -10,8 +10,8 @@ use ardor_compose::painter::Shared;
 use ardor_compose::parts::{Frame, Lens};
 use ardor_compose::play::{Away, Carrier, Held, Touch};
 use ardor_compose::{Backdrop, Bitmap, Gfx, Glass, GlassStyle, Layer, Shape, Thumbs};
-use ardor_core::color::{Color, Palette};
-use ardor_core::config::{Backing, ClipsAt, Corner, Edge, Island, StartAt, SwitcherAt, TrayDrop};
+use ardor_core::color::{rgb, Color, Palette};
+use ardor_core::config::{Backing, BackingStyle, ClipsAt, Corner, Edge, Island, StartAt, SwitcherAt, TrayDrop};
 use ardor_core::layout::Seat;
 use ardor_core::{rect, Rect};
 use ardor_motion::{Motion, Spring};
@@ -278,6 +278,9 @@ pub struct Overlay {
     feeler: SpriteVisual,
     /// One piece of glass from side to side, under the islands.
     band: Option<Glass>,
+    /// Its own style and colours when it differs from the glass of the islands.
+    band_style: Option<GlassStyle>,
+    band_pal: Palette,
     /// A window fills this screen, up to the bar.
     pub filled: bool,
     /// The thin line where a hidden bar is, and its colour.
@@ -383,6 +386,8 @@ impl Overlay {
             _target: target,
             feeler,
             band: None,
+            band_style: None,
+            band_pal: st.pal,
             line: None,
             filled: false,
             bars,
@@ -521,6 +526,7 @@ impl Overlay {
             },
         };
         self.style = GlassStyle::new(&self.gfx, backdrop, self.scale, Self::shadow(st), self.edge.inward(-1.0))?;
+        (self.band_style, self.band_pal) = self.band_look(st, solid)?;
         self.feel(st)?;
         let mut done = Ok(());
         let cx = Cx { gfx: &self.gfx, st, motion, ctx: self.ctx, scale: self.scale, lens: &self.lens };
@@ -529,7 +535,7 @@ impl Overlay {
             done = done.and(s.redo(&cx, &self.style));
         }
         if let Some(b) = &self.band {
-            b.style(&self.style, &st.pal)?;
+            b.style(self.band_style.as_ref().unwrap_or(&self.style), &self.band_pal)?;
         }
         self.target = None;
         if let Some((line, was)) = &mut self.line {
@@ -546,6 +552,38 @@ impl Overlay {
         done.and(self.touch.tint(self.glow_color))
     }
 
+    /// The look of the strip behind the bar. Glass and contrast themes keep the one of the islands; the other styles
+    /// have a tint of their own, and fall back to a matching solid where the system has no backdrop blur.
+    fn band_look(&self, st: &State, solid: bool) -> Result<(Option<GlassStyle>, Palette)> {
+        let style = st.cfg.bar.backing_style;
+        if style == BackingStyle::Glass || st.pal.edge.is_some() {
+            return Ok((None, st.pal));
+        }
+        let mut p = st.pal;
+        let (backdrop, tint, rim, solid_col) = match style {
+            BackingStyle::Blur => {
+                let (veil, line, base) = if p.dark { (rgb(0x121216), Color::WHITE, rgb(0x1c1c22)) } else { (rgb(0xf4f4f8), Color::BLACK, rgb(0xf4f4f8)) };
+                (if solid { Backdrop::Solid } else { Backdrop::Blur(16.0 * self.scale) }, veil.alpha(0.50), line, base)
+            }
+            BackingStyle::Acrylic => {
+                let (veil, line, base) = if p.dark { (rgb(0x18181d), Color::WHITE, rgb(0x1a1a1f)) } else { (rgb(0xf2f2f6), Color::BLACK, rgb(0xf2f2f6)) };
+                (if solid { Backdrop::Solid } else { Backdrop::Acrylic(28.0 * self.scale) }, veil.alpha(if p.dark { 0.72 } else { 0.76 }), line, base)
+            }
+            BackingStyle::Opaque => {
+                let (top, bottom, line) = if p.dark { (rgb(0x222227), rgb(0x141418), Color::WHITE) } else { (rgb(0xf6f6f8), rgb(0xebebf0), Color::BLACK) };
+                p.tint = (top, bottom);
+                p.rim = (line.alpha(if p.dark { 0.18 } else { 0.10 }), line.alpha(if p.dark { 0.08 } else { 0.04 }));
+                p.solid = top;
+                return Ok((Some(GlassStyle::new(&self.gfx, Backdrop::Solid, self.scale, (0.0, 0.0), self.edge.inward(-1.0))?), p));
+            }
+            BackingStyle::Glass => unreachable!(),
+        };
+        p.tint = (tint, tint);
+        p.solid = solid_col;
+        p.rim = (rim.alpha(if p.dark { 0.18 } else { 0.10 }), rim.alpha(if p.dark { 0.06 } else { 0.04 }));
+        let s = GlassStyle::new(&self.gfx, backdrop, self.scale, (0.0, 0.0), self.edge.inward(-1.0))?;
+        Ok((Some(s), p))
+    }
     /// Keep maximised windows off the bar.
     pub fn reserve(&mut self, st: &State, on: bool) {
         if !on {
@@ -625,7 +663,7 @@ impl Overlay {
         let (whole, time) = (self.whole(st), motion.popover());
         if whole && self.band.is_none() {
             let b = Glass::new(&self.gfx, (self.m.w as f32, self.m.h as f32))?;
-            b.style(&self.style, &st.pal)?;
+            b.style(self.band_style.as_ref().unwrap_or(&self.style), &self.band_pal)?;
             b.flat()?;
             self.bars.Children()?.InsertAtBottom(&b.root)?;
             self.band = Some(b);

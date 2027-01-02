@@ -39,6 +39,10 @@ pub enum Backdrop {
     Frosted(f32),
     /// Vivid, crisp liquid-glass blur with elevated saturation.
     Liquid(f32),
+    /// A plain blur behind the bar strip.
+    Blur(f32),
+    /// A stronger, slightly saturated blur behind the bar strip.
+    Acrylic(f32),
     /// The wallpaper, blurred once. Placed at the origin of the overlay.
     Wallpaper(CompositionBrush),
     Solid,
@@ -251,11 +255,13 @@ impl Glass {
             Backdrop::Live => set_live(None, if p.dark { 1.55 } else { 1.35 })?,
             Backdrop::Frosted(sigma) => set_live(Some(*sigma), if p.dark { 1.45 } else { 1.25 })?,
             Backdrop::Liquid(sigma) => set_live(Some(*sigma), if p.dark { 1.85 } else { 1.65 })?,
+            Backdrop::Blur(sigma) => set_live(Some(*sigma), 1.0)?,
+            Backdrop::Acrylic(sigma) => set_live(Some(*sigma), 1.45)?,
             Backdrop::Wallpaper(b) => self.backdrop.SetBrush(b)?,
             Backdrop::Solid => self.backdrop.SetBrush(&c.CreateColorBrushWithColor(ui_color(p.solid))?)?,
         }
         if let Some(f) = &*self.frost.borrow() {
-            let live = matches!(s.backdrop, Backdrop::Live | Backdrop::Frosted(_) | Backdrop::Liquid(_));
+            let live = matches!(s.backdrop, Backdrop::Live | Backdrop::Frosted(_) | Backdrop::Liquid(_) | Backdrop::Blur(_) | Backdrop::Acrylic(_));
             if live {
                 let src = CompositionEffectSourceParameter::Create(h!("below"))?;
                 let brush = c.CreateEffectFactory(&Effect::blur(src.cast::<IGraphicsEffectSource>()?, s.shadow_reach * 0.6))?.CreateBrush()?;
