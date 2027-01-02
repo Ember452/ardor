@@ -80,7 +80,7 @@ pub fn lookup(browser: Browser, title: &str) -> Option<String> {
         })
         .collect();
     // The most recently used profile first, and only a few of them.
-    profiles.sort_by(|a, b| b.0.cmp(&a.0));
+    profiles.sort_by_key(|p| std::cmp::Reverse(p.0));
     profiles.truncate(8);
     profiles.into_iter().find_map(|(_, p)| lookup_in(&p, &title))
 }

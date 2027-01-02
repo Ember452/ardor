@@ -935,15 +935,7 @@ fn battery_page(ui: &mut Ui, mut a: Rect) {
     ui.button(a.cut_bottom(36.0), None, tr("Power settings"), Kind::Normal, Act::Url("ms-settings:powersleep".into()));
     a.cut_bottom(8.0);
     let rows = battery_detail_rows(st);
-    let height = if rows.is_empty() {
-        if st.battery_info_loading {
-            34.0
-        } else {
-            34.0
-        }
-    } else {
-        rows.len() as f32 * 40.0
-    };
+    let height = if rows.is_empty() { 34.0 } else { rows.len() as f32 * 40.0 };
     ui.out.body = Some((a, height));
 }
 
