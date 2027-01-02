@@ -29,7 +29,7 @@ fn tray(st: &State) -> Vec<usize> {
 }
 /// All that can be pinned, and last those that are hidden.
 fn every_tray(st: &State) -> Vec<usize> {
-    let hidden = |i: &usize| st.tray[*i].available() && st.cfg.bar.tray_hidden.contains(&st.tray[*i].pin_key);
+    let hidden = |i: &usize| st.tray[*i].listed() && st.cfg.bar.tray_hidden.iter().any(|k| st.tray[*i].matches_pin(k));
     st.tray_icons().into_iter().chain((0..st.tray.len()).filter(hidden)).collect()
 }
 
@@ -59,7 +59,7 @@ pub(super) fn tray_icon(ui: &mut Ui, i: usize, q: Rect) {
 }
 /// The picture in `at`, and all of `q` to click.
 pub(super) fn tray_button(ui: &mut Ui, i: usize, q: Rect, at: Rect) {
-    let (tip, key) = (tray_label(ui.st, i), ui.st.tray[i].pin_key.clone());
+    let (tip, key) = (tray_label(ui.st, i), ui.st.tray_cfg_key(i));
     if ui.st.tray_drag.as_ref().is_some_and(|d| d.key == key) {
         // It hangs on the pointer, and this is where it would go.
         ui.p.fill(at.center(26.0, 26.0), 9.0, ui.c.track);
@@ -87,7 +87,7 @@ fn tray_rows(ui: &mut Ui, a: &mut Rect, icons: &[usize], cols: usize, pins: bool
 /// screen readers, but only drawn on hover, on focus or when pinned.
 fn tray_pin(ui: &mut Ui, i: usize, q: Rect) {
     let (st, c) = (ui.st, ui.c);
-    let key = st.tray[i].pin_key.clone();
+    let key = st.tray_cfg_key(i);
     let on = st.cfg.bar.tray_pins.contains(&key);
     let r = rect(q.right() - 14.0, q.y - 1.0, 15.0, 15.0);
     let pointed = [&st.tray_pointed, &st.tray_focused].iter().any(|k| k.as_deref() == Some(&*key));
@@ -855,7 +855,7 @@ pub fn body(ui: &mut Ui, q: Quick) {
         Quick::Tray => {
             for i in every_tray(st) {
                 let r = a.cut_top(46.0).inset(0.0, 2.0);
-                let key = st.tray[i].pin_key.clone();
+                let key = st.tray_cfg_key(i);
                 let label = tray_label(st, i);
                 let on = st.cfg.bar.tray_pins.contains(&key);
                 let hidden = st.cfg.bar.tray_hidden.contains(&key);
@@ -1338,6 +1338,26 @@ mod tests {
         assert!(area.h < whole && list.spots.last().unwrap().r.bottom() == whole);
     }
 
+    #[test]
+    fn background_tray_lists_program_hidden_icons_and_skips_blank_ones() {
+        let look = ardor_platform::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, language: "en", accent: None };
+        let mut st = State::new(Default::default(), look);
+        let img = ardor_platform::image::Pixels { w: 1, h: 1, bgra: vec![1, 2, 3, 255] };
+        let mut hidden = ardor_platform::tray::Icon::default();
+        hidden.hwnd = 1;
+        hidden.pin_key = "app:a:1".into();
+        hidden.image = Some(img.clone().into());
+        hidden.hidden = true;
+        let mut visible = ardor_platform::tray::Icon::default();
+        visible.hwnd = 2;
+        visible.pin_key = "app:b:2".into();
+        visible.image = Some(img.into());
+        let mut blank = ardor_platform::tray::Icon::default();
+        blank.hwnd = 3;
+        blank.pin_key = "app:c:3".into();
+        st.tray.extend([hidden, visible, blank]);
+        assert_eq!(tray(&st), vec![0, 1]);
+    }
     #[test]
     fn every_tile_can_be_wide_or_small() {
         use crate::ui::tests::{screen, state, Easel};

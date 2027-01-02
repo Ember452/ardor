@@ -343,7 +343,7 @@ impl App {
         let (sx, sy) = self.last;
         let on = self.screens.iter().find(|s| (s.m.x..s.m.x + s.m.w).contains(&sx) && (s.m.y..s.m.y + s.m.h).contains(&sy));
         let to = on.map_or(TrayDrop::Keep, |s| s.tray_drop(&self.st, s.desktop_point(sx, sy), &d.key, d.pinned));
-        let picture = self.st.tray.iter().position(|t| t.pin_key == d.key).and_then(|i| self.st.icon(&format!("tray:{i}")));
+        let picture = self.st.tray.iter().position(|t| t.matches_pin(&d.key)).and_then(|i| self.st.icon(&format!("tray:{i}")));
         if let Some(b) = picture {
             for s in &mut self.screens {
                 let _ = s.hold(self.motion, &b, (24.0, 24.0), self.last, 0.0);
@@ -361,7 +361,7 @@ impl App {
             s.let_go(self.motion, true);
         }
         self.dirty |= topic::TRAY;
-        let row: Vec<String> = self.st.tray_icons().into_iter().map(|i| self.st.tray[i].pin_key.clone()).collect();
+        let row: Vec<String> = self.st.tray_icons().into_iter().map(|i| self.st.tray_cfg_key(i)).collect();
         let Some(d) = self.st.tray_drag.take().filter(|_| !keep) else { return };
         self.set(|c| {
             d.pins(&mut c.bar);
@@ -372,7 +372,7 @@ impl App {
     }
     /// Icons have come or gone: the one on the pointer may be among them, and a panel without any has nothing to show.
     pub fn check_tray(&mut self) {
-        if self.st.tray_drag.as_ref().is_some_and(|d| !self.st.tray.iter().any(|t| t.available() && t.pin_key == d.key)) {
+        if self.st.tray_drag.as_ref().is_some_and(|d| !self.st.tray.iter().any(|t| t.listed() && t.matches_pin(&d.key))) {
             win::capture(None);
             self.let_go();
         }
@@ -967,7 +967,7 @@ impl App {
                                 let Some(icon) = self.st.tray.get(*i) else { return };
                                 let pid = ardor_platform::tray::owner_pid(icon);
                                 let end = (pid != 0 && !wins::is_shell(pid)).then_some(pid);
-                                Act::Open(What::Menu(Menu::Tray(end, icon.pin_key.clone())))
+                                Act::Open(What::Menu(Menu::Tray(end, self.st.tray_cfg_key(*i))))
                             }
                             _ => spot.alt,
                         };

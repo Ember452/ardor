@@ -1614,7 +1614,7 @@ impl State {
         if let Some(d) = self.tray_drag.as_ref().filter(|d| d.to != TrayDrop::Keep) {
             d.pins(bar.to_mut());
         }
-        let of = |key: &String| (0..self.tray.len()).filter(|i| self.tray[*i].available() && self.tray[*i].pin_key == *key).collect::<Vec<_>>();
+        let of = |key: &String| (0..self.tray.len()).filter(|i| self.tray[*i].available() && self.tray[*i].matches_pin(key)).collect::<Vec<_>>();
         bar.tray_pins.iter().flat_map(of).collect()
     }
     /// The graphics card an island or panel on that screen is about: the chosen one, which comes first, or the one of
@@ -1632,10 +1632,17 @@ impl State {
         all.dedup();
         all
     }
+    /// The key the settings already use for this tray icon, or its own if none do. An icon that was pinned before it
+    /// knew its GUID is known by the key it had then.
+    pub fn tray_cfg_key(&self, i: usize) -> String {
+        let Some(t) = self.tray.get(i) else { return String::new() };
+        let bar = &self.cfg.bar;
+        [&bar.tray_pins, &bar.tray_hidden, &bar.tray_words, &bar.tray_order].into_iter().flat_map(|keys| keys.iter()).find(|k| t.matches_pin(k)).cloned().unwrap_or_else(|| t.pin_key.clone())
+    }
     /// What a pinned tray icon says next to it, if that was asked for. The name of its program alone is nothing new, and an
     /// upright bar has no room.
     pub fn tray_words(&self, i: usize, monitor: isize) -> Option<(String, String)> {
-        let t = self.tray.get(i).filter(|t| !self.edge_on(monitor).upright() && self.cfg.bar.has_tray_words(&t.pin_key))?;
+        let t = self.tray.get(i).filter(|t| !self.edge_on(monitor).upright() && t.pin_keys().any(|k| self.cfg.bar.has_tray_words(k)))?;
         let tip = t.tip.trim().to_lowercase();
         let new = !tip.is_empty() && !self.apps.iter().any(|a| a.name.to_lowercase() == tip);
         new.then(|| ardor_core::config::tray_words(&t.tip))
@@ -1643,10 +1650,10 @@ impl State {
     /// All tray icons somebody wants to see, in their order for the panels.
     pub fn tray_icons(&self) -> Vec<usize> {
         let bar = &self.cfg.bar;
-        let mut all: Vec<usize> = (0..self.tray.len()).filter(|i| self.tray[*i].available() && !bar.tray_hidden.contains(&self.tray[*i].pin_key)).collect();
-        all.sort_by_key(|i| bar.tray_order.iter().position(|k| *k == self.tray[*i].pin_key).unwrap_or(usize::MAX));
+        let mut all: Vec<usize> = (0..self.tray.len()).filter(|i| self.tray[*i].listed() && !bar.tray_hidden.iter().any(|k| self.tray[*i].matches_pin(k))).collect();
+        all.sort_by_key(|i| bar.tray_order.iter().position(|k| self.tray[*i].matches_pin(k)).unwrap_or(usize::MAX));
         if let Some(TrayDrag { key, to: TrayDrop::Among(there), .. }) = &self.tray_drag {
-            let at = |k: &String| all.iter().position(|i| self.tray[*i].pin_key == *k);
+            let at = |k: &String| all.iter().position(|i| self.tray[*i].matches_pin(k));
             if let (Some(from), Some(to)) = (at(key), at(there)) {
                 ardor_core::layout::move_item(&mut all, from, to);
             }
