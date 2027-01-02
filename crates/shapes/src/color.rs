@@ -263,9 +263,11 @@ impl Palette {
     pub fn styled(dark: bool, accent: Color, strength: f32, scheme: Scheme, mode: GlassMode) -> Self {
         let (h, _, _) = accent.hsl();
         let raw_strength = strength.clamp(0.1, 0.95);
+        // Liquid scales the slider down, so its floor follows the same curve: the whole
+        // range from 0.1 to 0.95 stays visible instead of flattening at the low end.
         let eff_strength = match mode {
-            GlassMode::Liquid if dark => (raw_strength * 0.56).clamp(0.18, 0.58),
-            GlassMode::Liquid => (raw_strength * 0.62).clamp(0.24, 0.64),
+            GlassMode::Liquid if dark => (raw_strength * 0.56).clamp(0.1 * 0.56, 0.58),
+            GlassMode::Liquid => (raw_strength * 0.62).clamp(0.1 * 0.62, 0.64),
             _ => raw_strength,
         };
         let on_accent = if accent.contrast(rgb(0x101014)) >= accent.contrast(Color::WHITE) { rgb(0x101014) } else { Color::WHITE };
@@ -533,6 +535,17 @@ mod tests {
         for seen in [[250, 200, 10], [0, 0, 0], [3, 90, 255]] {
             let out = lift(seen, g, white, 0.5);
             assert!(over(out, g).into_iter().zip(seen).all(|(a, b)| (a - b as f32).abs() <= 1.0), "{seen:?}: {out:?}");
+        }
+    }
+    #[test]
+    fn liquid_glass_keeps_the_whole_tint_range_visible() {
+        for dark in [true, false] {
+            let tint = |t: f32| Palette::styled(dark, rgb(0x7aa2f7), t, Scheme::Default, GlassMode::Liquid).tint.0.a;
+            let low = tint(0.1);
+            let mid = tint(0.2);
+            let high = tint(0.3);
+            assert!(low < mid && mid < high, "dark={dark}: {low} {mid} {high}");
+            assert!(low > 0.0, "dark={dark}");
         }
     }
 }

@@ -170,7 +170,11 @@ impl<'a> Zone<'a> {
             return offset;
         }
         let offset = answer(&self.name, utc).unwrap_or(0);
-        self.seen.borrow_mut().insert(utc, offset);
+        // A calendar with a long rule can ask about many moments; keep the cache bounded.
+        let mut seen = self.seen.borrow_mut();
+        if seen.len() < 4096 {
+            seen.insert(utc, offset);
+        }
         offset
     }
     /// What its clocks show at a moment in UTC.

@@ -292,6 +292,8 @@ impl Island {
         matches!(self, Island::System | Island::Memory | Island::Cpu | Island::Gpu | Island::Disk | Island::Network)
     }
     /// The pill, the apps and the clock are the bar itself; the rest can be switched off.
+    /// The pill may be taken off the bar by hand, but stays here: focus mode and narrow screens
+    /// never hide it on their own.
     pub fn fixed(self) -> bool {
         matches!(self, Island::Pill | Island::Apps | Island::Status)
     }

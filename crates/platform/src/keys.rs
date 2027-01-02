@@ -113,15 +113,23 @@ fn apply_win_hotkeys(registered: &mut bool) {
         return;
     }
     if want {
+        let mut ok = true;
         for (id, v) in [(HOTKEY_LWIN, VK_LWIN), (HOTKEY_RWIN, VK_RWIN)] {
-            let _ = unsafe { RegisterHotKey(None, id, MOD_WIN | MOD_NOREPEAT, v.0 as u32) };
+            ok &= unsafe { RegisterHotKey(None, id, MOD_WIN | MOD_NOREPEAT, v.0 as u32) }.is_ok();
         }
+        if !ok {
+            // Another program may hold one of them. Leave neither registered so the next sync retries.
+            for id in [HOTKEY_LWIN, HOTKEY_RWIN] {
+                let _ = unsafe { UnregisterHotKey(None, id) };
+            }
+        }
+        *registered = ok;
     } else {
         for id in [HOTKEY_LWIN, HOTKEY_RWIN] {
             let _ = unsafe { UnregisterHotKey(None, id) };
         }
+        *registered = false;
     }
-    *registered = want;
 }
 /// `WM_HOTKEY` fires even when an elevated window blocks `WH_KEYBOARD_LL`. If the hook has not
 /// already seen Win go down, briefly focus `DECOY` so the hook receives the rest of the sequence.
