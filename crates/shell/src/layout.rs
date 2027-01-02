@@ -252,14 +252,19 @@ pub fn follow_island(edge: Edge, at: (f32, f32), was: Rect, is: Rect) -> (f32, f
     let ((x, y), (was, is), (len, _)) = (edge.turn(at), (edge.turn((was.x, was.y)).0, edge.turn((is.x, is.y)).0), edge.turn((is.w, is.h)));
     edge.turn((is + (x - was).clamp(0.0, len), y))
 }
-/// A corner of the screen, as far from the edges as the bar is, and clear of the bar while that is out. `pill`: where the pill
-/// is when it came out without the others.
+/// A corner of the screen, or the middle of its top, as far from the edges as the bar is, and clear of the bar while that is
+/// out. `pill`: where the pill is when it came out without the others.
 pub fn corner(st: &State, ctx: Ctx, c: Corner, s: (f32, f32), out: bool, pill: Option<Rect>) -> Rect {
     let left = matches!(c, Corner::TopLeft | Corner::BottomLeft);
-    let top = matches!(c, Corner::TopLeft | Corner::TopRight);
+    let top = matches!(c, Corner::TopLeft | Corner::TopRight | Corner::Top);
     let place = |clear: bool| {
         let far = |edge: Edge| if clear && st.edge_on(ctx.monitor) == edge { strip(st) + MARGIN } else { st.cfg.bar.distance };
-        let x = if left { far(Edge::Left) } else { ctx.w - s.0 - far(Edge::Right) };
+        let x = match c {
+            // The middle of the whole screen, wherever the bar is.
+            Corner::Top => ((ctx.w - s.0) / 2.0).round().max(MARGIN),
+            _ if left => far(Edge::Left),
+            _ => ctx.w - s.0 - far(Edge::Right),
+        };
         rect(x, if top { far(Edge::Top) } else { ctx.h - s.1 - far(Edge::Bottom) }, s.0, s.1)
     };
     let at = place(out);
@@ -415,11 +420,19 @@ mod tests {
         let (ctx, mut st) = screen(1920.0, 1080.0);
         for (edge, distance) in Edge::ALL.iter().flat_map(|e| [(*e, 0.0), (*e, 16.0), (*e, 24.0)]) {
             (st.cfg.bar.edge, st.cfg.bar.distance) = (edge, distance);
-            for c in [Corner::TopLeft, Corner::TopRight, Corner::BottomLeft, Corner::BottomRight] {
+            for c in [Corner::TopLeft, Corner::TopRight, Corner::BottomLeft, Corner::BottomRight, Corner::Top] {
                 let r = corner(&st, ctx, c, (360.0, 90.0), true, None);
                 let inside = r.x >= distance && r.right() <= ctx.w - distance && r.y >= distance && r.bottom() <= ctx.h - distance;
                 assert!(inside && edge.seat((ctx.w, ctx.h), r).off >= strip(&st) + MARGIN, "{edge:?} {distance} {c:?} {r:?}");
             }
+        }
+        // At the top in the middle, wherever the bar is, and below it while it lies there.
+        for edge in Edge::ALL.iter().copied() {
+            (st.cfg.bar.edge, st.cfg.bar.distance) = (edge, 16.0);
+            let r = corner(&st, ctx, Corner::Top, (360.0, 90.0), true, None);
+            assert!((r.cx() - ctx.w / 2.0).abs() <= 0.5, "{edge:?} {r:?}");
+            let y = if edge == Edge::Top { strip(&st) + MARGIN } else { 16.0 };
+            assert_eq!(r.y, y, "{edge:?}");
         }
     }
     #[test]
