@@ -16,7 +16,13 @@
 @add_tomorrow = 明天, 明日
 @add_after_tomorrow = 后天
 @add_days = 星期一, 周一, 礼拜一 | 星期二, 周二, 礼拜二 | 星期三, 周三, 礼拜三 | 星期四, 周四, 礼拜四 | 星期五, 周五, 礼拜五 | 星期六, 周六, 礼拜六 | 星期日, 星期天, 周日, 周天, 礼拜日, 礼拜天
+@add_short = 周一, 周二, 周三, 周四, 周五, 周六, 周日
+@add_months = 一月 | 二月 | 三月 | 四月 | 五月 | 六月 | 七月 | 八月 | 九月 | 十月 | 十一月 | 十二月
 @add_ordinals = 日, 号
+@add_of = 的
+@add_articles = 第, 每, 这, 那, 上, 下, 本
+@add_joiners = 在, 于, 的
+@add_at = 在, 于
 @add_am = 上午, 早上, 凌晨, 早晨
 @add_pm = 下午, 晚上, 傍晚, 中午
 @add_clock = 点, 点钟, 时
@@ -24,6 +30,8 @@
 @add_minutes = 分, 分钟
 @add_seconds = 秒, 秒钟
 @add_timer = 计时, 倒计时, 计时器, 定时
+@add_plain = 在, 于
+@add_midday = 中午
 window|windows = {} 个窗口
 agent waits for you|agents wait for you = {} 个智能体等待你处理
 agent at work|agents at work = {} 个智能体工作中
