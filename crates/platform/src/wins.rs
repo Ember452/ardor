@@ -162,6 +162,11 @@ pub fn stays(h: isize) -> bool {
 /// `away`: whether a hidden one counts nevertheless.
 fn on_taskbar(h: HWND, away: impl FnOnce() -> bool) -> Option<Option<Aside>> {
     unsafe {
+        // The minimized request waiting for permission is not a task: consent.exe runs as SYSTEM
+        // and has no app id of its own, so it would land on the bar as an unnamed button.
+        if consent_class(h) {
+            return None;
+        }
         if !IsWindowVisible(h).as_bool() {
             return None;
         }
@@ -319,7 +324,7 @@ pub fn monitor_of(h: isize) -> isize {
     id_of(unsafe { MonitorFromWindow(hwnd(h), MONITOR_DEFAULTTONEAREST) })
 }
 pub fn foreground() -> isize {
-    unsafe { id(GetForegroundWindow()) }
+    crate::keys::behind(unsafe { id(GetForegroundWindow()) })
 }
 /// Does the program in front show a menu? `known` are the windows on the taskbar, which are none.
 pub fn menu_of(process: u32, known: impl Fn(isize) -> bool) -> bool {
@@ -385,9 +390,23 @@ pub fn exists(h: isize) -> bool {
 pub fn minimized(h: isize) -> bool {
     unsafe { IsIconic(hwnd(h)).as_bool() || cloaked(hwnd(h)) && set_aside(hwnd(h)) }
 }
+/// The window class consent.exe waits in while an elevation asked for in the background is
+/// still unanswered. The same since Vista; `Credential Dialog Xaml Host` is the Windows Hello
+/// credential surface, not this window.
+pub const CONSENT_CLASS: &str = "$$$Secure UAP Dummy Window Class For Interim Dialog";
+fn is_consent_class(name: &str) -> bool {
+    name == CONSENT_CLASS
+}
+fn consent_class(h: HWND) -> bool {
+    is_consent_class(&class(h))
+}
 /// Is it the question of Windows whether a program may run as administrator? Asked for in the background it waits minimized.
 pub fn is_consent(h: isize) -> bool {
-    minimized(h) && class(hwnd(h)) == "Credential Dialog Xaml Host"
+    h != 0 && minimized(h) && consent_class(hwnd(h))
+}
+/// That window, wherever it is. It never joins the task list, so it is looked up on its own, by its class.
+pub fn consent_window() -> Option<isize> {
+    unsafe { FindWindowW(w!("$$$Secure UAP Dummy Window Class For Interim Dialog"), PCWSTR::null()).ok().filter(|h| !h.is_invalid()).map(id) }
 }
 pub fn activate(h: isize) {
     unsafe {
@@ -409,7 +428,32 @@ pub fn front(h: isize) {
     let w = hwnd(h);
     let popup = unsafe { GetLastActivePopup(w) };
     let target = if !popup.is_invalid() && unsafe { IsWindowVisible(popup).as_bool() } { popup } else { w };
+    stuck_over(id(target)).into_iter().for_each(|h| put_behind(h, id(target)));
     crate::util::foreground(target);
+}
+
+/// Maximised windows that are stuck on top of the one that was chosen.
+///
+/// Now and then a window is left above all others though nobody wanted that, and then nothing can be brought in front of it. It
+/// looks like one that somebody pinned. But a maximised one leaves no room to see any other on its screen, so it has to give
+/// way. A video in full screen does not, nor does what PowerToys has pinned. Smaller ones can be moved aside.
+fn stuck_over(w: isize) -> Vec<isize> {
+    let on_top = |h: isize| WINDOW_EX_STYLE(unsafe { GetWindowLongW(hwnd(h), GWL_EXSTYLE) } as u32).contains(WS_EX_TOPMOST);
+    if on_top(w) {
+        return vec![];
+    }
+    let (monitor, root) = (monitor_of(w), root_owner(w));
+    let pinned = |h: isize| !unsafe { GetPropW(hwnd(h), w!("AlwaysOnTop_Pinned")) }.is_invalid();
+    let stuck = |h: isize| {
+        let maximised = unsafe { IsZoomed(hwnd(h)).as_bool() && !IsIconic(hwnd(h)).as_bool() };
+        let covers = maximised && stays(h) && monitor_of(h) == monitor && root_owner(h) != root;
+        covers && !store_app_above(hwnd(h)) && !pinned(h) && fullscreen(h).is_none()
+    };
+    over(w).filter(|h| on_top(*h) && stuck(*h)).collect()
+}
+/// Behind one that is not on top, a window is not on top any more either.
+fn put_behind(h: isize, w: isize) {
+    let _ = unsafe { SetWindowPos(hwnd(h), Some(hwnd(w)), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS) };
 }
 
 /// Move what is maximised to the room there is now, for each screen: its number, the old room and the new one. Windows does that by
@@ -1442,6 +1486,17 @@ pub fn says(exe: &str, what: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_waiting_request_is_recognized_by_the_class_consent_exe_uses() {
+        assert!(is_consent_class(CONSENT_CLASS));
+        assert!(is_consent_class("$$$Secure UAP Dummy Window Class For Interim Dialog"));
+        // The class it used to be checked against is Windows Hello's, not the interim window's.
+        assert!(!is_consent_class("Credential Dialog Xaml Host"));
+        assert!(!is_consent_class(""));
+        assert!(!is_consent_class("$$$Secure UAP Dummy Window Class For Interim Dialog "));
+        assert!(!is_consent(0));
+    }
 
     #[test]
     fn only_an_always_on_top_window_without_tool_or_click_through_style_is_for_alt_tab() {

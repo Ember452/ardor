@@ -91,6 +91,13 @@ pub fn played_area(area: Rect, position: f64, duration: f64, upright: bool) -> O
     Some(if upright { rect(area.x, area.y, area.w, area.h * fraction) } else { rect(area.x, area.y, area.w * fraction, area.h) })
 }
 
+/// How far a point is from a rectangle, in the direction that is further away. Zero inside it.
+pub fn gap(r: Rect, x: f32, y: f32) -> f32 {
+    let dx = (r.x - x).max(x - r.right()).max(0.0);
+    let dy = (r.y - y).max(y - r.bottom()).max(0.0);
+    dx.max(dy)
+}
+
 /// Left, top, right and bottom, in pixels.
 pub type Sides = [i32; 4];
 
@@ -477,6 +484,14 @@ mod tests {
         assert_eq!(bar_hit(Some((1.0, 2.0)), || Some((3.0, 4.0)), blocked, allowed), Some(Some(1)));
         assert_eq!(bar_hit(Some((1.0, 2.0)), || Some((3.0, 4.0)), blocked, blocked), Some(None));
         assert_eq!(bar_hit(None, || Some((3.0, 4.0)), allowed, blocked), Some(Some(1)));
+    }
+    #[test]
+    fn the_gap_between_a_button_and_its_neighbour_is_known() {
+        let button = rect(10.0, 20.0, 30.0, 40.0);
+        assert_eq!(gap(button, 25.0, 40.0), 0.0);
+        assert_eq!(gap(button, 7.0, 40.0), 3.0);
+        assert_eq!(gap(button, 25.0, 63.0), 3.0);
+        assert_eq!(gap(button, 7.0, 63.0), 3.0);
     }
     #[test]
     fn a_place_is_the_same_seen_from_every_edge() {
