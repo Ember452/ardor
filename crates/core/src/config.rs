@@ -1343,6 +1343,8 @@ pub struct Home {
     pub remind_minutes: i64,
     /// Ring when a timer ends, instead of a short sound.
     pub ring: bool,
+    /// The app whose music is followed while several play, by the name Windows has for it. Empty for none.
+    pub preferred_player: String,
 }
 
 /// Temporary bar preferences, applied only during focus mode.
@@ -1714,6 +1716,7 @@ impl Default for Home {
             timers: [5, 15],
             remind_minutes: 0,
             ring: false,
+            preferred_player: String::new(),
         }
     }
 }

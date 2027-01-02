@@ -690,6 +690,7 @@ fn keys_of(p: Page) -> &'static [&'static str] {
             "home.break_minutes",
             "home.timers",
             "home.ring",
+            "home.preferred_player",
         ],
         Page::Quick => &["quick.tiles", "quick.wide", "quick.percent", "quick.all_screens", "quick.chime", "quick.drives", "quick.at_pill"],
         Page::Search => &[

@@ -378,6 +378,25 @@ fn media(ui: &mut Ui, r: Rect, standalone: bool) {
         top.cut_right(6.0);
     }
     if t.sources > 1 {
+        // Pin the player to follow while several play. Only the app name is kept.
+        let pinned = st.cfg.home.preferred_player == t.app;
+        let b = top.cut_right(34.0);
+        let b = rect(b.x, b.y - 3.0, 28.0, 28.0);
+        if pinned {
+            ui.p.fill(b, 14.0, tint.alpha(0.3));
+        }
+        ui.p.icon(g::PIN, b, 13.0, if pinned { c.text } else { c.dim });
+        let label = if pinned { tr("Unpin this player") } else { tr("Pin this player") };
+        let app = t.app.clone();
+        let act = Act::Set(std::rc::Rc::new(move |c: &mut ardor_core::config::Config| {
+            c.home.preferred_player = if c.home.preferred_player == app { String::new() } else { app.clone() };
+        }));
+        let s = ui.spot(b, label, 14.0, act);
+        s.role = Role::Toggle(pinned);
+        s.tip = Some(label.into());
+        top.cut_right(6.0);
+    }
+    if t.sources > 1 {
         // With a dot for each, one goes straight to the right one. A long row of them says nothing.
         let dots = if t.sources <= 5 { t.sources } else { 0 };
         let b = top.cut_right((dots as f32 * 13.0).max(30.0));

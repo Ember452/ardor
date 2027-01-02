@@ -600,6 +600,7 @@ impl App {
         st.autostart = crate::install::autostart();
         st.installed = crate::install::installed();
         media::quiet(&st.cfg.pill.quiet);
+        media::prefer(&st.cfg.home.preferred_player);
         let stickies = Desk::start(st.stickies.clone(), file("stickies.json"), run.hands_off);
         let to = Services {
             audio: audio::start(link.post(Msg::Sound)),
@@ -4645,6 +4646,10 @@ impl App {
         }
         if was.pill.quiet != now.pill.quiet {
             media::quiet(&now.pill.quiet);
+            let _ = self.to.media.send(media::Cmd::Sessions);
+        }
+        if was.home.preferred_player != now.home.preferred_player {
+            media::prefer(&now.home.preferred_player);
             let _ = self.to.media.send(media::Cmd::Sessions);
         }
         if was.alerts.downloads != now.alerts.downloads {

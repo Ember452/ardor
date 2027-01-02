@@ -322,13 +322,28 @@ fn cover(r: &IRandomAccessStreamReference) -> Option<Pixels> {
 }
 
 static QUIET: Mutex<Vec<String>> = Mutex::new(vec![]);
+/// The player that is followed while several play. Empty for none.
+static PREFERRED: Mutex<String> = Mutex::new(String::new());
 /// These players only come up when no other one plays. `Cmd::Sessions` makes it count at once.
 pub fn quiet(players: &[String]) {
     *QUIET.lock().unwrap() = players.to_vec();
 }
-/// Whose music to follow. Windows says who is `current`; if that is a quiet one, whoever plays comes first, or the one `before`.
-fn follow<'a>(current: &'a str, before: &'a str, players: &'a [Player], quiet: &[String]) -> &'a str {
+/// Pin a preferred player, or clear it with an empty name. `Cmd::Sessions` makes it count at once.
+pub fn prefer(player: &str) {
+    *PREFERRED.lock().unwrap() = player.to_string();
+}
+/// Whose music to follow. Windows says who is `current`; a pinned player comes first while several play, a quiet one is
+/// left out, and otherwise whoever plays comes first, or the one `before`.
+fn follow<'a>(current: &'a str, before: &'a str, players: &'a [Player], quiet: &[String], preferred: &str) -> &'a str {
     let loud = |p: &&Player| !quiet.contains(&p.app);
+    if !preferred.is_empty() {
+        let playing = players.iter().filter(|p| loud(p) && p.playing).count();
+        if let Some(p) = players.iter().find(|p| loud(p) && p.app == preferred) {
+            if p.playing || playing > 1 {
+                return &p.app;
+            }
+        }
+    }
     if !quiet.iter().any(|q| q == current) {
         return current;
     }
@@ -505,7 +520,8 @@ pub fn start(post: Post<Option<Track>>, post_players: Post<Vec<Player>>, post_so
                 let chosen = picked.as_ref().and_then(|(s, app)| Some(all[place(&all, s, app, name)?].clone())).or_else(|| {
                     let current = m.GetCurrentSession().ok()?;
                     let id = name(&current);
-                    let app = follow(&id, &before, &players, &quiet);
+                    let preferred = PREFERRED.lock().unwrap().clone();
+                    let app = follow(&id, &before, &players, &quiet, &preferred);
                     if app == id {
                         // Music that is paused comes before a clip that was just played somewhere.
                         let playing = current.GetPlaybackInfo().and_then(|i| i.PlaybackStatus()).is_ok_and(|s| s == GlobalSystemMediaTransportControlsSessionPlaybackStatus::Playing);
@@ -638,13 +654,18 @@ mod tests {
         let player = |app: &str, playing| Player { key: 0, app: app.into(), playing, can_play_pause: true, can_prev: true, can_next: true };
         let quiet = ["video".to_string()];
         let both = [player("video", true), player("songs", true)];
-        assert_eq!(follow("video", "", &both, &[]), "video");
-        assert_eq!(follow("video", "", &both, &quiet), "songs");
-        assert_eq!(follow("songs", "", &both, &quiet), "songs");
+        assert_eq!(follow("video", "", &both, &[], ""), "video");
+        assert_eq!(follow("video", "", &both, &quiet, ""), "songs");
+        assert_eq!(follow("songs", "", &both, &quiet, ""), "songs");
         // Paused, it stays until something else plays.
         let paused = [player("video", true), player("songs", false), player("radio", false)];
-        assert_eq!(follow("video", "songs", &paused, &quiet), "songs");
-        assert_eq!(follow("video", "", &paused, &quiet), "video");
+        assert_eq!(follow("video", "songs", &paused, &quiet, ""), "songs");
+        assert_eq!(follow("video", "", &paused, &quiet, ""), "video");
+        // A pinned player wins while several play, but a quiet or paused one does not hide the music.
+        assert_eq!(follow("video", "", &both, &[], "songs"), "songs");
+        assert_eq!(follow("video", "", &both, &quiet, "video"), "songs");
+        assert_eq!(follow("video", "", &paused, &quiet, "songs"), "video");
+        assert_eq!(follow("video", "songs", &paused, &quiet, "songs"), "songs");
     }
     #[test]
     fn a_player_is_found_by_its_name_only_if_that_is_its_own() {

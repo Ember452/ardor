@@ -1129,3 +1129,5 @@ Reads the local history of Chrome, Brave and Vivaldi; nothing leaves this PC and
 Forget website history = 清除网站历史
 Removes the stored website names and times from screen.json = 从 screen.json 中删除已保存的网站名称和时长
 Websites = 网站
+Pin this player = 固定此播放器
+Unpin this player = 取消固定此播放器
